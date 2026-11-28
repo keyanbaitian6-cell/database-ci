@@ -1050,10 +1050,9 @@ def today_iso(now=None):
     return (now - timedelta(hours=BUSINESS_DAY_CUTOFF_HOUR)).date().isoformat()
 
 
-# 機種一覧をたどる向き。top＝上から、bottom＝下から、tenth＝上から10機種目から（2026-11-28 利用者「上から10機種目から
-# 取り込むを実装してほしい。つまり一店舗3画面」。10機種目から下へ進み、最後まで行ったら一覧の先頭に戻って残りを拾う）。
-DIRECTIONS = ('top', 'bottom', 'tenth')
-TENTH_START = 10  # 「上から10機種目」（サイトの一覧の並びで数える）
+# 指定位置から下へ進み、末尾のあと先頭に戻って残りを探す。
+MACHINE_STARTS = {'tenth': 10, 'seventeenth': 17, 'twenty-third': 23}
+DIRECTIONS = ('top', 'bottom', *MACHINE_STARTS)
 
 
 def order_for_direction(items, direction):
@@ -1061,8 +1060,8 @@ def order_for_direction(items, direction):
     items = list(items)
     if direction == 'bottom':
         return items[::-1]
-    if direction == 'tenth':
-        start = min(TENTH_START - 1, max(len(items) - 1, 0))
+    if direction in MACHINE_STARTS:
+        start = min(MACHINE_STARTS[direction] - 1, max(len(items) - 1, 0))
         return items[start:] + items[:start]
     return items
 
@@ -1205,7 +1204,7 @@ class BulkStart:
     """
 
     def __init__(self, store, day, direction, status_path, seconds=3.5):
-        if store not in BULK_STORE_LABELS or direction not in DIRECTIONS:
+        if store not in BULK_STORE_LABELS or direction not in BULK_DIRECTION_LABELS:
             raise ValueError('一括取り込みの店・向きが不正です。')
         date.fromisoformat(day)
         self.store, self.day, self.direction, self.seconds = store, day, direction, seconds
@@ -1344,7 +1343,7 @@ def parse_session_args(args):
         raise ValueError('店の指定が不正です。')
     bulk = None
     if 'day' in options or 'direction' in options:
-        if store is None or 'day' not in options or options.get('direction') not in DIRECTIONS:
+        if store is None or 'day' not in options or options.get('direction') not in BULK_DIRECTION_LABELS:
             raise ValueError('一括取り込みには店・日・向きがすべて必要です。')
         date.fromisoformat(options['day'])
         bulk = {'day': options['day'], 'direction': options['direction']}
@@ -2073,7 +2072,7 @@ class _Bridge:
             return json.dumps({'url': None, 'message': '機種一覧を読み取れませんでした。'}, ensure_ascii=False)
         store_path = payload.get('store')
         day = self._target_day or payload.get('day')
-        # 向きの並び（下から＝逆順、10機種目から＝10番目から下へ・最後のあと先頭へ）。サイトの一覧の並びで1回だけ直す。
+        # サイトの一覧を向きに合わせて1回だけ並べ替える。指定位置からは末尾のあとに先頭へ戻る。
         raw_machines = order_for_direction(payload.get('machines') or [], self._direction)
         if store_path not in STORE_NAMES:
             return json.dumps({'url': None,
@@ -2138,7 +2137,7 @@ class _Bridge:
                     candidates.append((url, name))
             # 「下から取り込む」なら、日付を確かめるために開く最初の機種も一覧の下から選ぶ
             # （以前はここだけ向きを見ず、最初の1機種が必ず一覧の上になっていた。2026-10-04）。
-            # 並びは raw_machines を向きに直した時点で済んでいる（2026-11-28、10機種目からも同じ並び）。
+            # 並びは raw_machines を向きに直した時点で済んでいる。
             skipped_today = {key for location, skipped_day, key in self._no_racks
                              if location == store_path and skipped_day == today_iso()}
             # 安定ソート：未済が先。台情報が無かった機種は後へ。
@@ -2167,7 +2166,7 @@ class _Bridge:
             machines.append(dict(name=name, url=url,
                                  count=int(count) if isinstance(count, (int, float)) else None,
                                  rack_scope=_clean_rack_scope(raw_machine.get('rack_scope'))))
-        # 並びは raw_machines を向きに直した時点で済んでいる（下から・10機種目から）。
+        # 並びは raw_machines を向きに直した時点で済んでいる。
         # 取り込み日を指定しているときは、サイトの行を押さず、日付つきのURLで機種の表を開く
         # （行を押すと、サイトが選んでいる日付になってしまうため）。
         direct = bool(self._target_day)

@@ -136,19 +136,25 @@ AUTO_CAPTURE_JS = r'''
   tablesOnlyInput.disabled = true;
   tablesOnlyBox.append(tablesOnlyInput, document.createTextNode('表だけ取り込む（グラフを省略）'));
   const autoStartRow = document.createElement('div');
-  autoStartRow.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:6px';
+  autoStartRow.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px';
   const makeStart = (id, text) => {
     const button = document.createElement('button');
     button.id = id; button.type = 'button'; button.textContent = text; button.disabled = true;
     button.style.cssText = 'padding:8px 2px;border:2px solid #b8c5d8;border-radius:6px;background:#304d6e;color:white;cursor:pointer;font-size:12px;font-weight:bold';
     return button;
   };
-  const autoTop = makeStart('database-auto-top', '上から取り込む');
-  const autoBottom = makeStart('database-auto-bottom', '下から取り込む');
-  // 上から10機種目から（2026-11-28。10機種目から下へ進み、最後のあと一覧の先頭に戻って残りを拾う）。
-  const autoTenth = makeStart('database-auto-tenth', '10機種目から取り込む');
-  autoTenth.style.gridColumn = '1 / span 2';
-  autoStartRow.append(autoTop, autoBottom, autoTenth);
+  const startButtons = {
+    top: makeStart('database-auto-top', '上から取り込む'),
+    bottom: makeStart('database-auto-bottom', '下から取り込む'),
+    tenth: makeStart('database-auto-tenth', '10機種目から取り込む'),
+    seventeenth: makeStart('database-auto-seventeenth', '17機種目から取り込む'),
+    'twenty-third': makeStart('database-auto-twenty-third', '23機種目から取り込む'),
+  };
+  startButtons.tenth.style.gridColumn = '1 / span 2';
+  autoStartRow.append(...Object.values(startButtons));
+  const disableStartButtons = disabled => {
+    for (const button of Object.values(startButtons)) button.disabled = disabled;
+  };
   card.insertBefore(autoButton, captureBtn);
   card.insertBefore(autoLabel, captureBtn);
   card.insertBefore(autoDayBox, captureBtn);
@@ -194,11 +200,12 @@ AUTO_CAPTURE_JS = r'''
     }
     autoDay.value = state.target_day || '';
     autoDay.disabled = autoEnabled || autoChanging;
-    for (const button of [autoTop, autoBottom, autoTenth]) {
+    const chosenDirection = Object.hasOwn(startButtons, state.direction) ? state.direction : 'top';
+    for (const [direction, button] of Object.entries(startButtons)) {
       button.disabled = autoEnabled || autoChanging;
       button.style.opacity = button.disabled ? '.5' : '1';
       // いまの向きを、自動取り込みのOFFの間も示す（手動の「次へ」もこの向きで次の機種を選ぶ）。
-      const chosen = button === (state.direction === 'bottom' ? autoBottom : state.direction === 'tenth' ? autoTenth : autoTop);
+      const chosen = direction === chosenDirection;
       button.style.outline = chosen ? '3px solid #087d59' : '';
       button.setAttribute('aria-pressed', String(chosen));
     }
@@ -216,7 +223,7 @@ AUTO_CAPTURE_JS = r'''
     autoCancelled = autoEnabled;
     autoChanging = true;
     autoButton.disabled = true;
-    autoTop.disabled = autoBottom.disabled = autoTenth.disabled = true;
+    disableStartButtons(true);
     try {
       const state = await window.pywebview.api.set_auto_capture(enable, Number(autoSeconds.value), autoDay.value, direction);
       autoChanging = false;
@@ -226,14 +233,14 @@ AUTO_CAPTURE_JS = r'''
       autoChanging = false;
       autoCancelled = false;
       autoButton.disabled = false;
-      autoTop.disabled = autoBottom.disabled = autoTenth.disabled = autoEnabled;
+      disableStartButtons(autoEnabled);
       autoStatus.textContent = '切り替えに失敗しました。必要ならブラウザを閉じて停止してください。';
     }
   };
   autoButton.onclick = () => toggleAuto(!autoEnabled, null);
-  autoTop.onclick = () => { if (!autoEnabled) toggleAuto(true, 'top'); };
-  autoBottom.onclick = () => { if (!autoEnabled) toggleAuto(true, 'bottom'); };
-  autoTenth.onclick = () => { if (!autoEnabled) toggleAuto(true, 'tenth'); };
+  for (const [direction, button] of Object.entries(startButtons)) {
+    button.onclick = () => { if (!autoEnabled) toggleAuto(true, direction); };
+  }
   autoDay.onchange = async () => {
     try { window.__databaseRenderAuto(await window.pywebview.api.set_target_day(autoDay.value, null)); }
     catch (error) { autoStatus.textContent = '取り込み日を変えられませんでした：' + String(error && error.message || error); }
@@ -243,7 +250,8 @@ AUTO_CAPTURE_JS = r'''
     const enabled = tablesOnlyInput.checked;
     autoChanging = true;
     tablesOnlyInput.disabled = true;
-    autoButton.disabled = autoTop.disabled = autoBottom.disabled = autoTenth.disabled = true;
+    autoButton.disabled = true;
+    disableStartButtons(true);
     try {
       const state = await window.pywebview.api.set_tables_only(enabled);
       moveEpoch++;
@@ -256,7 +264,7 @@ AUTO_CAPTURE_JS = r'''
       autoChanging = false;
       tablesOnlyInput.checked = tablesOnly;
       try { window.__databaseRenderAuto(await window.pywebview.api.get_auto_capture()); }
-      catch (_) { autoButton.disabled = tablesOnlyInput.disabled = false; autoTop.disabled = autoBottom.disabled = autoTenth.disabled = false; }
+      catch (_) { autoButton.disabled = tablesOnlyInput.disabled = false; disableStartButtons(false); }
       status.textContent = '取り込みモードを変えられませんでした：' + String(error && error.message || error);
     }
   };

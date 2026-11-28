@@ -280,28 +280,32 @@ class PageAndArgsTests(unittest.TestCase):
         self.assertEqual(bi.page_kind('', 'saiwaichou'), 'outside')
 
     def test_order_for_direction(self):
-        items = [f'M{i}' for i in range(1, 15)]
+        items = [f'M{i}' for i in range(1, 26)]
         self.assertEqual(bi.order_for_direction(items, 'top'), items)
         self.assertEqual(bi.order_for_direction(items, 'bottom'), items[::-1])
-        # 10機種目から下へ、最後のあと先頭へ戻って残り
-        self.assertEqual(bi.order_for_direction(items, 'tenth'), items[9:] + items[:9])
-        self.assertEqual(bi.order_for_direction(items[:4], 'tenth'), ['M4', 'M1', 'M2', 'M3'])  # 10機種に満たない一覧は最後の機種から
-        self.assertEqual(bi.order_for_direction([], 'tenth'), [])
+        for direction, position in (('tenth', 10), ('seventeenth', 17), ('twenty-third', 23)):
+            with self.subTest(direction=direction):
+                # 指定位置から下へ進み、末尾のあとは先頭から残りを探す。
+                self.assertEqual(bi.order_for_direction(items, direction), items[position-1:] + items[:position-1])
+                self.assertEqual(bi.order_for_direction(items[:4], direction), ['M4', 'M1', 'M2', 'M3'])
+                self.assertEqual(bi.order_for_direction([], direction), [])
 
-    def test_next_machine_follows_the_tenth_direction(self):
+    def test_next_machine_follows_the_selected_start_position(self):
         import tempfile as _t
         from core import Store
         folder = Path(_t.mkdtemp())
         self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
         Store(folder / 'db.sqlite3').close()
         bridge = bi._Bridge(folder / 'db.sqlite3', folder, __file__)
-        bridge.set_target_day(DAY, 'tenth')
         host = bi.BROWSER_URLS['saiwaichou'].split('/saiwaichou/')[0]
         machines = [{'name': f'M{i}', 'url': f'{host}/saiwaichou/standlist_slot/?kind_code=21&machine_name=M{i}', 'count': 1}
-                    for i in range(1, 13)]
-        result = json.loads(bridge._next_unimported_machine({'store': 'saiwaichou', 'day': DAY, 'kind_code': '21',
-                                                              'machines': machines}))
-        self.assertEqual(result.get('machine'), 'M10', result)
+                    for i in range(1, 26)]
+        for direction, name in (('tenth', 'M10'), ('seventeenth', 'M17'), ('twenty-third', 'M23')):
+            with self.subTest(direction=direction):
+                bridge.set_target_day(DAY, direction)
+                result = json.loads(bridge._next_unimported_machine({
+                    'store': 'saiwaichou', 'day': DAY, 'kind_code': '21', 'machines': machines}))
+                self.assertEqual(result.get('machine'), name, result)
 
     def test_session_args(self):
         positional, store, bulk, slot = bi.parse_session_args(['db', 'rep', 'abc', '--store', 'saiwaichou',
