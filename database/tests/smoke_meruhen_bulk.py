@@ -10,7 +10,8 @@ capture, save subprocesses). Only the site origin is changed to a localhost fixt
 page, a machine list of 12, tables, graphs, and a human-check page that reloads itself until the test marks it as
 done, as a person would).
 
-Checked: six windows in order with one shared business day and the right stores/directions; a quick double
+Checked: a startup redirect in every window, exactly one list request per window while waiting for the check,
+six windows in order with one shared business day and the right stores/directions; a quick double
 press opens no extra window; a human check at the start of all three 幸町 windows at once (shown in the app as
 「人間認証待ち」, while 長町南 keeps saving); automatic continuation after the check without pressing start;
 a human check in the middle of a run; closing one window with × (shown as 中断, nothing lost, the other window
@@ -93,7 +94,8 @@ class Site:
     def __init__(self):
         self.lock = threading.Lock()
         self.requests = []
-        self.challenge = {('entry', 'saiwaichou'): True}  # 幸町の入口：最初から人間認証
+        self.challenge = {('entry', store): True for store in MACHINES}
+        self.startup_redirects = {store: 0 for store in MACHINES}
         self.armed = None   # 途中の人間認証を出す機種（次にその表が求められたら出す）
 
     def page(self, path_qs):
@@ -102,8 +104,17 @@ class Site:
         query = parse_qs(url.query)
         with self.lock:
             self.requests.append(path_qs)
-            if url.path.endswith('/rack_info') and self.challenge.get(('entry', store)):
-                return self.human_check()
+            if url.path.endswith('/rack_info_kt/') and query.get('kind_code') == ['21'] and self.challenge.get(('entry', store)):
+                self.startup_redirects[store] += 1
+                # 長町南は店の入口、幸町は取り込み対象外の確認ページへ戻す。
+                return (f'/{store}/rack_info?check=1' if store == 'nagamachiminami'
+                        else f'/verify?store={store}')
+            if query.get('check') == ['1'] or url.path == '/verify':
+                store = query.get('store', [store])[0]
+                # 模擬サイト側の確認を解除するまでは、既存の認証文言に当たらない画面を保つ。
+                if self.challenge.get(('entry', store)):
+                    return '<meta http-equiv="refresh" content="1"><h2>この画面で操作を続ける</h2>'
+                return f'<meta http-equiv="refresh" content="0;url=/{store}/rack_info_kt/?kind_code=21">'
             machine = query.get('machine_name', [''])[0]
             if '/standlist_slot/' in url.path and self.armed == (store, machine):
                 self.challenge[('table', store, machine)] = True
@@ -151,8 +162,14 @@ class Site:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                page = site.page(self.path)
+                if page.startswith('/'):
+                    self.send_response(302)
+                    self.send_header('Location', page)
+                    self.end_headers()
+                    return
                 body = ('<!doctype html><meta charset="utf-8"><title>database LOCAL TEST</title><body>'
-                        '<h3>LOCAL DUMMY — real sites are not used</h3>' + site.page(self.path) + '</body>').encode()
+                        '<h3>LOCAL DUMMY — real sites are not used</h3>' + page + '</body>').encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Security-Policy', "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
@@ -263,7 +280,20 @@ def app_child(folder):
         assert order == list(bi.BULK_ORDER), order
         assert {s['day'] for s in statuses().values()} == {day}, statuses()
         results['passed'].append('one press (+ a quick second press) opened exactly 6 windows (3 per store) in order, one shared day ' + day)
-        # 幸町の3窓は同時に人間認証待ち。そのあいだ長町南は保存を進める。
+        # 2店舗とも入口・確認ページへ戻される。6窓が自動で一覧を開き直さないことを確かめる。
+        def all_waiting_after_redirect():
+            with site.lock:
+                assert all(n <= 3 for n in site.startup_redirects.values()), site.startup_redirects
+            return all(s.get('state') == 'auth' for s in statuses().values())
+
+        yield from until(all_waiting_after_redirect, 'all six windows waiting after redirects')
+        yield 2500
+        assert all_waiting_after_redirect()
+        with site.lock:
+            assert site.startup_redirects == {store: 3 for store in MACHINES}, site.startup_redirects
+        results['passed'].append('six windows waited after startup redirects; exactly one list request per window')
+        site.done(('entry', 'nagamachiminami'))
+        # 幸町の3窓は認証待ちのまま、確認を済ませた長町南は保存を進める。
         S = ('幸町・上', '幸町・下', '幸町・10機種目から')
         N = ('長町南・上', '長町南・10機種目から')
         yield from until(lambda: all(by_label(x)[1].get('state') == 'auth' for x in S),

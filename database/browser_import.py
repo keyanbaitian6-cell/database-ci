@@ -23,6 +23,7 @@ import threading
 import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qs, quote, urlparse
 
 from PIL import Image, ImageDraw
@@ -1153,7 +1154,7 @@ def page_kind(url, store):
     kind = parse_qs(parsed.query).get('kind_code', [''])[0]
     if path.endswith('/rack_info_kt/') and kind == '21':
         return 'list'
-    if '/standlist_slot/' in path or '/standgraph/' in path:
+    if kind in ('', '21') and ('/standlist_slot/' in path or '/standgraph/' in path):
         return 'capture'
     return 'store_page'
 
@@ -1211,21 +1212,22 @@ class BulkStart:
         self.status_path = Path(status_path)
         self.started = False
         self.state = None
-        self.message = None
-        self._moved_on = None  # 移動を出したときのページの番号（同じページで2回出さない）
+        self._written_status = None
+        self._may_open_list = True
+        self._list_navigation = None
         # 人間認証待ちになったらタスクバーを点滅させ、抜けたら止める（run_session が窓の題名で設定する）
         self.flash = None
 
     def report(self, state, message=''):
-        if (state, message) == (self.state, self.message):
-            return
         previous = self.state
-        self.state, self.message = state, message
+        self.state = state
         if self.flash is not None and (state == 'auth') != (previous == 'auth'):
             try:
                 self.flash(state == 'auth')
             except Exception as error:  # noqa: BLE001 - 点滅は知らせだけ。失敗しても取り込みは続ける
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.flash', error)
+        if (state, message) == self._written_status:
+            return
         try:
             with atomic_writer(self.status_path) as out:
                 json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
@@ -1233,12 +1235,13 @@ class BulkStart:
                            'at': datetime.now().astimezone().isoformat(timespec='seconds')}, out, ensure_ascii=False)
         except OSError as error:
             error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
+        else:
+            self._written_status = state, message
 
-    def _move(self, bridge, window, url):
-        if self._moved_on == bridge._documents:
-            return  # このページではもう移動を出した。読み込みが終わるのを待つ
-        self._moved_on = bridge._documents
-        window.load_url(url)
+    def _wait_for_auth(self, message):
+        self._may_open_list = False
+        self.report('auth', message)
+        return False
 
     def _waiting_for_check(self, window):
         """いまのページの待ちの理由（無ければ None）。取り込みカードの判定の部品がまだ入っていないページ
@@ -1254,81 +1257,72 @@ class BulkStart:
         return reason.get('error') or None
 
     def step(self, bridge, window):
+        """自動取り込みの処理を進めてよいページであれば True。"""
         if bridge._completed:
             self.report('done', bridge._completed)
-            return
-        if self.started:
-            self._step_running(bridge, window)
-        else:
-            self._step_preparing(bridge, window)
-
-    def _step_preparing(self, bridge, window):
+            return bridge._pending_advance is not None  # 完了前に届いた保存通知があれば処理する
         if bridge._connection.failure:
             self.report('stopped', bridge._connection.failure['message'])
-            return
-        url = window.get_current_url() or ''
-        kind = page_kind(url, self.store)
-        if kind == 'outside':
-            self.report('auth', '認証・確認の画面です。窓を選んで済ませてください（済んだら続けます）。')
-            return
-        if not bridge._overlay_ready.is_set():
-            if self.state != 'auth':  # 確認画面が自分で読み込み直す間は「人間認証待ち」のまま（表示をちらつかせない）
-                self.report('preparing', 'ページの読み込み待ち')
-            return
-        waiting = self._waiting_for_check(window)
-        if waiting == 'unknown':
-            return  # 判定の部品がまだ無い。次の回に見直す（何もしない）
-        if waiting and '確認画面' in waiting:
-            self.report('auth', '人間認証の画面です。窓を選んで済ませてください（済んだら続けます）。')
-            return
-        if waiting:
-            if self.state != 'auth':  # 確認画面の読み込み待ちの間は「人間認証待ち」のまま
-                self.report('preparing', waiting.replace('ON・', ''))
-            return
-        if kind != 'list':
-            self.report('preparing', '機種一覧（1000円46枚スロット／ハイスロ）を開いています')
-            self._move(bridge, window, machine_list_page(self.store))
-            return
-        probe = window.evaluate_js('window.__databaseAutoProbe && window.__databaseAutoProbe()')
-        if not isinstance(probe, dict) or probe.get('kind') != 'machines':
-            self.report('preparing', '機種一覧の表示待ち')
-            return
-        try:
-            state = bridge.set_auto_capture(True, self.seconds, self.day, self.direction)
-        except ValueError as error:
-            self.report('stopped', str(error))
-            return
-        bridge._render_auto()
-        if not state['enabled']:
-            self.report('stopped', state.get('message') or '自動取り込みを始められませんでした。')
-            return
-        self.started = True
-        self.report('running', state['message'])
-
-    def _step_running(self, bridge, window):
+            return False
         state = bridge.get_auto_capture()
-        if not state['enabled']:
-            # 利用者の停止ボタン・通信の失敗。自動では戻さない（もう一度始めるときは窓の「上から／下から」で）。
-            self.report('stopped', (bridge._connection.failure or {}).get('message') or '自動取り込みが止まりました。')
-            return
-        url = window.get_current_url() or ''
+        if self.started and not state['enabled']:
+            self.report('stopped', '自動取り込みが止まりました。')
+            # 対象ページで手動保存を行ったときは、停止中も保存通知を受け取る。
+            return (bridge._overlay_ready.is_set()
+                    and page_kind(window.get_current_url(), self.store) in ('list', 'capture')
+                    and not self._waiting_for_check(window))
+
+        url = window.get_current_url()
+        if not url or url == 'about:blank':
+            return False  # 起動時の空白ページは入口の移動枠を消費しない
         kind = page_kind(url, self.store)
         if kind == 'outside':
-            self.report('auth', '認証・確認の画面です。窓を選んで済ませてください（済んだら続けます）。')
-            return
-        if not bridge._overlay_ready.is_set() and self.state == 'auth':
-            return  # 確認画面が自分で読み込み直す間は「人間認証待ち」のまま
-        waiting = self._waiting_for_check(window) if bridge._overlay_ready.is_set() else 'unknown'
-        if waiting == 'unknown' and self.state == 'auth':
-            return  # 確認画面を読み込み直している途中。「人間認証待ち」のまま
-        if (waiting and '確認画面' in waiting) or '確認画面' in state['message']:
-            self.report('auth', '人間認証の画面です。窓を選んで済ませてください（済んだら続けます）。')
-            return
-        if bridge._overlay_ready.is_set() and not waiting and kind in ('store_page', 'other_store') \
-                and bridge._pending_advance is None and not any(c.poll() is None for c in bridge._children):
-            # 認証のあとに店の入口などへ戻ったときは、機種一覧へ戻して同じ日・同じ向きの未取得分から続ける。
-            self._move(bridge, window, machine_list_page(self.store))
+            return self._wait_for_auth('認証・確認の画面です。窓を選んで済ませてください（済んだら続けます）。')
+        if not bridge._overlay_ready.is_set():
+            return False  # 認証後や自動移動後の読み込み中も、直前の表示を保つ
+
+        waiting = self._waiting_for_check(window)
+        if waiting and '確認画面' in waiting:
+            return self._wait_for_auth('人間認証の画面です。窓を選んで済ませてください（済んだら続けます）。')
+        if kind not in ('list', 'capture'):
+            if self._may_open_list and same_page_url(url, BROWSER_URLS[self.store]):
+                if not waiting:
+                    self._may_open_list = False  # リダイレクトで文書が替わっても1窓につき1回
+                    self._list_navigation = (bridge._documents, monotonic() + 3)
+                    self.report('preparing', '機種一覧（1000円46枚スロット／ハイスロ）を開いています')
+                    window.load_url(machine_list_page(self.store))
+                return False
+            if self._list_navigation is not None:
+                document, deadline = self._list_navigation
+                if document == bridge._documents and monotonic() < deadline:
+                    return False  # 移動直後に元の文書がまだ見えている
+            return self._wait_for_auth('機種一覧へ進めませんでした。必要な確認を済ませ、この店の機種一覧を開いてください。')
+
+        self._may_open_list = False
+        self._list_navigation = None
+        if waiting:
+            return False
+        if not self.started or self.state == 'auth':
+            probe = window.evaluate_js('window.__databaseAutoProbe && window.__databaseAutoProbe()')
+            expected = ('machines',) if kind == 'list' else ('table', 'graph', 'no_racks', 'table_only_return')
+            if not isinstance(probe, dict) or probe.get('kind') not in expected:
+                if self.state != 'auth':
+                    self.report('preparing', '取り込み対象のページの表示待ち')
+                return False
+
+        if not self.started:
+            try:
+                state = bridge.set_auto_capture(True, self.seconds, self.day, self.direction)
+            except ValueError as error:
+                self.report('stopped', str(error))
+                return False
+            bridge._render_auto()
+            if not state['enabled']:
+                self.report('stopped', state.get('message') or '自動取り込みを始められませんでした。')
+                return False
+            self.started = True
         self.report('running', state['message'])
+        return True
 
 
 def parse_session_args(args):
@@ -2739,7 +2733,9 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         if bridge._connection.showing_error:
             return
         if current and not current.startswith('data:') and not is_allowed_url(current):
-            window.load_url(start_url)  # この窓の店の入口へ（一括取り込みの幸町の窓は幸町へ）
+            if starter is None:
+                window.load_url(start_url)  # 通常の単独窓は従来どおり入口へ戻す
+            # 一括窓に表示された認証・確認ページを移動で上書きしない。カードも入れない。
             return
         try:
             window.evaluate_js('window.__databaseLayout = ' + json.dumps(bridge._layout['overlay'])
@@ -2756,19 +2752,20 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
 
     def watch_advance_signal():
         while not stop.wait(0.1 if bridge.get_auto_capture()['enabled'] else 0.35):
+            may_capture = starter is None
+            if starter is not None:
+                try:
+                    may_capture = starter.step(bridge, window)
+                except Exception as error:  # noqa: BLE001 - 段取りの失敗は次の回に見直す
+                    error_log.record(data_dir, 'meruhen.bulk.step', error)
             try:
-                if not bridge._poll_advance():
+                if may_capture and not bridge._poll_advance():
                     bridge._auto_tick()
             except Exception as exc:
                 error_log.record(Path(db_path).parent, 'meruhen.auto.tick', exc)
                 state = bridge.get_auto_capture()
                 if state['enabled']:
                     bridge._auto.pause('ON・待機：' + str(exc), state['revision'])
-            if starter is not None:
-                try:
-                    starter.step(bridge, window)
-                except Exception as error:  # noqa: BLE001 - 段取りの失敗は次の回に見直す。理由は残す
-                    error_log.record(data_dir, 'meruhen.bulk.step', error)
             try:
                 if close_when_finished(bridge, window, Path(db_path).parent, window_id):
                     return

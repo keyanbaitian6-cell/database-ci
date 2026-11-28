@@ -5,6 +5,7 @@ import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import browser_import as bi
 import forward_validation
@@ -78,10 +79,10 @@ class BulkStartTests(unittest.TestCase):
     def read(self):
         return json.loads(self.status.read_text(encoding='utf-8'))
 
-    def test_entry_page_moves_to_the_machine_list_once_per_page_then_starts_with_the_shared_day_and_direction(self):
+    def test_entry_page_moves_to_the_machine_list_once_then_starts_with_the_shared_day_and_direction(self):
         bridge, window, starter = FakeBridge(), FakeWindow(bi.BROWSER_URLS['saiwaichou']), self.starter()
         starter.step(bridge, window)
-        starter.step(bridge, window)  # 同じページでは2回目の移動を出さない
+        starter.step(bridge, window)  # 移動先の読み込み中は二重に移動しない
         self.assertEqual(window.loads, [LIST['saiwaichou']])
         self.assertEqual(self.read()['state'], 'preparing')
         bridge._documents += 1
@@ -98,6 +99,55 @@ class BulkStartTests(unittest.TestCase):
                          ('running', '取り込み中', 'saiwaichou', 'bottom', DAY))
         starter.step(bridge, window)
         self.assertEqual(len(bridge.calls), 1)  # 1回だけ始める
+
+    def test_redirects_wait_after_one_automatic_navigation_per_window(self):
+        for store, direction in bi.BULK_ORDER:
+            with self.subTest(store=store, direction=direction):
+                bridge = FakeBridge()
+                entry = bi.BROWSER_URLS[store]
+                window = FakeWindow(entry)
+                starter = self.starter(store, direction)
+                flashes = []
+                starter.flash = flashes.append
+                starter.step(bridge, window)
+                for page in (entry, entry + '/verify', entry):
+                    bridge._documents += 1  # 毎回別の文書として入口・確認画面へ戻される
+                    window.url = page
+                    starter.step(bridge, window)
+                self.assertEqual(window.loads, [LIST[store]])
+                self.assertEqual(self.read()['state'], 'auth')
+                self.assertEqual(flashes, [True])
+                self.assertEqual(bridge.calls, [])
+
+                window.url, window.probe = LIST[store], {'kind': 'machines'}
+                starter.step(bridge, window)
+                self.assertEqual(self.read()['state'], 'running')
+                self.assertEqual(bridge.calls, [(True, 3.5, DAY, direction)])
+                self.assertEqual(flashes, [True, False])
+
+    def test_initial_navigation_that_leaves_the_same_document_expires_without_retry(self):
+        bridge, window, starter = FakeBridge(), FakeWindow(bi.BROWSER_URLS['saiwaichou']), self.starter()
+        with mock.patch.object(bi, 'monotonic', side_effect=[10, 11, 14, 15]):
+            starter.step(bridge, window)
+            starter.step(bridge, window)
+            self.assertEqual(self.read()['state'], 'preparing')
+            starter.step(bridge, window)
+            starter.step(bridge, window)
+        self.assertEqual(self.read()['state'], 'auth')
+        self.assertIn('機種一覧へ進めませんでした', self.read()['message'])
+        self.assertEqual(window.loads, [LIST['saiwaichou']])
+
+    def test_wrong_store_or_category_cannot_resume_a_running_window(self):
+        bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
+        window.probe = {'kind': 'machines'}
+        self.assertTrue(starter.step(bridge, window))
+        for url in (LIST['nagamachiminami'], LIST['saiwaichou'].replace('21', '4'),
+                    LIST['saiwaichou'].replace('rack_info_kt/', 'standlist_slot/').replace('21', '4')):
+            with self.subTest(url=url):
+                window.url = url
+                self.assertFalse(starter.step(bridge, window))
+                self.assertEqual(self.read()['state'], 'auth')
+        self.assertEqual(window.loads, [])
 
     def test_challenge_before_start_waits_without_moving_and_continues_after_it_is_done(self):
         bridge, window, starter = FakeBridge(), FakeWindow(bi.BROWSER_URLS['nagamachiminami']), self.starter('nagamachiminami', 'top')
@@ -122,8 +172,9 @@ class BulkStartTests(unittest.TestCase):
         bridge._documents += 1
         window.wait = None  # 利用者が済ませて、店の画面に戻った
         starter.step(bridge, window)
-        self.assertEqual(window.loads, [LIST['nagamachiminami']])
-        self.assertEqual(flashes, [True, False])
+        self.assertEqual(window.loads, [])
+        self.assertEqual(self.read()['state'], 'auth')  # 店の入口では確認待ちを解かない
+        self.assertEqual(flashes, [True])
         bridge._documents += 1
         window.url, window.probe = LIST['nagamachiminami'], {'kind': 'machines'}
         starter.step(bridge, window)
@@ -136,10 +187,20 @@ class BulkStartTests(unittest.TestCase):
         starter.report('auth', 'x')
         self.assertEqual(self.read()['state'], 'auth')
 
+    def test_status_is_retried_after_a_transient_write_failure_without_flashing_again(self):
+        starter = self.starter()
+        flashes = []
+        starter.flash = flashes.append
+        with mock.patch.object(bi, 'atomic_writer', side_effect=PermissionError('共有違反')):
+            starter.report('auth', 'x')
+        starter.report('auth', 'x')
+        self.assertEqual(self.read()['state'], 'auth')
+        self.assertEqual(flashes, [True])
+
     def test_flash_taskbar_finds_no_window_for_an_unknown_title(self):
         self.assertFalse(bi.flash_taskbar('database ブラウザ取り込み（存在しない窓）', True))
 
-    def test_outside_page_is_shown_as_authentication_and_other_store_is_moved_to_its_own_list(self):
+    def test_outside_page_and_other_store_wait_without_moving(self):
         bridge, starter = FakeBridge(), self.starter('saiwaichou', 'top')
         window = FakeWindow('https://example.com/challenge')
         starter.step(bridge, window)
@@ -148,19 +209,16 @@ class BulkStartTests(unittest.TestCase):
         window.probe = {'kind': 'machines'}
         starter.step(bridge, window)
         self.assertEqual(bridge.calls, [])
-        self.assertEqual(window.loads, [LIST['saiwaichou']])
+        self.assertEqual(window.loads, [])
+        self.assertEqual(self.read()['state'], 'auth')
 
     def test_challenge_while_running_waits_and_resumes_without_pressing_start_again(self):
         bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
         window.probe = {'kind': 'machines'}
         starter.step(bridge, window)
         self.assertTrue(starter.started)
-        bridge.auto['message'] = 'ON・確認画面の終了後に次へ進みます'
-        starter.step(bridge, window)
-        self.assertEqual(self.read()['state'], 'auth')
         window.wait = {'error': 'ON・確認画面で待機中。手動で確認してください。'}
-        bridge.auto['message'] = '次の取り込みを待っています'
-        starter.step(bridge, window)
+        self.assertFalse(starter.step(bridge, window))
         self.assertEqual(self.read()['state'], 'auth')
         # 読み込み直した直後で判定の部品がまだ無い：認証待ちのまま、移動もしない
         window.wait, window.missing = None, True
@@ -168,22 +226,24 @@ class BulkStartTests(unittest.TestCase):
         starter.step(bridge, window)
         self.assertEqual((self.read()['state'], window.loads), ('auth', []))
         window.missing = False
-        # 済ませたあと店の入口に戻った：同じ日・向きのまま、一覧へ戻して続ける（開始は押し直さない）
-        window.wait = None
+        # 認証後も入口からは移動せず、利用者が取り込み対象に戻したら再開する。
         bridge._documents += 1
-        starter.step(bridge, window)
+        self.assertFalse(starter.step(bridge, window))
+        self.assertEqual((self.read()['state'], window.loads), ('auth', []))
+        window.url = LIST['saiwaichou'].replace('rack_info_kt/', 'standgraph/') + '&rack_no=1'
+        window.probe = {'kind': 'graph'}
+        bridge.auto['message'] = 'ON・確認画面の終了後に次へ進みます'  # 前の状態文が残っていても待ち続けない
+        self.assertTrue(starter.step(bridge, window))
         self.assertEqual(self.read()['state'], 'running')
-        self.assertEqual(window.loads, [LIST['saiwaichou']])
+        self.assertEqual(window.loads, [])
         self.assertEqual(bridge.calls, [(True, 3.5, DAY, 'bottom')])
-        starter.step(bridge, window)
-        self.assertEqual(window.loads, [LIST['saiwaichou']])  # 同じページでは1回だけ
 
     def test_running_window_reports_done_and_stopped(self):
         bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
         window.probe = {'kind': 'machines'}
         starter.step(bridge, window)
         bridge.auto['enabled'] = False  # 利用者が窓の停止ボタンを押した
-        starter.step(bridge, window)
+        self.assertTrue(starter.step(bridge, window))  # 対象ページでの手動保存通知は止めない
         self.assertEqual(self.read()['state'], 'stopped')
         bridge._completed = '11/27 長町南：未取り込みの機種はありません（自動取り込みを停止しました）'
         starter.step(bridge, window)
