@@ -5472,3 +5472,22 @@
 - 推定原因（コードの流れからの推定、未再現）：`BulkStart`（`database/browser_import.py`、Claude 作 `11bef9b`）は、窓が `store_page`／`other_store` にいると `machine_list_page()`（一覧のURL）を `window.load_url` で直接開く（準備中は `kind != 'list'` のとき、取り込み中も入口などへ戻ったとき）。二重移動の止めは `_Bridge._documents`（同じ文書で2回動かさない）だけなので、サイトが一覧への直接アクセスを入口・確認ページへ戻すと、新しい文書ごとに一覧を開き直し、読み込みの速さで繰り返す。認証ページが `__databaseAutoWaitReason` の判定（hCaptcha 等の部品・決まった文言）に当たらないと `auth` にもならない。1窓の取り込み（従来のボタン）にはこの「一覧へ戻す」処理が無い。
 - 利用者への案内：直るまで一括ボタンは使わない（従来の1窓の取り込みは影響なし）。
 - 担当：利用者「codexにプロンプトおくって」→ ①の担当どおり Codex が直す。Codex の未統合ブランチ `fix/codex-meruhen-bulk-restart`（`fe7e922`・`bd9fddd`）も同じファイルを変えている。
+
+## 2026-11-28 夜 Codex　メルヘン一括取り込みの一覧への再移動を1回に制限
+
+- 対象は利用者が22:54に報告したPC版の一括取り込み。取得済みの正本 `origin/main` は `1100513`、`database-ci/main` は `b242067`。正本を含む後者から `fix/codex-meruhen-bulk-auth-loop` と `../wt-meruhen-auth` を作成し、修正を `8a47b76` に保存した。
+- 親画面の再起動対策 `fix/codex-meruhen-bulk-restart`（`fe7e922`・`bd9fddd`）との共通祖先は `f3a1794`。再起動台帳と親画面監視の変更は今回の枝に含めていない。6窓試験でWindowsの状態ファイル置換が一時的に失敗したため、同ブランチの状態書き込み再試行と回帰試験を取り込んだ。三者間の照合では `browser_import.py`、6窓の模擬サイト、共有記録の追記が重なる。統合時は両方の待機・復元試験を残す。
+- 修正前の再発試験は6窓相当すべて失敗。最初の一覧要求に続き、入口や確認ページへ戻るたびに別の文書として一覧へ進み、各窓で4回要求した。旧実装では対象外URLに対してカードの設置処理から入口へ戻す別経路もあった。実サイトの当時の認証ページとリダイレクト先は未確認。
+- `database/browser_import.py`：一覧への準備移動は各窓の初期入口で最大1回。入口・確認ページに戻されたらその場を保ち、理由を表示してタスクバーを点滅。確認を済ませて対象ページが表示されたら、同じ店舗・営業日・向きで続行する。待機中は取り込みの自動移動を止め、通常の単独窓は従来の経路を使う。認証ボタンは利用者が操作する。
+- `database/tests/test_meruhen_bulk.py`：6窓相当の再現、最初の移動が同一文書に留まった場合、別店舗・別貸出区分、Windowsの状態書き込み失敗を検証。 `database/tests/smoke_meruhen_bulk.py`：ローカルHTTPのリダイレクトを追加し、実際のWebView2で両店3窓ずつの待機・手動操作後の復帰と既存動作を照合。
+
+- 追加依頼では、取り込み窓の操作カードだけに「17機種目から取り込む」「23機種目から取り込む」を足した（`3383410`）。`database/auto_capture.py` は既存の方向ボタンと同じ開始・停止・選択表示を使う。`database/browser_import.py` は指定位置から末尾、次に先頭からの順とし、一覧が短ければ既存の10機種目と同じく最後の機種から始める。一括起動は長町南・幸町の上・下・10機種目からの計6窓。追加変更の試験は `database/tests/test_meruhen_bulk.py`、`database/tests/test_meruhen_day.py`、`database_android/tool/test_meruhen_start_positions_browser.mjs`。
+- ゲート初回はPC 1,235件とUTC 31件を通過。専用作業ツリーに未追跡の試験用シードがなかったため、Flutter全試験・解析・閲覧用ビルドの3項目は失敗した。`DEVELOPMENT_CHECKS.md` に従い空の `database_seed.example.json` を使って再実行した。PCの時刻依存試験は `TZ=JST-9` でプロセスのUTC差 `+09:00` を確認した。
+
+| 要件 | 結果 | 証拠 |
+| --- | --- | --- |
+| 修正前に繰り返しを検出し、修正後は1回で停止・認証待ち・再開 | 済 | `test_redirects_wait_after_one_automatic_navigation_per_window` は修正前6ケース失敗、修正後6ケース成功。関連の `test_meruhen*.py` は60件成功。 |
+| 2店舗6窓の実WebView2画面 | 済 | `python -B -u database/tests/smoke_meruhen_bulk.py`、最終版 `3383410` で10項目。localhostのHTTP 302で長町南は入口、幸町は別の確認ページへ戻し、各窓の一覧要求が1回、各窓が `auth`、確認後の再開・保存、途中の認証待ち、タスクバー点滅・解除、単独窓起動を確認。ログにはpywebviewの進捗コールバック例外と、一時環境にP’s CUBEのDBが無い旨が残った。 |
+| 読み込みループ修正版の全体ゲート | 済 | `8a47b76` で `bash database_android/tool/check_before_build.sh` が全項目成功。PC 1,236件、UTC 31件、Flutter 927件、静的解析、閲覧用ビルド・ステージ、共有用ステージ、JS・ブラウザー99項目。ログは `../outputs/meruhen-auth-loop-gate-final`。 |
+| 17・23機種目の追加後の回帰 | 済 | `3383410` で `python -B -m unittest discover -s tests` 1,236件、PCの関連JS・ブラウザー8本、上記の6窓試験10項目。ブラウザーで両ボタンが表示され、指定の営業日・方向で開始し、取り込み中に開始ボタンが無効になることを確認。PythonをPATHから呼ぶ `test_review_extraction.mjs` は初回に実行環境のPythonを拾えず、venvを指定して18件成功。ログは `../outputs/meruhen-start-positions`。追加差分はPCの取り込みカードと方向処理なので、全体ゲートはループ修正版で実施し、追加後はPC全体と関連する画面を流した。 |
+| 実サイト・本番環境への反映 | 未確認 | 対象サイトへの接続は行わず、本番DB・Cookie・設定は使用していない。元の作業ツリーと別ブランチの作業は保持した。mainへの統合、push、公開は利用者の指示待ち。 |
