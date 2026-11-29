@@ -1,5 +1,9 @@
-"""メルヘン2店舗の一括取り込み（2026-11-28）：窓の中の段取り（BulkStart）と、親画面側の4窓の起動（BulkLauncher）。"""
+"""メルヘン2店舗の一括取り込みの段取りと、親画面をまたぐ6窓の起動・終了管理。"""
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -10,6 +14,7 @@ from unittest import mock
 import browser_import as bi
 import forward_validation
 import meruhen_bulk
+import meruhen_bulk_registry
 
 DAY = bi.recent_days()[1]
 LIST = {s: bi.machine_list_page(s) for s in bi.BROWSER_URLS}
@@ -367,8 +372,10 @@ class PageAndArgsTests(unittest.TestCase):
 
 
 class FakeProcess:
-    def __init__(self, command):
+    def __init__(self, command, pid):
         self.command = command
+        self.pid = pid
+        self.birth = f'created:{pid}'
         self.code = None
 
     def poll(self):
@@ -382,13 +389,25 @@ class BulkLauncherTests(unittest.TestCase):
         self.data = Path(self.tmp.name)
         self.days = iter(['2026-11-27'] + ['2026-11-28'] * 5)
         self.processes = []
+        self.by_pid = {}
+        patcher = mock.patch.object(meruhen_bulk_registry, 'process_birth', side_effect=self.birth)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.launcher = self.new_launcher(today=lambda: next(self.days))
 
-        def popen(command):
-            process = FakeProcess(command)
-            self.processes.append(process)
-            return process
-        self.launcher = meruhen_bulk.BulkLauncher(self.data, lambda wid: ['python', 'browser_import.py', 'db', 'rep', wid],
-                                                  popen, today=lambda: next(self.days))
+    def birth(self, pid):
+        p = self.by_pid.get(pid)
+        return p.birth if p is not None and p.poll() is None else None
+
+    def popen(self, command):
+        process = FakeProcess(command, len(self.processes) + 1)
+        self.processes.append(process)
+        self.by_pid[process.pid] = process
+        return process
+
+    def new_launcher(self, today=lambda: '2026-11-27'):
+        return meruhen_bulk.BulkLauncher(self.data, lambda wid: ['python', 'browser_import.py', 'db', 'rep', wid],
+                                         self.popen, today=today)
 
     def options(self, process):
         c = process.command
@@ -425,13 +444,108 @@ class BulkLauncherTests(unittest.TestCase):
         def popen(command):
             if 'nagamachiminami' in command and 'bottom' in command:
                 raise OSError('起動できません')
-            process = FakeProcess(command)
-            self.processes.append(process)
-            return process
+            return self.popen(command)
         self.launcher.popen = popen
         started, _, failed = self.launcher.launch()
         self.assertEqual([w.label for w in started], ['長町南・上', '長町南・10機種目から', '幸町・上', '幸町・下', '幸町・10機種目から'])
         self.assertEqual([label for label, _ in failed], ['長町南・下'])
+        started, skipped, failed = self.new_launcher().launch()
+        self.assertEqual([w.label for w in started], ['長町南・下'])
+        self.assertEqual(len(skipped), 5)
+        self.assertFalse(failed)
+
+    def test_restart_recovers_all_six_and_reopens_only_the_vacant_slot(self):
+        started, _, _ = self.launcher.launch()
+        reopened = self.new_launcher()
+        restored = reopened.recover()
+        self.assertEqual([w.window_id for w in restored], [w.window_id for w in started])
+        self.assertTrue(all(w.alive() for w in restored))
+        self.assertEqual(reopened.recover(), [])
+        self.assertEqual(len(reopened.launch()[1]), 6)
+
+        self.processes[4].code = 1
+        self.assertFalse(restored[4].alive())
+        started, skipped, failed = reopened.launch()
+        self.assertEqual([w.label for w in started], ['幸町・下'])
+        self.assertEqual(len(skipped), 5)
+        self.assertFalse(failed)
+
+    def test_parent_reopened_during_startup_follows_the_actual_child(self):
+        started, _, _ = self.launcher.launch()
+        reopened = self.new_launcher()
+        restored = reopened.recover()[0]
+        boot = started[0].process
+        child = self.popen(['child'])
+        with mock.patch.object(os, 'getpid', return_value=child.pid), mock.patch.object(os, 'getppid', return_value=boot.pid):
+            self.assertTrue(reopened.registry.admits(restored.key, restored.window_id))
+        boot.code = 0
+        for launcher, window in ((reopened, restored), (self.launcher, started[0])):
+            self.assertEqual(launcher.recover(), [])
+            self.assertTrue(window.alive())
+            self.assertEqual(window.process.pid, child.pid)
+
+    def test_child_exiting_during_identity_check_does_not_reserve_the_slot(self):
+        registry = self.launcher.registry
+        key = ('nagamachiminami', '2026-11-27', 'top')
+        child = self.popen(['test'])
+
+        def reuse_pid(_):
+            child.code = 1
+            return 'a-different-process-reusing-the-pid'
+
+        with mock.patch.object(meruhen_bulk_registry, 'process_birth', side_effect=reuse_pid):
+            with self.assertRaisesRegex(OSError, '起動直後に終了'):
+                registry.launch(key, 'test-id', lambda: child)
+        self.assertEqual(registry.entries(), [])
+
+    def test_two_launchers_start_only_one_process_per_slot(self):
+        gate = threading.Barrier(2)
+
+        def start():
+            launcher = self.new_launcher()
+            gate.wait(timeout=5)
+            return launcher.launch()
+
+        with ThreadPoolExecutor(2) as pool:
+            attempts = [pool.submit(start) for _ in range(2)]
+            a, b = [attempt.result(timeout=15) for attempt in attempts]
+        self.assertEqual(len(a[0]) + len(b[0]), 6)
+        self.assertEqual(len(a[1]) + len(b[1]), 6)
+        self.assertEqual(a[2] + b[2], [])
+        self.assertEqual(len(self.new_launcher().recover()), 6)
+
+    def test_old_status_and_reused_pid_do_not_occupy_a_slot(self):
+        status = bi.bulk_status_path(self.data, 'old-status')
+        status.parent.mkdir()
+        status.write_text(json.dumps({'state': 'running', 'pid': os.getpid(), 'store': 'nagamachiminami',
+                                      'direction': 'top', 'day': '2026-11-27'}), encoding='utf-8')
+        self.assertEqual(self.launcher.recover(), [])
+        self.launcher.launch()
+        self.processes[0].birth = 'a-different-process-reusing-the-pid'
+        reopened = self.new_launcher()
+        self.assertFalse(reopened.recover()[0].alive())
+        started, skipped, failed = reopened.launch()
+        self.assertEqual([w.label for w in started], ['長町南・上'])
+        self.assertEqual(len(skipped), 5)
+        self.assertEqual(failed, [])
+
+    def test_closed_windows_wait_for_a_parent_and_only_one_parent_can_receive_the_last_close(self):
+        self.launcher.launch()
+        a = self.new_launcher()
+        b = self.new_launcher()
+        for process in self.processes:
+            process.code = 0
+        restored = a.recover()
+        self.assertEqual(len(b.recover()), 6)
+        self.assertTrue(a.registry.has_pending())
+        for w in restored:
+            self.assertFalse(w.alive())
+        for w in restored[:-1]:
+            self.assertEqual(a.registry.finish(w.window_id), (True, True))
+        self.assertEqual(b.registry.finish(restored[0].window_id), (False, True))
+        self.assertEqual(b.registry.finish(restored[-1].window_id), (True, False))
+        self.assertEqual(a.registry.finish(restored[-1].window_id), (False, False))
+        self.assertFalse(a.registry.has_pending())
 
     def test_status_lines(self):
         started, _, _ = self.launcher.launch()
@@ -451,6 +565,43 @@ class BulkLauncherTests(unittest.TestCase):
         self.assertEqual(s_down.status(self.data), ('stopped', '窓が閉じられました'))
         self.assertEqual([w.label for w in self.launcher.rows()], ['長町南・上', '長町南・下', '長町南・10機種目から',
                                                                    '幸町・上', '幸町・下', '幸町・10機種目から'])
+
+
+class BulkChildAdmissionTests(unittest.TestCase):
+    def test_child_waits_for_commit_and_refuses_a_rolled_back_launch(self):
+        marker_code = (
+            'from pathlib import Path; import sys; from meruhen_bulk_registry import BulkRegistry; '
+            'folder, ident, *key = sys.argv[1:]; '
+            'sys.exit(0 if BulkRegistry(Path(folder)).admits(key, ident) else 7)'
+        )
+        key = ('nagamachiminami', '2026-11-27', 'top')
+        with tempfile.TemporaryDirectory() as folder:
+            registry = meruhen_bulk_registry.BulkRegistry(folder)
+            children = []
+
+            def spawn(ident):
+                child = subprocess.Popen([sys.executable, '-B', '-c', marker_code, folder, ident, *key],
+                                         cwd=Path(meruhen_bulk_registry.__file__).parent)
+                children.append(child)
+                return child
+
+            def interrupted_launch():
+                spawn('rolled-back')
+                raise OSError('起動の確定に失敗')
+
+            try:
+                with self.assertRaises(OSError):
+                    registry.launch(key, 'rolled-back', interrupted_launch)
+                self.assertEqual(children[0].wait(timeout=10), 7)
+                self.assertEqual(registry.entries(), [])
+                child = registry.launch(key, 'committed', lambda: spawn('committed'))
+                self.assertEqual(child.wait(timeout=10), 0)
+                self.assertEqual(registry.entries()[0].poll(), 0)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.terminate()
+                    child.wait(timeout=10)
 
 
 if __name__ == '__main__':

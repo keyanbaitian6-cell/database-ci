@@ -1,0 +1,143 @@
+"""一括取り込みの起動と終了を、PC本体のプロセスをまたいで管理する。"""
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import sqlite3
+
+
+if os.name == 'nt':
+    import ctypes
+    from ctypes import wintypes
+
+    _kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    _kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _kernel.OpenProcess.restype = wintypes.HANDLE
+    _kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    _kernel.WaitForSingleObject.restype = wintypes.DWORD
+    _kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    _kernel.GetProcessTimes.restype = wintypes.BOOL
+    _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel.CloseHandle.restype = wintypes.BOOL
+
+    def process_birth(pid):
+        """実行中のプロセスの作成時刻。権限や照会の失敗は終了扱いにしない。"""
+        query_and_synchronize = 0x1000 | 0x100000
+        handle = _kernel.OpenProcess(query_and_synchronize, False, pid)
+        if not handle:
+            error = ctypes.get_last_error()
+            if error == 87:  # ERROR_INVALID_PARAMETER（存在しないPID）
+                return None
+            raise ctypes.WinError(error)
+        try:
+            state = _kernel.WaitForSingleObject(handle, 0)
+            if state == 0:  # WAIT_OBJECT_0（終了済み）
+                return None
+            if state != 258:  # WAIT_TIMEOUT（まだ実行中）
+                raise ctypes.WinError(ctypes.get_last_error())
+            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            if not _kernel.GetProcessTimes(handle, created, exited, kernel, user):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
+        finally:
+            _kernel.CloseHandle(handle)
+
+else:
+    def process_birth(pid):
+        """Linuxのローカル試験用。起動IDとプロセス開始tickを含める。"""
+        proc = Path('/proc')
+        boot = (proc / 'sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
+        try:
+            status = (proc / str(pid) / 'stat').read_text(encoding='utf-8', errors='replace')
+        except FileNotFoundError:
+            return None
+        # comm が空白や括弧を含む場合がある。末尾の閉じ括弧の後が第3項（state）。
+        fields = status.rsplit(')', 1)[1].split()
+        if fields[0] in ('Z', 'X', 'x'):
+            return None
+        return f'{boot}:{fields[19]}'
+
+
+@dataclass(frozen=True)
+class Registration:
+    window_id: str
+    store: str
+    day: str
+    direction: str
+    pid: int
+    birth: str
+    entered: int
+
+    def poll(self):
+        # 復元した窓では終了コードは不要。None は同じプロセスがまだ動いている場合だけ。
+        return None if process_birth(self.pid) == self.birth else 0
+
+
+class BulkRegistry:
+    def __init__(self, folder):
+        self.path = Path(folder) / 'windows.sqlite3'
+
+    @contextmanager
+    def _transaction(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=3, isolation_level=None)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('''CREATE TABLE IF NOT EXISTS windows (
+                window_id TEXT PRIMARY KEY, store TEXT NOT NULL, day TEXT NOT NULL,
+                direction TEXT NOT NULL, pid INTEGER NOT NULL, birth TEXT NOT NULL,
+                entered INTEGER NOT NULL DEFAULT 0)''')
+            yield db
+
+    def launch(self, key, window_id, spawn):
+        """空いた枠だけを起動。起動が確定するまで、他の親と起動された子は同じ鍵を待つ。"""
+        with self._transaction() as db:
+            rows = db.execute('SELECT * FROM windows WHERE store=? AND day=? AND direction=?', key)
+            if any(Registration(*row).poll() is None for row in rows):
+                return None
+            process = spawn()
+            birth = process_birth(process.pid) if process.poll() is None else None
+            # 元の Popen の終了も確認し、照会中にPIDが再利用された別プロセスを登録しない。
+            if process.poll() is not None or birth is None:
+                raise OSError('取り込み窓が起動直後に終了しました。')
+            db.execute('INSERT INTO windows (window_id, store, day, direction, pid, birth) VALUES (?, ?, ?, ?, ?, ?)',
+                       (window_id, *key, process.pid, birth))
+            return process
+
+    def admits(self, key, window_id):
+        """親が記録を確定できなかった子は、ブラウザーを開く前に終了する。"""
+        pid = os.getpid()
+        with self._transaction() as db:
+            row = db.execute('SELECT * FROM windows WHERE window_id=? AND store=? AND day=? AND direction=?',
+                             (window_id, *key)).fetchone()
+            if row is None:
+                return False
+            boot = Registration(*row)
+            # Windows の venv は実際に Python を動かす子を起動する。呼出元は同じ登録済みプロセスか、その直接の子。
+            if boot.entered or boot.pid not in (pid, os.getppid()) or boot.poll() is not None:
+                return False
+            db.execute('UPDATE windows SET pid=?, birth=?, entered=1 WHERE window_id=?',
+                       (pid, process_birth(pid), window_id))
+            return True
+
+    def entries(self):
+        if not self.path.exists():
+            return []
+        with self._transaction() as db:
+            return [Registration(*row) for row in db.execute('SELECT * FROM windows ORDER BY rowid')]
+
+    def has_pending(self):
+        if not self.path.exists():
+            return False
+        with self._transaction() as db:
+            return db.execute('SELECT 1 FROM windows LIMIT 1').fetchone() is not None
+
+    def finish(self, window_id):
+        """終了を受け取れたかと、ほかに終了処理待ちの窓があるかを同じ取引で返す。"""
+        with self._transaction() as db:
+            row = db.execute('SELECT * FROM windows WHERE window_id=?', (window_id,)).fetchone()
+            if row is not None:
+                if Registration(*row).poll() is None:
+                    return None  # 起動用プロセスの終了後も、引き継いだ実プロセスが動作中
+                db.execute('DELETE FROM windows WHERE window_id=?', (window_id,))
+            remaining = db.execute('SELECT 1 FROM windows LIMIT 1').fetchone() is not None
+            return row is not None, remaining

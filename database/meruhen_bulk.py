@@ -9,10 +9,12 @@
 """
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from pathlib import Path
 
 import browser_import as bi
+from meruhen_bulk_registry import BulkRegistry
 
 
 class BulkWindow:
@@ -21,6 +23,7 @@ class BulkWindow:
         self.window_id, self.process = window_id, process
         self.label = bi.bulk_label(store, direction)
         self.finished = None  # 親画面が受け取った完了の文（自分で閉じたとき）
+        self.closed = False  # この親画面で終了監視を済ませたか
 
     @property
     def key(self):
@@ -31,14 +34,13 @@ class BulkWindow:
 
     def status(self, data_dir):
         """(状態の名前, 表示の文)。窓が閉じたあとは、完了の知らせがあれば完了、無ければ中断（×・停止など）。"""
-        if not self.alive():
-            if self.finished or bi.finished_path(data_dir, self.window_id).exists():
+        report = bi.read_bulk_status(data_dir, self.window_id) or {}
+        if self.closed or not self.alive():
+            if self.finished or bi.finished_path(data_dir, self.window_id).exists() or report.get('state') == 'done':
                 return 'done', self.finished or ''
-            report = bi.read_bulk_status(data_dir, self.window_id) or {}
             reason = report.get('message') if report.get('state') == 'stopped' else ''
             return 'stopped', reason or '窓が閉じられました'
-        report = bi.read_bulk_status(data_dir, self.window_id)
-        if not report or report.get('state') not in bi.BULK_STATE_LABELS:
+        if report.get('state') not in bi.BULK_STATE_LABELS:
             return 'preparing', '取り込み窓を開いています'
         return report['state'], report.get('message') or ''
 
@@ -58,10 +60,21 @@ class BulkLauncher:
         self.command_for = command_for
         self.popen = popen
         self.today = today
-        self.windows: list[BulkWindow] = []
+        self.registry = BulkRegistry(self.data_dir / bi.BULK_FOLDER)
+        self.windows: dict[str, BulkWindow] = {}
 
-    def running(self, key):
-        return any(w.key == key and w.alive() for w in self.windows)
+    def recover(self):
+        """以前の親画面が起動した窓と、閉じた直後の未処理の窓を登録する。"""
+        added = []
+        for record in self.registry.entries():
+            if record.window_id not in self.windows:
+                window = BulkWindow(record.store, record.day, record.direction, record.window_id, record)
+                self.windows[record.window_id] = window
+                added.append(window)
+            elif record.entered:
+                # 起動用Pythonの登録直後に復元した場合も、実際の窓が引き継いだPIDを監視する。
+                self.windows[record.window_id].process = record
+        return added
 
     def launch(self):
         """足りない窓だけを順に開く。戻り値：(開いた窓, 開いていたので飛ばした窓の名前, 開けなかった (名前, 例外))。"""
@@ -69,27 +82,29 @@ class BulkLauncher:
         started, skipped, failed = [], [], []
         for slot, (store, direction) in enumerate(bi.BULK_ORDER):
             key = (store, day, direction)
-            if self.running(key):
-                skipped.append(bi.bulk_label(store, direction))
-                continue
             window_id = uuid.uuid4().hex[:12]
-            command = list(self.command_for(window_id)) + [
-                '--store', store, '--day', day, '--direction', direction, '--slot', str(slot)]
+
+            def spawn():
+                command = list(self.command_for(window_id)) + [
+                    '--store', store, '--day', day, '--direction', direction, '--slot', str(slot)]
+                return self.popen(command)
+
             try:
-                process = self.popen(command)
-            except OSError as error:
+                process = self.registry.launch(key, window_id, spawn)
+            except (OSError, sqlite3.Error) as error:
                 failed.append((bi.bulk_label(store, direction), error))
                 continue
+            if process is None:
+                skipped.append(bi.bulk_label(store, direction))
+                continue
             window = BulkWindow(store, day, direction, window_id, process)
-            self.windows.append(window)
+            self.windows[window_id] = window
             started.append(window)
         return started, skipped, failed
 
     def rows(self):
-        """親画面に出す行（店・向きごとに最後に開いた窓。開いたことがなければ出さない）。"""
-        rows = []
+        """稼働中の窓をすべて出す。店・向きごとに、終了した窓だけなら最新の一窓を出す。"""
         for store, direction in bi.BULK_ORDER:
-            latest = [w for w in self.windows if (w.store, w.direction) == (store, direction)]
-            if latest:
-                rows.append(latest[-1])
-        return rows
+            windows = [w for w in self.windows.values() if (w.store, w.direction) == (store, direction)]
+            open_by_day = {w.day: w for w in windows if not w.closed}
+            yield from open_by_day.values() if open_by_day else windows[-1:]

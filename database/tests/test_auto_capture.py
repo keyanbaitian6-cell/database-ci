@@ -263,6 +263,21 @@ class BridgeAutoCaptureTests(unittest.TestCase):
         other = _Bridge('unused.db', 'unused-reports', 'unused.py')
         self.assertNotEqual(other._signal_path, self.bridge._signal_path)
 
+    def test_save_progress_is_refreshed_only_in_a_document_that_stays_open(self):
+        revision = self.bridge.get_auto_capture()['revision']
+        other_page = self.url.replace('rack_no=710', 'rack_no=711')
+        for generation in (None, revision):
+            for target, expected in ((other_page, False), (other_page + '#next', False),
+                                     (self.url + '#next', True), (None, True)):
+                with self.subTest(generation=generation, target=target):
+                    self.bridge._pending_advance = (
+                        {'message': '保存済み', 'next_url': target}, generation, self.bridge._auto_session, self.url)
+                    self.bridge._window.evaluate_js.reset_mock()
+                    self.bridge._poll_advance()
+                    calls = self.bridge._window.evaluate_js.call_args_list
+                    self.assertEqual(any('__databaseRefreshProgress' in c.args[0] for c in calls), expected)
+                    self.assertIsNone(self.bridge._pending_advance)
+
     def test_off_does_not_reenable_legacy_movement_on_new_document(self):
         self.bridge.set_auto_capture(False, 0.1)
         self.bridge._loaded()

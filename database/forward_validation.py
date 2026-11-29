@@ -218,8 +218,8 @@ class CaptureWindowTracker:
     def __init__(self):
         self._entries: list[dict] = []
 
-    def add(self, process, label: str) -> dict:
-        entry = {'process': process, 'label': label, 'source': window_source(label)}
+    def add(self, process, label: str, *, bulk=False) -> dict:
+        entry = {'process': process, 'label': label, 'source': window_source(label), 'bulk': bulk}
         self._entries.append(entry)
         return entry
 
@@ -229,9 +229,10 @@ class CaptureWindowTracker:
         except ValueError:
             pass
 
-    def has_open(self, source: str | None = None) -> bool:
+    def has_open(self, source: str | None = None, *, include_bulk=True) -> bool:
         """まだ動いているか、終了直後の後処理が済んでいない窓があるか。"""
-        return any(source is None or e['source'] == source for e in self._entries)
+        return any((source is None or e['source'] == source) and (include_bulk or not e['bulk'])
+                   for e in self._entries)
 
     def has_live(self, source: str | None = None) -> bool:
         """プロセス自体が現在も動いている窓があるか（起動時の定期確認向け）。"""

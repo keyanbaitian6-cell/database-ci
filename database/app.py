@@ -1083,18 +1083,24 @@ def main():
 
     def capture_open(source=None):
         """取り込み窓が開いているか（起動時確認は実プロセスの生存、終了判定は未処理窓の有無）。"""
-        return capture_tracker.has_open(source)
+        return capture_tracker.has_open(source) or (source in (None, 'meruhen') and bulk_capture_pending())
 
     def watch_capture_window(process, label, take_message, after_auto=None, take_stop=None, after_close=None,
-                             poll_notice=None):
+                             poll_notice=None, bulk_window=None):
         """自動取り込みが全部終わると取り込み窓は自分で閉じる（2026-10-30、サイトへの接続を止めるため）。
         窓が開いている間に poll_notice が文を返せばログ欄へ出す（最小化中の待機知らせ等、2026-11-23）。
         窓のプロセスが終わったら、その結果をログ欄に出す。自動で閉じたとき（結果の文がある）は after_auto も呼ぶ。"""
-        entry = capture_tracker.add(process, label)
+        entry = capture_tracker.add(process, label, bulk=bulk_window is not None)
         source = entry['source']
 
         def check():
-            if process.poll() is None:
+            try:
+                running = bulk_window.alive() if bulk_window is not None else process.poll() is None
+            except OSError as error:
+                error_log.record(DATA_DIR, 'capture.poll', error)
+                root.after(2000, check)
+                return
+            if running:
                 if poll_notice is not None:
                     try:
                         notice = poll_notice()
@@ -1106,6 +1112,21 @@ def main():
                         logbox.see('end')
                 root.after(2000, check)
                 return
+            bulk_remaining = False
+            if bulk_window is not None:
+                try:
+                    finished = bulk_launcher.registry.finish(bulk_window.window_id)
+                except (OSError, sqlite3.Error) as error:
+                    error_log.record(DATA_DIR, 'meruhen.bulk.finish', error)
+                    finished = None
+                if finished is None:
+                    root.after(2000, check)
+                    return
+                claimed, bulk_remaining = finished
+                bulk_window.closed = True
+                if not claimed:
+                    capture_tracker.remove(entry)
+                    return  # 別の親画面が終了後の処理を引き受けた
             # 2窓が同時に閉じたとき、まだ check() が走っていない別窓まで外して早合点しないよう、
             # 自分のエントリだけをここで取り除く（2026-11-23）。
             capture_tracker.remove(entry)
@@ -1141,7 +1162,10 @@ def main():
             # この原本DBの取り込み窓がすべて閉じ終えたら、別店舗の窓が開いていても終わった側の日次学習をすぐ動かす
             # （2026-11-23：サイトセブン2窓とメルヘンを並行した際、メルヘン終了までP-STATION側が待たされていた）。
             # 手で閉じたときも同様に動かし、途中のデータは ready が「取り込み待ち」にする。
-            if not capture_tracker.has_open(source):
+            still_open = capture_tracker.has_open(source, include_bulk=source != 'meruhen')
+            if source == 'meruhen':
+                still_open = still_open or bulk_remaining or bulk_capture_pending()
+            if not still_open:
                 if source == 'pscube':
                     deferred = forward_gate.flush()
                     if deferred is not None:
@@ -1277,13 +1301,28 @@ def main():
 
     # メルヘン2店舗の一括取り込み（2026-11-28 利用者）。窓（1店舗3窓）の起動・二重起動の防止は meruhen_bulk.BulkLauncher、
     # 窓の中の段取り（機種一覧→上から／下から取り込む、人間認証での待機と再開）は browser_import.BulkStart。
-    # 窓ごとの完了・バックアップ・日次学習の起動は、個別の取り込みと同じ watch_capture_window に任せる。
+    # 窓ごとの終了後の処理は個別の取り込みと同じ watch_capture_window に任せる。バックアップは子窓自身が行う。
     import meruhen_bulk
     bulk_launcher = meruhen_bulk.BulkLauncher(
         DATA_DIR, lambda window_id: meruhen_browser_command(window_id),
         lambda command: subprocess.Popen(command, cwd=str(ROOT)))
     bulk_shown = {}
+    bulk_labels = []  # 表示順に保持し、状態が変わった行だけを書き換える
     bulk_timer = [None]  # 状態表示の更新の予約（1つだけ）
+
+    def bulk_capture_pending():
+        try:
+            return bulk_launcher.registry.has_pending()
+        except (OSError, sqlite3.Error) as error:
+            error_log.record(DATA_DIR, 'meruhen.bulk.pending', error)
+            return True  # 台帳を読めない間は終了済みとみなさない
+
+    def watch_bulk_window(window):
+        def take():
+            import browser_import
+            window.finished = browser_import.take_finished_message(DATA_DIR, window.window_id)
+            return window.finished
+        watch_capture_window(window.process, f'メルヘン（{window.label}）', take, bulk_window=window)
 
     def open_meruhen_bulk():
         try:
@@ -1292,13 +1331,7 @@ def main():
             messagebox.showerror('起動できません', f'一括取り込みを開始できません：{exc}', parent=root)
             return
         for window in started:
-            def take(window=window):
-                import browser_import
-                message = browser_import.take_finished_message(DATA_DIR, window.window_id)
-                if message:
-                    window.finished = message
-                return message
-            watch_capture_window(window.process, f'メルヘン（{window.label}）', take)
+            watch_bulk_window(window)
         if started:
             logbox.insert('end', f'メルヘン2店舗の一括取り込みを始めました（{started[0].day}・'
                           + '、'.join(w.label for w in started) + '）。窓ごとの状態はボタンの下に出ます。\n')
@@ -1313,21 +1346,38 @@ def main():
         if bulk_timer[0] is not None:
             root.after_cancel(bulk_timer[0])
             bulk_timer[0] = None
-        rows = bulk_launcher.rows()
-        for widget in bulk_rows.winfo_children():
-            widget.destroy()
         active = False
-        for window in rows:
-            state, line = window.text(DATA_DIR)
+        try:
+            for window in bulk_launcher.recover():
+                watch_bulk_window(window)
+        except (OSError, sqlite3.Error) as error:
+            error_log.record(DATA_DIR, 'meruhen.bulk.recover', error)
+            active = True
+        rows = list(bulk_launcher.rows())
+        while len(bulk_labels) > len(rows):
+            bulk_labels.pop().destroy()
+        for index, window in enumerate(rows):
+            active = active or not window.closed
+            try:
+                state, line = window.text(DATA_DIR)
+            except OSError as error:
+                error_log.record(DATA_DIR, 'meruhen.bulk.status', error)
+                state, line = 'preparing', f'{window.label}　窓の状態を確認できません'
+            if sum(other.label == window.label for other in rows) > 1:
+                line = f'{line}［{window.day}］'
             color = {'auth': '#b54708', 'stopped': '#b42318', 'done': '#087d59'}.get(state)
-            ttk.Label(bulk_rows, text=line, style='Sub.TLabel',
-                      **({'foreground': color} if color else {})).pack(anchor='w')
+            if index == len(bulk_labels):
+                label = ttk.Label(bulk_rows, style='Sub.TLabel')
+                label.pack(anchor='w')
+                bulk_labels.append(label)
+            label = bulk_labels[index]
+            if label.cget('text') != line:
+                label.configure(text=line, foreground=color or '')
             previous = bulk_shown.get(window.window_id)
             if previous != state and state in ('auth', 'done', 'stopped'):
                 logbox.insert('end', line + '\n')
                 logbox.see('end')
             bulk_shown[window.window_id] = state
-            active = active or state not in ('done', 'stopped')
         if active:
             bulk_timer[0] = root.after(1000, refresh_bulk_rows)
 
@@ -2333,6 +2383,7 @@ def main():
         from daily_learning_runtime import trace
         trace(DATA_DIR, f'PCアプリを起動しました（版 {source_version()}）')
     note_app_start()
+    root.after(0, refresh_bulk_rows)  # 前の親画面に残った取り込み窓を、日次学習の起動時確認より先に引き継ぐ
     root.after(5_000, forward_on_start)
     root.after(5_000, daily_on_start)
     root.after(10_000, daily_tick)

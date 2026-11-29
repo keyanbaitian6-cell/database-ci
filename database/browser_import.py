@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from auto_capture import AUTO_CAPTURE_JS, AutoCapture
 import error_log
 from file_io import atomic_writer, take_notice, write_notice
+from meruhen_bulk_registry import BulkRegistry
 from pscube_connection import BrowserConnection, install_webview2_handlers, present_connection_failure, reopen_page, retry_target
 
 from collector import HEADERS, HEADERS_NO_MAX_HOLD, HOST, parse_table
@@ -1772,40 +1773,48 @@ class _Bridge:
         if message:
             self._window.evaluate_js("try { localStorage.setItem('database-last-status', " +
                 json.dumps(message) + "); } catch (e) {}")
-            self._window.evaluate_js('window.__databaseRefreshProgress && window.__databaseRefreshProgress()')
             self._window.evaluate_js("(() => { const s = document.getElementById('database-capture-status'); "
                 "if (s) s.textContent = " + json.dumps(message) + '; })()')
             payload.pop('message', None)
-        if url and is_allowed_url(url):
-            if generation is None:
-                self._window.evaluate_js('location.href = ' + json.dumps(url))
-            else:
-                state = self._auto.state()
-                if state['enabled'] and self._auto_session == session:
-                    # A reload or a manually resolved challenge changes the
-                    # document revision, but must not cancel this save's
-                    # continuation when the browser returns to its source.
-                    if not self._overlay_ready.is_set():
-                        return True
-                    current_url = self._window.get_current_url() or ''
-                    if current_url.split('#')[0] != (source_url or '').split('#')[0]:
-                        waiting = self._window.evaluate_js(
-                            'window.__databaseAutoWaitReason && window.__databaseAutoWaitReason()')
-                        if isinstance(waiting, dict) and ('確認画面' in waiting.get('error', '') or
-                                                         '読み込み' in waiting.get('error', '')):
-                            self._auto.pause('ON・確認画面の終了後に次へ進みます', state['revision'])
-                            self._render_auto()
-                            return True
-                        self._pending_advance = None
-                        return True
-                    moved = self._auto.run_current(state['revision'], lambda: self._window.evaluate_js(
-                        'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
-                    if not moved:
-                        self._auto.pause('ON・確認画面の終了後に次へ進みます', state['revision'])
-                        self._render_auto()
-                        return True
-        self._pending_advance = None
+        same_document = False
+        if message and isinstance(url, str) and '#' in url:
+            current = self._window.get_current_url() or ''
+            same_document = same_page_url(current.partition('#')[0], url.partition('#')[0])
+        moved = self._advance_after_save(url, generation, session, source_url)
+        if moved is not None:
+            self._pending_advance = None
+        # 次の文書はカードを入れた時に最新件数を読む。離れる文書で非同期のDB照会を始めると、
+        # 結果を返す前にコールバックが消える。同じ文書内の移動・待機・手動保存ではその場で更新する。
+        if message and self._overlay_ready.is_set() and (not moved or same_document):
+            self._window.evaluate_js('window.__databaseRefreshProgress && window.__databaseRefreshProgress()')
         return True
+
+    def _advance_after_save(self, url, generation, session, source_url):
+        """True は移動指示済み、False はその場で終了、None は移動を保留して次回に再判定。"""
+        if not url or not is_allowed_url(url):
+            return False
+        if generation is None:
+            self._window.evaluate_js('location.href = ' + json.dumps(url))
+            return True
+        state = self._auto.state()
+        if not state['enabled'] or self._auto_session != session:
+            return False
+        if not self._overlay_ready.is_set():
+            return None
+        current_url = self._window.get_current_url() or ''
+        if current_url.split('#')[0] != (source_url or '').split('#')[0]:
+            waiting = self._window.evaluate_js('window.__databaseAutoWaitReason && window.__databaseAutoWaitReason()')
+            if not isinstance(waiting, dict) or not any(
+                    text in waiting.get('error', '') for text in ('確認画面', '読み込み')):
+                return False
+        else:
+            moved = self._auto.run_current(state['revision'], lambda: self._window.evaluate_js(
+                'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+            if moved:
+                return True
+        self._auto.pause('ON・確認画面の終了後に次へ進みます', state['revision'])
+        self._render_auto()
+        return None
 
     def _loading(self):
         self._overlay_ready.clear()
@@ -2717,6 +2726,10 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         raise ValueError('一括取り込みの窓には、店と窓IDが要ります。')
     start_url = BROWSER_URLS[store] if store else DEFAULT_START
     data_dir = Path(db_path).parent
+    if bulk is not None:
+        key = (store, bulk['day'], bulk['direction'])
+        if not BulkRegistry(data_dir / BULK_FOLDER).admits(key, window_id):
+            return  # 起動元が台帳を確定できなかった窓はサイトを開かない
     take_finished_message(data_dir, window_id)  # 同じ窓IDの古い知らせが残っていれば消す（ほかの窓の分は消さない）
     starter = None
     if bulk is not None:
