@@ -5563,3 +5563,21 @@
 | 実サイトでの体感・止まる窓が無いか | 未確認 | 利用者の次の取り込みで `site777-browser.log` の `overlay_failed` を見る |
 
 - 送信（2026-11-30 6:31 日本時間、利用者「pushして」）：`python tools/push_ci.py` で `e6df913`・`1ec1742`・`0bb190a` を `keyanbaitian6-cell/database-ci` の main へ1回で送った（`914b32c..0bb190a`）。CI：https://github.com/keyanbaitian6-cell/database-ci/actions/runs/46312641603（送信直後は待ち。結果は未確認）。
+
+### 2026-11-30 朝 Claude（Opus 5.5）：今回の3コミットの不具合・品質低下の点検
+
+- 依頼：利用者「今回の修正で不具合や品質低下がないかを確認して」。対象 `914b32c..0bb190a`（`e6df913`・`1ec1742`・`0bb190a`）。
+- 読み直したこと：
+  - selenium を後から読む件：`webdriver`・`By`・例外などを使うのは `Collector.start()` 以降だけ（`run` の中で最初に `start`）。ほかのモジュールが `collector` から読むのは `HEADERS`・`parse_table` などで、selenium は使わない。PIL を使うのも `render_curve_image` だけ。
+  - 一括窓の間引き（`BulkStart.quiet`）：飛ばすのは、保存の知らせ・移動の予定・取り込みの時刻・接続の失敗・完了のどれも無いときだけで、確かめは1秒に1回は必ず行う。遅れうるのは、認証待ちの表示・窓を閉じる判定の最大約1秒だけ。保存中は `due(busy=True)` で、次の取り込みを保存の終わりから数え直す（従来どおり）。
+  - カードの準備待ち：待つのはページの中だけで、サイトへの要求は増えない。最大約10秒たっても準備できなければ、従来どおり1回入れてみる。待っている間に別のページへ替わったら、新しいページの読み込みで入れ直す。
+  - 10・20機種目から：一覧のページ番号は整数だと確かめてから並べるので、並べ替えで落ちない。一覧の全ページを読んでから機種を選ぶ。範囲で次の日へ進むときは、一覧の並びを残したまま進む（機種一覧は日付で変わらない。従来の `_models` と同じ扱い）。
+- 試験：PC全試験 1,245件成功（`database/.venv/Scripts/python.exe -m unittest discover -s tests -p "test_*.py"`）。CI https://github.com/keyanbaitian6-cell/database-ci/actions/runs/46312641603 は full・pc (ubuntu)・pc (windows) の3つとも成功。
+- 実際の記録：`data/errors.log` の `meruhen.overlay` は直す前の 11/30 0:13 が最後。`data/logs/site777-browser.log` の `overlay_failed` は 11/21 7:52 が最後。直したコミット（11/30 0:50）のあとに取り込みは動いていないので、実際に効いたかはまだ分からない。
+- 見た目の変化：サイトセブンのカードはボタンが2列×2段になり、1段ぶん（約35px）高くなった。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 今までの動きが壊れていない | 済 | PC全試験 1,245件成功、CI 3ジョブ成功（Claude） |
+| 読み直しで見つかった不具合 | なし | 上の4点（Claude がコードで確かめた） |
+| 実際の取り込みで止まる窓が無くなったか | 未確認 | 直したあと取り込みが動いていない。次の取り込みのあとに `meruhen.overlay`・`overlay_failed` を見る |
