@@ -5491,3 +5491,26 @@
 | 読み込みループ修正版の全体ゲート | 済 | `8a47b76` で `bash database_android/tool/check_before_build.sh` が全項目成功。PC 1,236件、UTC 31件、Flutter 927件、静的解析、閲覧用ビルド・ステージ、共有用ステージ、JS・ブラウザー99項目。ログは `../outputs/meruhen-auth-loop-gate-final`。 |
 | 17・23機種目の追加後の回帰 | 済 | `3383410` で `python -B -m unittest discover -s tests` 1,236件、PCの関連JS・ブラウザー8本、上記の6窓試験10項目。ブラウザーで両ボタンが表示され、指定の営業日・方向で開始し、取り込み中に開始ボタンが無効になることを確認。PythonをPATHから呼ぶ `test_review_extraction.mjs` は初回に実行環境のPythonを拾えず、venvを指定して18件成功。ログは `../outputs/meruhen-start-positions`。追加差分はPCの取り込みカードと方向処理なので、全体ゲートはループ修正版で実施し、追加後はPC全体と関連する画面を流した。 |
 | 実サイト・本番環境への反映 | 未確認 | 対象サイトへの接続は行わず、本番DB・Cookie・設定は使用していない。元の作業ツリーと別ブランチの作業は保持した。mainへの統合、push、公開は利用者の指示待ち。 |
+
+## 2026-11-30 Claude（Opus 5.5）：サイトセブンの取り込みに「10機種目から」「20機種目から」を追加
+
+- 依頼（2026-11-29 利用者）：「サイトセブン取り込みについて、上から下からボタンはあるが、10機種目から取り込む／20機種目から取り込むをメルヘンに倣って付け加えてほしい」。基準コミット `914b32c`（`database-ci/main` と同じ）。対象はPCのサイトセブン（P-STATION）の取り込み窓だけ。
+- 方針：メルヘンの `MACHINE_STARTS`（`browser_import.py`）と同じ動き。指定位置から下へ進み、最後の機種のあと一覧の先頭に戻って残りを拾う。一覧が10・20機種に満たないときは最後の機種から。
+- 変更ファイル：
+  - `database/site777_session.py`：`MACHINE_STARTS = {'tenth': 10, 'twentieth': 20}`、`DIRECTIONS` に追加、窓の見出しの向きの文言を `DIRECTION_LABELS` に。機種一覧の並びを `self._listed`（機種コード→(ページ, ページ内の順)）に覚え、`_next` で指定位置から選ぶ。**位置はサイトの一覧の並びで、ページをまたぎ、対象外の機種（沖ドキ）も数える**（画面に「対象外」と出ている機種を含めて10番目）。日を変えたときなど `_models` を消す2か所で `_listed` も消す。
+  - `database/assets/site777_overlay.js`：開始ボタンを2列のグリッドにして「10機種目から取り込む」（`#database-site777-tenth`）・「20機種目から取り込む」（`#database-site777-twentieth`）を追加。押すとその向きで自動取り込みを始め、選んだ向きを枠で示す（上から・下からと同じ）。
+- 保持した仕様：上から・下からの動き、間隔3〜5秒、取り込み中は向きを変えない、自動の再開は保存した向きのまま（保存の読み込みは `DIRECTIONS` で確かめるので新しい向きもそのまま戻る）。サイトへのアクセス量は変わらない（たどる順番だけ）。
+- 試験：
+  - `database/tests/test_site777_session.py` に `test_tenth_and_twentieth_start_from_that_machine_and_wrap_to_the_top` を追加（2ページの一覧を2ページ目から読んでもサイトの並びで数える、対象外を含めて数える、最後のあと先頭へ戻り対象外を飛ばす、短い一覧は最後から）。
+  - `database_android/tool/test_site777_capture_browser.mjs` に2つのボタンの文言・開始時の引数・選んだ向きの表示を追加。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 10・20機種目から始め、最後のあと先頭へ戻る | 済 | `python -m unittest discover -s tests -p "test_site777_session.py"` 70件成功（Claude） |
+| ボタンが出て、押すとその向きで開始・枠で表示 | 済 | `node database_android/tool/test_site777_capture_browser.mjs` 成功（Claude） |
+| サイトセブン関係のPC試験 | 済 | `discover -p "test_site777*.py"` 117件成功（Claude） |
+| 全体ゲート | 未実施 | ビルドなし。PCは `start.cmd` からソースで動くため不要と判断 |
+| 実サイトでの動き・利用者の画面での表示 | 未確認 | 対象サイトには接続していない。取り込み窓を開き直すと出る |
+| push | 未実施 | 利用者の指示待ち（11/30は `database-ci` 側） |
+
+- 同じファイルにあった Codex の未コミットの記録（11/28 認証の指示文、11/29 深夜 起動元の反映）は、このコミットに含めていない（自分の節だけを索引に入れた）。

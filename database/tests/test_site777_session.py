@@ -812,6 +812,42 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.session.configure(False,'2026-11-06')['direction'],'bottom','向きを渡さなければ保つ')
         with self.assertRaises(ValueError):self.session.configure(True,'2026-11-06',None,'left')
 
+    def test_tenth_and_twentieth_start_from_that_machine_and_wrap_to_the_top(self):
+        # 2026-11-29 利用者「10機種目から取り込む、20機種目から取り込むをメルヘンに倣って付け加えてほしい」。
+        # サイトの一覧の並び（ページをまたぎ、対象外の機種も含む）で数え、そこから下へ、最後のあと先頭へ戻る。
+        def machine(i):
+            name='沖ドキ試験' if i==2 else f'機種{i}'
+            return {'name':name,'model_id':str(1000+i),'url':url('D2300',model=str(1000+i)),'count':1}
+        def model_url(i):
+            return source_url(url('D2300',model=str(1000+i)),'model')
+        def reset():
+            # 読んだ一覧を消して、同じ日を別の向きで読み直す（日を変えたときと同じ片付け）。
+            for value in (self.session._models,self.session._listed,self.session._done,self.session._index_pages):
+                value.clear()
+        pages=[{'number':1},{'number':2}]
+        page1={'kind':'index','url':url('D0300'),'page':1,'pages':pages,'index_url':url('D0300'),
+               'machines':[machine(i) for i in range(1,16)]}
+        page2={**page1,'url':url('D0300',page=2),'page':2,'machines':[machine(i) for i in range(16,26)]}
+        for direction,first in (('tenth',10),('twentieth',20)):
+            with self.subTest(direction=direction):
+                reset()
+                state=self.session.configure(True,'2026-11-06',None,direction)
+                self.epoch=state['epoch'];self.assertEqual(state['direction'],direction)
+                # 2ページ目を先に読んでも、数えるのはサイトの並び
+                self.assertEqual(self.cycle(page2)['action'],{'type':'page','number':1})
+                self.assertEqual(self.cycle(page1)['action']['url'],model_url(first))
+                # 指定位置から最後までが済んだら、先頭（対象外の2機種目は飛ばす）へ戻る
+                self.session._done.update(str(1000+i) for i in range(first,26))
+                self.assertEqual(self.session._next()['action']['url'],model_url(1))
+                self.session._done.add('1001')
+                self.assertEqual(self.session._next()['action']['url'],model_url(3))
+        # 10機種に満たない一覧は最後の機種から
+        reset()
+        state=self.session.configure(True,'2026-11-06',None,'tenth');self.epoch=state['epoch']
+        short={**page1,'pages':[{'number':1}],'machines':[machine(i) for i in (1,3,4,5)]}
+        self.assertEqual(self.cycle(short)['action']['url'],model_url(5))
+        self.assertIn('10機種目から',self.session._window_label())
+
     def test_anaslo_supplements_are_replaced_by_site777(self):
         # 2026-11-07 利用者「サイトセブンのを取り込んでっていってるの」：アナスロで補った台はサイトセブンで置き換える。
         from test_pscube_sync import machine, record, put

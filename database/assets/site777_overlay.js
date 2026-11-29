@@ -15,9 +15,13 @@
   capture.id='database-site777-capture';auto.id='database-site777-auto';
   // 上から／下から（2026-11-07 利用者「メルヘンは上から取り込みとか下から取り込みとかとても良い感じ」）：メルヘンと同じく、
   // 押すと自動取り込みをONにする。選んだ向きはOFFの間も枠で示し、手動の「この画面を取り込む」もこの向きで次の機種を選ぶ。
-  const top=makeButton('上から取り込む'), bottom=makeButton('下から取り込む');
-  top.id='database-site777-top';bottom.id='database-site777-bottom';
-  const startRow=document.createElement('div');startRow.style.cssText='display:flex;gap:6px';startRow.append(top,bottom);
+  // 10・20機種目から（2026-11-29 利用者「メルヘンに倣って」）：指定位置から下へ進み、最後のあと一覧の先頭に戻って残りを拾う。
+  const starts={top:makeButton('上から取り込む'),bottom:makeButton('下から取り込む'),
+    tenth:makeButton('10機種目から取り込む'),twentieth:makeButton('20機種目から取り込む')};
+  starts.top.id='database-site777-top';starts.bottom.id='database-site777-bottom';
+  starts.tenth.id='database-site777-tenth';starts.twentieth.id='database-site777-twentieth';
+  const startRow=document.createElement('div');startRow.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px';
+  startRow.append(...Object.values(starts));
   const dayLabel=document.createElement('label'), day=document.createElement('select');
   dayLabel.textContent='日付指定取り込み（から）';day.id='database-site777-day';day.setAttribute('aria-label','取り込む日付（から）');
   day.style.cssText='width:100%;padding:5px;margin-top:4px';dayLabel.append(day);
@@ -81,9 +85,10 @@
     until.value=s.until||s.day||'';
     // ページの移動中（PCが読み込みの完了を待っている間）は、旧画面を取り込み直さない（2026-11-08）。
     day.disabled=until.disabled=busy||s.enabled;capture.disabled=busy||s.enabled||!!s.navigating;
-    for(const button of [top,bottom]){
+    const chosenDirection=Object.hasOwn(starts,s.direction)?s.direction:'top';
+    for(const [direction,button] of Object.entries(starts)){
       button.disabled=busy||s.enabled;button.style.opacity=button.disabled?'.5':'1';
-      const chosen=button===(s.direction==='bottom'?bottom:top);
+      const chosen=direction===chosenDirection;
       button.style.outline=chosen?'3px solid #087d59':'';button.setAttribute('aria-pressed',String(chosen));
     }
     const rest=s.queue||[];
@@ -284,8 +289,7 @@
     }catch(error){status.textContent=error.message||String(error);}
   };
   auto.onclick=()=>start(null);
-  top.onclick=()=>{if(!current?.enabled)start('top');};
-  bottom.onclick=()=>{if(!current?.enabled)start('bottom');};
+  for(const [direction,button] of Object.entries(starts))button.onclick=()=>{if(!current?.enabled)start(direction);};
   day.onchange=async()=>{
     // 始まりを変えたら、終わりも同じ日に戻す（1日だけ）。範囲にするときは、その後で終わりを選ぶ。
     try{token++;render(await api().configure(false,day.value||null));}

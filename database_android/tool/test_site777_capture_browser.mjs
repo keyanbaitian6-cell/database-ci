@@ -165,6 +165,19 @@ try {
   await page.waitForFunction(()=>window.__configured.length===3);
   assert.deepEqual(await page.evaluate(()=>window.__configured[2]),[true,'2026-11-04','2026-11-06','bottom']);
   await page.waitForFunction(()=>document.querySelector('#database-site777-bottom').getAttribute('aria-pressed')==='true');
+  // 10・20機種目から（2026-11-29 利用者「メルヘンに倣って」）：押すとその向きで始め、選んだボタンだけを枠で示す。
+  for(const [id,direction,n] of [['#database-site777-tenth','tenth',4],['#database-site777-twentieth','twentieth',5]]){
+    assert.equal(await page.locator(id).innerText(),direction==='tenth'?'10機種目から取り込む':'20機種目から取り込む');
+    await page.evaluate(epoch=>{Object.assign(window.__scopeState,{enabled:false,epoch});},n+10);
+    await page.waitForFunction(sel=>!document.querySelector(sel).disabled,id);
+    await page.click(id);
+    await page.waitForFunction(count=>window.__configured.length===count,n);
+    assert.deepEqual(await page.evaluate(i=>window.__configured[i],n-1),[true,'2026-11-04','2026-11-06',direction]);
+    await page.waitForFunction(sel=>document.querySelector(sel).getAttribute('aria-pressed')==='true',id);
+    assert.deepEqual(await page.evaluate(()=>['top','bottom','tenth','twentieth'].map(d=>
+      document.querySelector('#database-site777-'+d).getAttribute('aria-pressed'))),
+      ['top','bottom','tenth','twentieth'].map(d=>String(d===direction)));
+  }
   assert.match(await page.locator('#database-site777').innerText(),/間隔：3〜5秒ランダム/);
   // まだ確定していない日（その日の23:30より前、2026-11-10）を取り込むときは確かめる（2026-11-08）：やめたら何も変えず、OKなら確認済みを渡す。
   // 確定した日だけなら確かめない。手動の「この画面を取り込む」でも同じ。

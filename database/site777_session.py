@@ -149,7 +149,12 @@ class Site777RandomCapture(PscubeRandomCapture):
     LOW, HIGH = 3, 5
 
 
-DIRECTIONS = ('top', 'bottom')
+# 機種一覧をたどる向き。top＝上から、bottom＝下から、tenth・twentieth＝上から10・20機種目から（2026-11-29 利用者
+# 「10機種目から取り込む、20機種目から取り込むをメルヘンに倣って付け加えてほしい」）。メルヘンの MACHINE_STARTS と同じく、
+# 指定位置から下へ進み、最後のあと一覧の先頭に戻って残りを拾う。位置はサイトの一覧の並び（対象外の機種も含む）で数える。
+MACHINE_STARTS = {'tenth': 10, 'twentieth': 20}
+DIRECTIONS = ('top', 'bottom', *MACHINE_STARTS)
+DIRECTION_LABELS = {'top': '上から', 'bottom': '下から', 'tenth': '10機種目から', 'twentieth': '20機種目から'}
 
 
 class Session(Bridge):
@@ -184,6 +189,8 @@ class Session(Bridge):
         self._completed = None
         self._status = 'P-STATIONの20円スロットを開き、取り込む日付を確認してください。'
         self._models = {}
+        # サイトの一覧での並び（機種コード→(ページ, ページ内の順)）。対象外の機種も含む（10・20機種目からの数え方に使う）。
+        self._listed = {}
         self._done = set()
         self._index_pages = set()
         self._job = None
@@ -270,7 +277,7 @@ class Session(Bridge):
 
     def _window_label(self):
         md = self._day[5:].replace('-', '/') if isinstance(self._day, str) and len(self._day) >= 10 else ''
-        way = '下から' if self._direction == 'bottom' else '上から'
+        way = DIRECTION_LABELS.get(self._direction, '上から')
         return f'{md}・{way}' if md else way
 
     def _clear_hidden_wait(self):
@@ -541,6 +548,7 @@ class Session(Bridge):
                 if self._work_lock.locked():
                     raise ValueError('読み取り処理中は日付を変えられません。停止して処理の完了を待ってください。')
                 self._models.clear()
+                self._listed.clear()
                 self._done.clear()
                 self._index_pages.clear()
                 self._job = None
@@ -950,6 +958,13 @@ class Session(Bridge):
         if remaining:
             # 「下から」なら一覧の下から（メルヘンの direction='bottom' と同じ）。
             pick = remaining[-1] if self._direction == 'bottom' else remaining[0]
+            if self._direction in MACHINE_STARTS:
+                # 10・20機種目から：サイトの一覧の並びで指定位置から下へ、最後のあと先頭へ（一覧が短ければ最後の機種から）。
+                listed = sorted(self._listed, key=self._listed.get)
+                start = min(MACHINE_STARTS[self._direction] - 1, max(len(listed) - 1, 0))
+                order = listed[start:] + listed[:start]
+                pick = next((self._models[key] for key in order
+                             if key in self._models and key not in self._done), pick)
             return {'action': {'type': 'listed', 'url': pick['url']}}
         if not self._models and index_url:
             return {'action': {'type': 'link', 'url': index_url}}
@@ -963,6 +978,7 @@ class Session(Bridge):
                 if not self._queue:
                     self._until = None
                 self._models.clear()
+                self._listed.clear()
                 self._done.clear()
                 self._index_pages.clear()
                 self._job = None
@@ -1062,11 +1078,12 @@ class Session(Bridge):
             machines = payload.get('machines')
             if not isinstance(machines, list) or not machines:
                 raise ValueError('機種一覧を読み取れません。0機種を完了とは扱いません。')
-            for m in machines:
+            for position, m in enumerate(machines):
                 url = source.source_url(m.get('url'), 'model')
                 model = dict(source.parse_qsl(source.urlsplit(url).query)).get('mdc')
                 if not model or model != m.get('model_id') or not isinstance(m.get('name'), str) or not m['name']:
                     raise ValueError('掲載機種の情報が不正です。')
+                self._listed.setdefault(model, (payload['page'], position))
                 if not is_excluded_machine(m['name']):
                     self._models[model] = {**m, 'url': url}
             self._index_pages.add(payload['page'])
