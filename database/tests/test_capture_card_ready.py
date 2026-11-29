@@ -59,5 +59,19 @@ class WaitUntilReadyTests(unittest.TestCase):
         self.assertIn("wait_until_ready(window, 'state'", (root / 'site777_browser.py').read_text(encoding='utf-8'))
 
 
+class CaptureWindowImportTests(unittest.TestCase):
+    def test_capture_windows_do_not_load_selenium(self):
+        # 2026-11-30：selenium は自動収集（Collector.start）だけが使う。メルヘンの窓・保存の子プロセス・サイトセブンの窓が
+        # 読み込むと、1回の起動が約0.4秒・約15MB重くなる（窓を何枚も開くと効く）。
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        for module in ('browser_import', 'site777_session', 'site777_browser'):
+            with self.subTest(module=module):
+                loaded = subprocess.run(
+                    [sys.executable, '-c', f"import sys, {module}; print(int('selenium' in sys.modules))"],
+                    cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+                self.assertEqual(loaded, '0')
+
+
 if __name__ == '__main__':
     unittest.main()

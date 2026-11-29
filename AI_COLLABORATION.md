@@ -5545,3 +5545,19 @@
 | 実サイトで止まる窓が無くなるか・体感の軽さ | 未確認 | 利用者の次の取り込みで、`data/errors.log` の `meruhen.overlay` が増えないかを見る |
 | 全体ゲート | 未実施 | ビルドなし（PCは `start.cmd` からソースで動く） |
 | push | 未実施 | 利用者の指示待ち（11/30は `database-ci` 側）。`e6df913` と一緒に1回で送る |
+
+## 2026-11-30 Claude（Opus 5.5）：サイトセブンの窓も軽くなったかの確認
+
+- 依頼（2026-11-30 利用者）：「サイトセブン取り込みも同様に軽くできた確認お願いしますね」。基準 `1ec1742`。
+- 結論：サイトセブンの窓に効いたのは2つ（カードの差し込み待ち、selenium を読まない）。見張りの間引きは、もともと不要な作りだった。
+  - **カードの差し込み待ち**：`1ec1742` で `site777_browser.loaded` に入れ済み（止まる窓の対策。`overlay_failed` は `site777-browser.log.1` に6回）。実 WebView2 の `smoke_site777_session.py` と `--failed-load` は成功（前の節）。
+  - **起動の軽さ**：サイトセブンの窓は `site777_session` → `browser_import` → `collector` の順に読み込み、selenium まで読んでいた。直す前と後を、同じPCで同じ条件で測った（`import site777_session, site777_browser` を8回ずつ）。起動の中央値は0.720秒 → 0.360秒。読み込みのあとのPythonの使用メモリは約44.6MB → 約29.6MB（専有メモリは約35.5MB → 約21.2MB）。selenium は読まなくなった。PIL は `site777_import` がグラフの読み取りに使うので、今までどおり読む。
+  - **保存**：サイトセブンは保存を同じプロセスの中で行い、保存ごとの子プロセスは無い（メルヘンの保存ごとの0.4秒の短縮は、サイトセブンには関係しない）。
+  - **見張り**：ページのJSは1秒に1回 `state` を読むだけ。`machine_status` は件数が変わったときだけ呼ぶ。Python の見張り（0.5秒ごと）がページに触るのは、自動の再開の時刻が来たときの `get_current_url` だけ。メルヘンの一括窓のような1秒に20回の問い合わせは無いので、変えていない。
+- 足した試験：`database/tests/test_capture_card_ready.py` の `test_capture_windows_do_not_load_selenium`（`browser_import`・`site777_session`・`site777_browser` を読んでも selenium が入らない）。直す前の版では、`site777_session` で selenium が読まれる（この試験が落ちる）ことも確かめた。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| サイトセブンの窓が軽くなった | 済 | 起動 0.720→0.360秒、Pythonのメモリ 約44.6→29.6MB（Claude、同じPCで前後を測った） |
+| 再び selenium を読まない | 済 | `test_capture_card_ready.py` 6件成功、`test_database.py` 103件成功 |
+| 実サイトでの体感・止まる窓が無いか | 未確認 | 利用者の次の取り込みで `site777-browser.log` の `overlay_failed` を見る |
