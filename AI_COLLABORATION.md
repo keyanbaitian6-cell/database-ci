@@ -5561,3 +5561,5 @@
 | サイトセブンの窓が軽くなった | 済 | 起動 0.720→0.360秒、Pythonのメモリ 約44.6→29.6MB（Claude、同じPCで前後を測った） |
 | 再び selenium を読まない | 済 | `test_capture_card_ready.py` 6件成功、`test_database.py` 103件成功 |
 | 実サイトでの体感・止まる窓が無いか | 未確認 | 利用者の次の取り込みで `site777-browser.log` の `overlay_failed` を見る |
+
+- 送信（2026-11-30 6:31 日本時間、利用者「pushして」）：`python tools/push_ci.py` で `e6df913`・`1ec1742`・`0bb190a` を `keyanbaitian6-cell/database-ci` の main へ1回で送った（`914b32c..0bb190a`）。CI：https://github.com/keyanbaitian6-cell/database-ci/actions/runs/46312641603（送信直後は待ち。結果は未確認）。
