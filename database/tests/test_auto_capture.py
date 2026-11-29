@@ -22,6 +22,19 @@ class AutoCaptureTests(unittest.TestCase):
         self.start()
         self.assertFalse(AutoCapture().state()['enabled'])
 
+    def test_is_due_only_looks_and_does_not_move_the_deadline(self):
+        # 2026-11-30：一括窓の見張りが間引く回に使う。due(busy=True) と違い、時刻をずらさない。
+        self.assertFalse(self.auto.is_due())
+        self.auto.configure(True, 2.0)
+        self.now += 1.9
+        self.assertFalse(self.auto.is_due())
+        self.now += 0.2
+        self.assertTrue(self.auto.is_due())
+        self.assertTrue(self.auto.is_due())
+        self.assertIsNotNone(self.auto.due())
+        self.auto.configure(False, 2.0)
+        self.assertFalse(self.auto.is_due())
+
     def test_all_45_intervals(self):
         for tenth in range(1, 46):
             seconds = tenth / 10

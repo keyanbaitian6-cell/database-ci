@@ -8,10 +8,21 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import Select, WebDriverWait
-from selenium.common.exceptions import WebDriverException, StaleElementReferenceException
+# selenium は自動収集（Collector）を始めるときだけ読む（2026-11-30）。メルヘンの取り込み窓と保存のたびの子プロセスは
+# この中の表の解析（parse_table・HEADERS）だけを使うのに、読み込みに毎回約0.4秒かかっていた（窓を何枚も開くと重い）。
+webdriver = By = Select = WebDriverWait = WebDriverException = StaleElementReferenceException = None
+
+
+def _load_selenium():
+    global webdriver, By, Select, WebDriverWait, WebDriverException, StaleElementReferenceException
+    if webdriver is None:
+        from selenium import webdriver as _webdriver
+        from selenium.webdriver.common.by import By as _By
+        from selenium.webdriver.support.ui import Select as _Select, WebDriverWait as _WebDriverWait
+        from selenium.common.exceptions import (WebDriverException as _WebDriverException,
+                                                StaleElementReferenceException as _Stale)
+        webdriver, By, Select, WebDriverWait = _webdriver, _By, _Select, _WebDriverWait
+        WebDriverException, StaleElementReferenceException = _WebDriverException, _Stale
 
 from core import STORE_NAMES, Store, report
 
@@ -91,6 +102,7 @@ class Collector:
         self.last_access = time.monotonic()
 
     def start(self):
+        _load_selenium()
         options = webdriver.ChromeOptions()
         # Separate temporary profile supplied by ChromeDriver; no existing cookies.
         options.add_argument('--window-size=1200,850')

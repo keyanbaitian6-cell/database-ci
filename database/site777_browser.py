@@ -345,8 +345,16 @@ def run(data_dir, start_url=START_URL, window_id=None):
     # 明示的に有効にした開発時だけ、利用者が開いたページの資料を控える。
     # evaluate_js は表示済みDOMと画像を読むだけで、サイトへの要求は出さない。
     import site777_samples
+    load_serial = [0]  # 読み込み完了の知らせの通し番号（待っている間に別の文書へ替わったかを見る）
+
     def loaded():
+        load_serial[0] += 1
+        serial = load_serial[0]
         session._loaded()
+        # 重いときにページ・APIの準備より先に入れて失敗し、取り込みが止まっていた（2026-11-30、メルヘンと同じ）。
+        from capture_card import wait_until_ready
+        if wait_until_ready(window, 'state', lambda: load_serial[0] == serial) is None:
+            return
         try:
             root = Path(__file__).resolve().parent / 'assets'
             window.evaluate_js(CARD_JS + '\n;' + (root / 'site777_capture.js').read_text(encoding='utf-8')

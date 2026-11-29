@@ -5514,3 +5514,34 @@
 | push | 未実施 | 利用者の指示待ち（11/30は `database-ci` 側） |
 
 - 同じファイルにあった Codex の未コミットの記録（11/28 認証の指示文、11/29 深夜 起動元の反映）は、このコミットに含めていない（自分の節だけを索引に入れた）。
+
+## 2026-11-30 Claude（Opus 5.5）：取り込み窓を何枚も開いたときの重さと、止まる窓の対策
+
+- 依頼（2026-11-30 利用者）：「多重起動で少し重くなり、停止するブラウザも出てきてしまったため、品質を落とさず軽くする方法はないか調べて、改善までお願いします」。基準コミット `e6df913`（サイトセブンの10・20機種目から。未push）。
+- 測ったこと（Claude。11/30 0時台、利用者の取り込み中にプロセスを読むだけ）：メルヘンの取り込み窓8つ（`browser_import.py` のPython 8本、各約130MB）が1つのWebView2（`meruhen-webview`）を共有していた。ブラウザの描画プロセス7本で各約220〜280MB、GPUプロセスが約410MB、合計約2.8GB。PC（16GB）の空きは約2.5GB。10秒間のCPUは、描画プロセスが各約2%、Pythonが各約1%（12スレッド中）。
+- 原因（コードと記録で確かめた）：
+  1. **止まる窓**：重いとき、読み込み完了の知らせが pywebview の API・ページの body の準備より先に届き、カードの差し込みが `window.pywebview.api.get_auto_capture is not a function`・`Cannot read properties of null (reading 'appendChild')` で失敗していた（`data/errors.log` の `meruhen.overlay`、11/23〜11/30 に毎日1〜3回、計38回）。失敗すると `_overlay_ready` が立たず、その画面のまま一括の段取りも自動取り込みも進まない。サイトセブンにも同じ形の `overlay_failed` が6回（`site777-browser.log.1`）。
+  2. **保存のたびの子プロセス**：保存1回ごとに `browser_import.py --confirm-…` を起動する。その読み込みで、使わない selenium（`collector` の先頭で読み込み）に約0.4秒、PIL に約0.1秒かかっていた。
+  3. **一括窓の見張り**：`watch_advance_signal` が0.1秒（OFFの間は0.35秒）ごとに `BulkStart.step` を呼び、毎回 `get_current_url` と `evaluate_js`（`__databaseAutoWaitReason`）でページへ問い合わせていた（1窓で1秒に約20回、6窓で約120回）。
+- 調べたこと（Web）：WebView2は、同じ保存先・同じ起動設定の窓どうしで、ブラウザのプロセスを共有する（[処理のしくみ](https://learn.microsoft.com/microsoft-edge/webview2/concepts/process-model)）。今の作りはすでにそうなっている。Microsoftは、ホストとページの間のむだな行き来を減らすよう勧めている（[性能の指針](https://learn.microsoft.com/microsoft-edge/webview2/concepts/performance)）。`MemoryUsageTargetLevel` を Low にする方法もある（[説明](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2.memoryusagetargetlevel)）。ただし Microsoft 自身がベストエフォート（効くかは保証しない）としており、ディスクへの退避やキャッシュの破棄で遅くなることもある。効果の数値も無いので、今回は入れていない。描画プロセスの数を絞る起動設定や、GPUを切る設定も入れていない（窓どうしが互いを待つ・グラフを読む部分が変わる恐れ）。
+- 変更（品質は変えない。サイトへのアクセス・間隔・保存内容・人間認証の判定・移動の守りはそのまま）：
+  - `database/capture_card.py`：`wait_until_ready`。カードを入れる前に、`document.body` と、窓ごとに最初に使うAPIの関数（メルヘン `get_auto_capture`・サイトセブン `state`）がそろうのを、0.25秒ごとに最大約10秒待つ。待っている間に別の文書へ替わったら入れない（新しい文書の読み込み完了で入れ直す）。時間切れなら、従来どおり1回入れてみる。
+  - `database/browser_import.py`（`install_overlay`）・`database/site777_browser.py`（`loaded`）：上の待ちを使う。読み込みの通し番号で、文書が替わったかを見る。
+  - `database/collector.py`：selenium は `Collector.start()`（自動収集を始めるとき）にだけ読む。
+  - `database/browser_import.py`：PIL はグラフを描く `render_curve_image` でだけ読む。
+  - `database/auto_capture.py`：`AutoCapture.is_due()`（時刻が来たかを見るだけ。時刻はずらさない）。
+  - `database/browser_import.py`（`BulkStart.quiet` と見張り）：取り込み中・認証待ち・停止中で、保存の知らせ（`_signal_path`）・移動の予定（`_pending_advance`）・取り込みの時刻・完了・接続の失敗のどれも無いときは、ページの確かめを1秒に1回に間引く。何かあればその回に必ず `step` で確かめてから動くので、人間認証の見落としは増えない。間引く回でも保存中なら `due(busy=True)` を呼び、次の取り込みを保存の終わりから数える今までの間隔を保つ。準備中（機種一覧を開く前）は間引かない。単独の窓（一括でない）は変えていない。
+- 見送ったこと：YouTubeを隠す処理（`HIDE_YOUTUBE_JS`）は、ページが変わるたびにページ全体を調べ直す。ただ、自分のカードの再描画は状態が変わったときだけだった。サイトのページが変わる頻度は、実サイトを開かないと分からない。そのうえ Android（`web_import_page.dart`）と同じ文字列である決まり（`test_overlay_hides_youtube_with_the_same_script_as_android`）もあるので、今回は変えていない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 保存の子プロセスが軽くなる | 済 | `python -c "import browser_import"` の起動を8回ずつ測った中央値：直す前（HEADのファイルを一時フォルダへ）0.716秒 → 後0.295秒。利用者の窓8つが動いている間に、同じ条件で測った（Claude） |
+| 一括窓の問い合わせが減る | 済 | 取り込み中・待ちの10秒（見張り0.1秒ごと）を模擬で数えた：1窓で200回 → 18回（Claude） |
+| カードが準備前に入らない | 済 | `tests/test_capture_card_ready.py` 5件（待つ・すぐ入る・時間切れ・文書が替わる・両方の窓が使う） |
+| 間引いても、することがある回は必ず確かめる | 済 | `tests/test_meruhen_bulk.py` の `test_quiet_skips_page_checks_only_while_nothing_is_due`、`tests/test_auto_capture.py` の `test_is_due_only_looks_and_does_not_move_the_deadline` |
+| PC全試験 | 済 | `python -B -m unittest discover -s tests` 1,244件成功（Claude） |
+| 画面試験 | 済 | `test_meruhen_start_positions_browser.mjs`・`test_site777_capture_browser.mjs`・`test_review_extraction.mjs`（fail 0）成功。`PYTHON` と PATH に venv を指定（PATHの `python` が Store の仮のもので、9009 で落ちるため） |
+| 実WebView2（模擬ページ） | 済 | `smoke_meruhen_bulk.py` 10項目成功（6窓・認証待ち・再開・保存）。`smoke_site777_session.py` と `--failed-load` 成功。対象サイトには接続していない |
+| 実サイトで止まる窓が無くなるか・体感の軽さ | 未確認 | 利用者の次の取り込みで、`data/errors.log` の `meruhen.overlay` が増えないかを見る |
+| 全体ゲート | 未実施 | ビルドなし（PCは `start.cmd` からソースで動く） |
+| push | 未実施 | 利用者の指示待ち（11/30は `database-ci` 側）。`e6df913` と一緒に1回で送る |

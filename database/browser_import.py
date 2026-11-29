@@ -14,7 +14,7 @@ This module is split in two halves:
 """
 from __future__ import annotations
 
-from capture_card import CARD_JS
+from capture_card import CARD_JS, wait_until_ready
 
 import json
 import os
@@ -26,7 +26,6 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, quote, urlparse
 
-from PIL import Image, ImageDraw
 from auto_capture import AUTO_CAPTURE_JS, AutoCapture
 import error_log
 from file_io import atomic_writer, take_notice, write_notice
@@ -247,6 +246,8 @@ def now_stamp():
 
 def render_curve_image(points, baseline_y, width, height):
     """Draw the exact vector curve -- no photo, nothing to OCR."""
+    # PIL はグラフを描くときだけ読む（2026-11-30。取り込み窓・表の保存の子プロセスの起動を軽くする）。
+    from PIL import Image, ImageDraw
     width = max(1, int(round(width)))
     height = max(1, int(round(height)))
     image = Image.new('RGB', (width, height), (12, 12, 16))
@@ -1203,7 +1204,12 @@ class BulkStart:
     押し直さずに続ける。窓は前面に出さない（操作中の窓からフォーカスを奪わない）。
     """
 
-    def __init__(self, store, day, direction, status_path, seconds=3.5):
+    # することが無い間のページの確かめ（get_current_url・evaluate_js）の間隔（2026-11-30）。見張りは0.1〜0.35秒ごとに
+    # 回り、そのたびにページへ問い合わせていた（窓6枚で1秒に約60回）。保存・移動・取り込みの時刻が来たら、その回に
+    # 必ず確かめてから動くので、人間認証の見落としは増えない。認証待ちの表示・点滅の切り替えが最大1秒遅れるだけ。
+    IDLE_CHECK_SECONDS = 1.0
+
+    def __init__(self, store, day, direction, status_path, seconds=3.5, clock=monotonic):
         if store not in BULK_STORE_LABELS or direction not in BULK_DIRECTION_LABELS:
             raise ValueError('一括取り込みの店・向きが不正です。')
         date.fromisoformat(day)
@@ -1214,6 +1220,8 @@ class BulkStart:
         self._written_status = None
         self._may_open_list = True
         self._list_navigation = None
+        self._clock = clock
+        self._checked_at = None
         # 人間認証待ちになったらタスクバーを点滅させ、抜けたら止める（run_session が窓の題名で設定する）
         self.flash = None
 
@@ -1255,8 +1263,20 @@ class BulkStart:
             return 'unknown'
         return reason.get('error') or None
 
+    def quiet(self, bridge):
+        """いまはページを確かめなくてよいか（True なら、この回は step も保存・移動・取り込みもしない）。
+        取り込み中・認証待ち・停止中で、保存の知らせ・移動の予定・取り込みの時刻のどれも無く、前回の確かめから
+        IDLE_CHECK_SECONDS たっていないときだけ True。"""
+        if self._checked_at is None or self.state not in ('running', 'auth', 'stopped'):
+            return False
+        if (bridge._completed or bridge._connection.failure or bridge._pending_advance is not None
+                or bridge._signal_path.exists() or bridge._auto.is_due()):
+            return False
+        return self._clock() - self._checked_at < self.IDLE_CHECK_SECONDS
+
     def step(self, bridge, window):
         """自動取り込みの処理を進めてよいページであれば True。"""
+        self._checked_at = self._clock()
         if bridge._completed:
             self.report('done', bridge._completed)
             return bridge._pending_advance is not None  # 完了前に届いた保存通知があれば処理する
@@ -2723,7 +2743,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     window.events.resized += lambda width, height: bridge._note_window(width=width, height=height)
     window.events.before_load += bridge._loading
 
+    load_serial = [0]  # 読み込み完了の知らせの通し番号（待っている間に別の文書へ替わったかを見る）
+
     def install_overlay():
+        load_serial[0] += 1
+        serial = load_serial[0]
         try:
             current = window.get_current_url() or ''
         except Exception as error:  # noqa: BLE001 - URLが読めないときは何も足さない
@@ -2735,6 +2759,9 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             if starter is None:
                 window.load_url(start_url)  # 通常の単独窓は従来どおり入口へ戻す
             # 一括窓に表示された認証・確認ページを移動で上書きしない。カードも入れない。
+            return
+        # 重いときにページ・APIの準備より先に入れて失敗し、その画面で止まっていた（2026-11-30）。そろうまで待つ。
+        if wait_until_ready(window, 'get_auto_capture', lambda: load_serial[0] == serial) is None:
             return
         try:
             window.evaluate_js('window.__databaseLayout = ' + json.dumps(bridge._layout['overlay'])
@@ -2752,6 +2779,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     def watch_advance_signal():
         while not stop.wait(0.1 if bridge.get_auto_capture()['enabled'] else 0.35):
             may_capture = starter is None
+            if starter is not None and starter.quiet(bridge):
+                # 確かめを間引く回。保存中は、次の取り込みの時刻を保存の終わりから数え直す（_auto_tick と同じ）。
+                if any(child.poll() is None for child in bridge._children):
+                    bridge._auto.due(busy=True)
+                continue
             if starter is not None:
                 try:
                     may_capture = starter.step(bridge, window)

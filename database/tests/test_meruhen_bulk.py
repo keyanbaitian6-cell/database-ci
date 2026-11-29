@@ -137,6 +137,42 @@ class BulkStartTests(unittest.TestCase):
         self.assertIn('機種一覧へ進めませんでした', self.read()['message'])
         self.assertEqual(window.loads, [LIST['saiwaichou']])
 
+    def test_quiet_skips_page_checks_only_while_nothing_is_due(self):
+        # 2026-11-30 多重起動で重い：することが無い間だけ、ページの確かめを1秒に1回へ間引く。保存の知らせ・移動の予定・
+        # 取り込みの時刻・完了・接続の失敗のどれかがあれば、その回に必ず確かめる。
+        now = [100.0]
+        bridge, window = FakeBridge(), FakeWindow(LIST['saiwaichou'])
+        bridge._signal_path = Path(self.tmp.name) / 'advance.json'
+        due = [False]
+        bridge._auto = mock.Mock(is_due=lambda: due[0])
+        starter = bi.BulkStart('saiwaichou', DAY, 'bottom', self.status, clock=lambda: now[0])
+        self.assertFalse(starter.quiet(bridge), '一度も確かめていない')
+        window.probe = {'kind': 'machines', 'url': window.url}
+        self.assertTrue(starter.step(bridge, window))
+        self.assertEqual(starter.state, 'running')
+        now[0] += 0.5
+        self.assertTrue(starter.quiet(bridge))
+        for name, make, undo in (
+                ('取り込みの時刻', lambda: due.__setitem__(0, True), lambda: due.__setitem__(0, False)),
+                ('保存の知らせ', lambda: bridge._signal_path.write_text('{}'), lambda: bridge._signal_path.unlink()),
+                ('移動の予定', lambda: setattr(bridge, '_pending_advance', ({}, 1, 1, '')),
+                 lambda: setattr(bridge, '_pending_advance', None)),
+                ('完了', lambda: setattr(bridge, '_completed', '済'), lambda: setattr(bridge, '_completed', None))):
+            with self.subTest(name=name):
+                make()
+                self.assertFalse(starter.quiet(bridge))
+                undo()
+                self.assertTrue(starter.quiet(bridge))
+        now[0] += 0.6
+        self.assertFalse(starter.quiet(bridge), '1秒たったら確かめる（認証の画面に替わったのを見つける）')
+        window.url = bi.BROWSER_URLS['saiwaichou'] + '/verify'
+        self.assertFalse(starter.step(bridge, window))
+        self.assertEqual(starter.state, 'auth')
+        now[0] += 0.2
+        self.assertTrue(starter.quiet(bridge), '認証待ちの間も間引く')
+        starter.state = 'preparing'
+        self.assertFalse(starter.quiet(bridge), '準備中（機種一覧を開く前）は間引かない')
+
     def test_wrong_store_or_category_cannot_resume_a_running_window(self):
         bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
         window.probe = {'kind': 'machines'}

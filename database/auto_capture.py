@@ -69,6 +69,11 @@ class AutoCapture:
                 return None
             return self._generation
 
+    def is_due(self):
+        """次の取り込みの時刻が来ているか（due と違い、保存中の時刻のずらしはしない。見るだけ）。"""
+        with self._lock:
+            return self._enabled and self._clock() >= self._deadline
+
     def submit(self, generation, key, action):
         """Recheck OFF/navigation after extraction; serialize admission with OFF."""
         with self._lock:
