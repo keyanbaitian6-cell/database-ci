@@ -592,12 +592,30 @@ class MachineDataTable extends StatelessWidget {
       );
     }
 
+    final pinMachine = kIsWeb && showMachine;
+    final machineHeader = _cell(
+      const Text('機種', style: head),
+      width: _machineWidth,
+      color: _headColor,
+    );
+    final machineAverage = _cell(
+      _text(''),
+      width: _machineWidth,
+      color: averageColor,
+    );
+
     final fixed = Column(
       children: [
-        _cell(
-          const Text('台番号', style: head),
-          width: _rackWidth,
-          color: _headColor,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _cell(
+              const Text('台番号', style: head),
+              width: _rackWidth,
+              color: _headColor,
+            ),
+            if (pinMachine) machineHeader,
+          ],
         ),
         for (var i = 0; i < entries.length; i++)
           row(i, [
@@ -627,8 +645,19 @@ class MachineDataTable extends StatelessWidget {
               width: _rackWidth,
               color: stripe(i),
             ),
+            if (pinMachine) _machineCell(entries[i].$1.machine, stripe(i)),
           ]),
-        _cell(_text('平均', bold: true), width: _rackWidth, color: averageColor),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _cell(
+              _text('平均', bold: true),
+              width: _rackWidth,
+              color: averageColor,
+            ),
+            if (pinMachine) machineAverage,
+          ],
+        ),
       ],
     );
 
@@ -638,12 +667,7 @@ class MachineDataTable extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (showMachine)
-              _cell(
-                const Text('機種', style: head),
-                width: _machineWidth,
-                color: _headColor,
-              ),
+            if (showMachine && !pinMachine) machineHeader,
             for (final (label, width) in columns)
               _cell(
                 Text(
@@ -663,7 +687,8 @@ class MachineDataTable extends StatelessWidget {
         ),
         for (var i = 0; i < entries.length; i++)
           row(i, [
-            if (showMachine) _machineCell(entries[i].$1.machine, stripe(i)),
+            if (showMachine && !pinMachine)
+              _machineCell(entries[i].$1.machine, stripe(i)),
             for (final (index, child)
                 in (hasImplausibleNumbers(entries[i].$1)
                         // サイトの数値が異常な台（88888888など）は、数字を出さない（差枚列も含め10列をそろえる）。
@@ -705,8 +730,7 @@ class MachineDataTable extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (showMachine)
-              _cell(_text(''), width: _machineWidth, color: averageColor),
+            if (showMachine && !pinMachine) machineAverage,
             for (final (index, child) in [
               _text('${avg.games}'),
               if (showMachine) ...[
