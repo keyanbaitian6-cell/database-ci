@@ -146,8 +146,10 @@ try {
   await open('');
   await waitFor(async()=>JSON.parse(await stored('database-viewer','kv')).date_events.some(e=>e.day==='2026-10-24'),'shared meruhen event stored');
   await page.getByRole('button',{name:'イベントカレンダー',exact:true}).click();
+  // 「前の月」は今月から2026年10月まで押す。押したあとに出るツールチップの文がボタンの名前に加わるので、名前は前方一致で探す
+  // （2026-12-01、2回押す月になって完全一致では2回目が見つからず止まった）。
   const now=new Date();
-  for(let i=(now.getFullYear()*12+now.getMonth())-(2026*12+9);i>0;i--)await page.getByRole('button',{name:'前の月',exact:true}).click();
+  for(let i=(now.getFullYear()*12+now.getMonth())-(2026*12+9);i>0;i--)await page.getByRole('button',{name:/^前の月/}).click();
   // 10/24にも誕生日が追加された（島田愛里寿、2026-11-13）。日付・共有イベント名は厳密に照合し、誕生日の行も許す。
   const sharedEventDay=new RegExp(`^24\\s*ほかの端末で入力＊?${BIRTHDAY}$`);
   await waitFor(async()=>(await labels()).some(l=>sharedEventDay.test(l)),'shared event in calendar');
@@ -180,7 +182,7 @@ try {
 
   // P’s CUBEのイベントカレンダー（2026-10-08）：各日に総差枚（4台で -50+50+150+250 = +400）、先の日にも入れて送る。
   await page.getByRole('button',{name:'イベントカレンダー',exact:true}).click();
-  for(let i=(now.getFullYear()*12+now.getMonth())-(2026*12+9);i>0;i--)await page.getByRole('button',{name:'前の月',exact:true}).click();
+  for(let i=(now.getFullYear()*12+now.getMonth())-(2026*12+9);i>0;i--)await page.getByRole('button',{name:/^前の月/}).click();
   // 誕生日はアセットから後で読む。読み終わってから押す（読み終わる前のマスを押す前に文字が変わり、押せなかった）。
   await waitFor(async()=>(await labels()).some(l=>/^7\s[\s\S]*🎂 キリト/.test(l)),'character birthdays in calendar');
   const day4=new RegExp(`^4${BIRTHDAY}\\s*\\+400$`);

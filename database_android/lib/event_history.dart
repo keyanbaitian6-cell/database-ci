@@ -77,6 +77,11 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
   String? _week, _error;
   String _status = '';
   bool _busy = false;
+  // 表の位置（2026-12-01 利用者「閲覧ブラウザでバラエティの各機種のデータ見て、もどったら1番下にいく。しかも上に戻るボタンも
+  // ない」）。機種のデータを開く前の位置を覚えて戻ったら戻す。下へ進んだら「いちばん上へ」のボタンを出す。
+  final _scroll = ScrollController();
+  bool _showTop = false;
+  static const _topButtonAfter = 600.0;
   bool _recommendationResultsEditing = false;
   bool _sharedEditing = false;
   String get _historyPendingKey =>
@@ -96,7 +101,35 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
   void initState() {
     super.initState();
     if (_saiwaichou) _type = 'バラエティ';
+    _scroll.addListener(_watchScroll);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _watchScroll() {
+    final show = _scroll.hasClients && _scroll.offset > _topButtonAfter;
+    if (show != _showTop) setState(() => _showTop = show);
+  }
+
+  /// 別の画面を開いて戻ったら、開く前の位置へ戻す（戻る途中で表の位置が動いても、元の場所から見続けられる）。
+  Future<void> _keepPosition(Future<void> Function() open) async {
+    final offset = _scroll.hasClients ? _scroll.offset : null;
+    await open();
+    if (!mounted || offset == null) return;
+    void restore() {
+      if (!mounted || !_scroll.hasClients) return;
+      final position = _scroll.position;
+      final target = offset.clamp(0.0, position.maxScrollExtent);
+      if (position.pixels != target) _scroll.jumpTo(target);
+    }
+
+    restore();
+    WidgetsBinding.instance.addPostFrameCallback((_) => restore());
   }
 
   Future<void> _load() async {
@@ -383,13 +416,15 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
     }
   }
 
-  void _open(String day, String name) => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => ViewerMachinePage(
-        data: widget.data,
-        store: widget.store,
-        machine: name,
-        day: day,
+  void _open(String day, String name) => _keepPosition(
+    () => Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ViewerMachinePage(
+          data: widget.data,
+          store: widget.store,
+          machine: name,
+          day: day,
+        ),
       ),
     ),
   );
@@ -887,7 +922,20 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
             ),
         ],
       ),
+      floatingActionButton: widget.browserLayout && _showTop
+          ? FloatingActionButton.small(
+              key: const ValueKey('history-top'),
+              tooltip: 'いちばん上へ',
+              onPressed: () => _scroll.animateTo(
+                0,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOut,
+              ),
+              child: const Icon(Icons.vertical_align_top),
+            )
+          : null,
       body: ListView(
+        controller: _scroll,
         padding: const EdgeInsets.all(12),
         children: [
           DropdownButtonFormField<String>(
@@ -988,10 +1036,12 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
               plans: _edits['recommendations'] as List? ?? [],
               results: _edits['recommendation_results'] as List? ?? [],
               onResult: _saveRecommendationResult,
-              onOpen: (record) => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      ViewerRecordPage(data: widget.data, record: record),
+              onOpen: (record) => _keepPosition(
+                () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ViewerRecordPage(data: widget.data, record: record),
+                  ),
                 ),
               ),
             )
