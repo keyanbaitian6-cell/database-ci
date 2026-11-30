@@ -91,6 +91,280 @@ P’s CUBE のイベント（`database/PSCUBE_SYNC.md` の `date_events`）と�
 | STEINS;GATE | 岡部倫太郎 | 12/14 | [公式サイト](https://steinsgate.jp/elite/hooinkyoma/) |
 | STEINS;GATE | 牧瀬紅莉栖 | 7/25 | [公式サイト](https://steinsgate.jp/elite/hooinkyoma/novel/5/) |
 
+## パチンコ・スロット作品の誕生日追加（2026-11-30）
+
+- 利用者「deepsearchし、スロットやぱちんこに出てくるについて、共有カレンダーのキャラの誕生日を追加した方がキャラがいないかを検討して下さい。あれば追加、公開を。デザインは今のままで統一。複数候補が出てきた場合は①②のようにわかるようにしてください」。前節までの610件はそのまま残し、25作品の254件を足して合計864件にした。作品の全員を集めた一覧ではない。公式に確かめられたキャラだけを足している。
+- 採用の条件は2つ。①作品（またはメーカーのオリジナルキャラ）がパチンコかパチスロになっていることを、メーカー公式の機種ページか製品一覧で確かめた。②キャラ本人の月日を、公式のキャラ紹介・公式の誕生日企画・公式SNSの誕生日投稿で確かめた。商品の発売日、稼働日、声優の誕生日は使っていない。ファンwikiや攻略サイトにしか載っていない月日は足していない。
+- **候補①②**：公式どうしで月日が食い違うキャラは、名前に①②を付けて両方の日に出す（表示の作りは変えていない）。
+  - 皆城総士：①12/27（20周年特設サイト）、②11/23（THE BEYOND の公式キャラ紹介。転生後の総士の生年月日）。
+  - 新見薫：①11/3、②4/18。どちらも『2202』の同じ公式ページにある。4/18 は次の行の桐生美影と同じ日なので、②は掲載ミスかもしれない（確かめていない）。
+- **外したもの**：三島平八（出典が公式ではない記事）。芙蓉・リリエンソール・友奈と弥勒蓮華（ゲーム『ゆゆゆい』にしか出ない）。コードギアスのゲームオリジナルキャラと外伝のキャラ。
+- **確かめ方に限りがあるもの**：
+  - X（旧Twitter）の投稿は、検索結果に出た公式アカウントの投稿本文で月日を確かめた。対象はマクロス、コードギアス、シン・アスカ、SANYO、スロストの分。
+  - SANKYOのPDFは、公式ドメインにあるページの題名で機種名を確かめた。
+  - ストリートファイターの「キャラ図鑑」はサイトが閉じているので、Internet Archive の保存版で確かめた。
+  - 鉄拳の誕生日は、英語版の『鉄拳8』公式サイトで確かめた。キャラ名は日本で使われている表記に置き換えた（日本語の公式ページは開けなかった）。
+  - キャラごとに機種へ出てくるかまでは確かめていない（前節までと同じく作品単位）。
+- 名前の表記：コードギアスは、公式の投稿にある短い呼び名を正式な名前に直した（例：扇→扇要）。アナライザーの公式表記は「2月1日生まれ（初起動日）」。徳川彦左衛門は2/29生まれなので、前の規則のとおりうるう年でない年は3/1に出す。
+- 追加した項目には `source`（誕生日の出典）と `machine_source`（機種の出典）を付けた。表示する側は今までどおり月・日・名前・作品しか読まない。調べた記録（不採用・保留の理由を含む）は `ai_collaboration/birthday_research_20261130/` の research_A〜D.md にある。保留にしたものの例：エイリやん、たぬ吉、KOF（機種の公式出典が見つからない）。五等分の花嫁、To LOVEる、閃乱カグラ、咲-Saki-、進撃の巨人など（公式の誕生日が見つからない）。
+
+| 作品 | キャラ | 月日 | 誕生日の出典 | 機種の出典 |
+| --- | --- | --- | --- | --- |
+| 機動戦士ガンダムSEED | キラ・ヤマト | 5/18 | [出典](https://www.sunrise-inc.co.jp/work/topics.php?id=21463) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20260610_2.pdf) |
+| 機動戦士ガンダムSEED | カガリ・ユラ・アスハ | 5/18 | [出典](https://www.sunrise-inc.co.jp/work/topics.php?id=21463) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20260610_2.pdf) |
+| 機動戦士ガンダムSEED | ラクス・クライン | 2/5 | [出典](https://www.sunrise-inc.co.jp/work/news.php?id=21233) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20260610_2.pdf) |
+| 機動戦士ガンダムSEED | アスラン・ザラ | 10/29 | [出典](https://www.sunrise-inc.co.jp/work/topics.php?id=20201) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20260610_2.pdf) |
+| 機動戦士ガンダムSEED | シン・アスカ | 9/1 | [出典](https://x.com/t_features/status/1830153638465167738) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20260610_2.pdf) |
+| 機動戦士ガンダム | アムロ・レイ | 11/4 | [出典](https://www.gundam-base.net/news/82452.html) | [機種](https://www.bandainamcosevens.co.jp/product/pachinko/p%E3%83%95%E3%82%A3%E3%83%BC%E3%83%90%E3%83%BC%E6%A9%9F%E5%8B%95%E6%88%A6%E5%A3%AB%E3%82%AC%E3%83%B3%E3%83%80%E3%83%A0%E9%80%86%E8%A5%B2%E3%81%AE%E3%82%B7%E3%83%A3%E3%82%A2/) |
+| 機動戦士ガンダム | シャア・アズナブル | 11/17 | [出典](https://www.gundam-base.net/news/82452.html) | [機種](https://www.bandainamcosevens.co.jp/product/pachinko/p%E3%83%95%E3%82%A3%E3%83%BC%E3%83%90%E3%83%BC%E6%A9%9F%E5%8B%95%E6%88%A6%E5%A3%AB%E3%82%AC%E3%83%B3%E3%83%80%E3%83%A0%E9%80%86%E8%A5%B2%E3%81%AE%E3%82%B7%E3%83%A3%E3%82%A2/) |
+| マクロスΔ | フレイア・ヴィオン | 11/3 | [出典](https://x.com/macrossD/status/1852908565700214971) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | 美雲・ギンヌメール | 8/17 | [出典](https://x.com/macrossD/status/1692010482637701134) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | カナメ・バッカニア | 6/8 | [出典](https://x.com/macrossD/status/1931546728320446766) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | マキナ・中島 | 4/19 | [出典](https://x.com/macrossD/status/1383963561660059655) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | レイナ・プラウラー | 7/23 | [出典](https://x.com/macrossD/status/1815582618479440034) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | ハヤテ・インメルマン | 9/21 | [出典](https://x.com/macrossD/status/1307876879085387778) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | ミラージュ・ファリーナ・ジーナス | 2/11 | [出典](https://x.com/macrossD/status/1889147347642593676) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | メッサー・イーレフェルト | 12/14 | [出典](https://x.com/macrossD/status/2000038038295212179) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | アラド・メルダース | 1/10 | [出典](https://x.com/macrossD/status/2009822510536081513) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | キース・エアロ・ウィンダミア | 2/25 | [出典](https://x.com/macrossD/status/1894220781271265774) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | ボーグ・コンファールト | 4/7 | [出典](https://x.com/macrossD/status/2041350249013236052) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| マクロスΔ | ロイド・ブレーム | 12/30 | [出典](https://x.com/macrossD/status/2005836246547865607) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/tool/03/press_20210216.pdf) |
+| 超時空要塞マクロス | 一条輝 | 11/4 | [出典](https://x.com/macrossD/status/1853270956632080865) | [機種](https://www.sankyo-fever.jp/collection/348/) |
+| 超時空要塞マクロス | リン・ミンメイ | 10/10 | [出典](https://x.com/macrossD/status/1182155947436736519) | [機種](https://www.sankyo-fever.jp/collection/348/) |
+| 超時空要塞マクロス | 早瀬未沙 | 3/3 | [出典](https://x.com/macrossD/status/1896395104447000799) | [機種](https://www.sankyo-fever.jp/collection/348/) |
+| 蒼穹のファフナー | 真壁一騎 | 9/21 | [出典](https://fafner.jp/20th/20240921/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 皆城総士① | 12/27 | [出典](https://fafner.jp/20th/20241227/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 皆城総士② | 11/23 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 遠見真矢 | 11/11 | [出典](https://fafner.jp/20th/20241111/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 春日井甲洋 | 5/7 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 日野美羽 | 4/1 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 近藤剣司 | 12/7 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 西尾里奈 | 4/20 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 御門零央 | 8/10 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 鏑木彗 | 2/15 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 水鏡美三香 | 3/3 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 真壁史彦 | 6/2 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 溝口恭介 | 2/17 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | 遠見千鶴 | 1/6 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 蒼穹のファフナー | ルヴィ・カーマ | 11/23 | [出典](http://fafner-beyond.jp/character/) | [機種](https://www.sankyo-fever.co.jp/corporate/modify/IR/Timely/files/press_20261118.pdf) |
+| 宇宙戦艦ヤマト | 古代進 | 7/7 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 森雪 | 12/24 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 島大介 | 8/15 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 真田志郎 | 2/11 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 徳川彦左衛門 | 2/29 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 南部康雄 | 7/28 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 相原義一 | 5/17 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 太田健二郎 | 7/20 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 加藤三郎 | 8/26 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 山本玲 | 6/13 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 斉藤始 | 1/1 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 永倉志織 | 5/23 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 加藤真琴 | 6/30 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 佐渡酒造 | 10/1 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | アナライザー | 2/1 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 西条未来 | 1/23 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 篠原弘樹 | 10/19 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 沢村翔 | 3/4 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 沖田十三 | 12/8 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 土方竜 | 5/5 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 山南修 | 4/4 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 藤堂早紀 | 11/14 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 新見薫① | 11/3 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 新見薫② | 4/18 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 山崎奨 | 9/9 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 桐生美影 | 4/18 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 星名透 | 9/23 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | 星名百合亜 | 1/10 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | クラウス・キーマン | 11/5 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | アベルト・デスラー | 3/19 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| 宇宙戦艦ヤマト | ヤーブ・スケルジ | 2/22 | [出典](https://www.yamato2202.net/character_mechanic/) | [機種](https://www.p-yamato2202-tyouhadou.jp/) |
+| コードギアス 反逆のルルーシュ | コーネリア・リ・ブリタニア | 1/13 | [出典](https://x.com/geass_game/status/2010728483270607007) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | 天子 | 1/28 | [出典](https://x.com/GEASSPROJECT/status/2016164294493339825) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | ロイド・アスプルンド | 2/2 | [出典](https://x.com/geass_game/status/1753070723743060454) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | 扇要 | 3/18 | [出典](https://x.com/GEASSPROJECT/status/2033921298708275645) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | クロヴィス・ラ・ブリタニア | 4/1 | [出典](https://x.com/geass_game/status/2038994979561894154) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | オデュッセウス・ウ・ブリタニア | 5/16 | [出典](https://x.com/GEASSPROJECT/status/1923030623758811283) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | カノン・マルディーニ | 6/1 | [出典](https://x.com/GEASSPROJECT/status/1928828821643366449) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | シャリオ | 7/11 | [出典](https://x.com/geass_game/status/1943324343276310805) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | リヴァル・カルデモンド | 7/20 | [出典](https://x.com/GEASSPROJECT/status/1946585830551593121) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | ジェレミア・ゴットバルト | 8/2 | [出典](https://x.com/geass_game/status/1951296869818409242) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | ニーナ・アインシュタイン | 8/27 | [出典](https://x.com/geass_game/status/1960356571621322843) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | ドロテア・エルンスト | 9/17 | [出典](https://x.com/GEASSPROJECT/status/1967966715972923603) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | マリアンヌ・ヴィ・ブリタニア | 11/22 | [出典](https://x.com/geass_game/status/1991884311595769879) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| コードギアス 反逆のルルーシュ | シャムナ | 12/12 | [出典](https://x.com/geass_game/status/1999132061584724040) | [機種](https://www.bandainamcosevens.co.jp/product/pachislot/%E3%82%B9%E3%83%9E%E3%82%B9%E3%83%AD-%E3%82%B3%E3%83%BC%E3%83%89%E3%82%AE%E3%82%A2%E3%82%B9-%E5%8F%8D%E9%80%86%E3%81%AE%E3%83%AB%E3%83%AB%E3%83%BC%E3%82%B7%E3%83%A5%EF%BC%8F%E5%BE%A9%E6%B4%BB%E3%81%AE/) |
+| ストライクウィッチーズ | 宮藤芳佳 | 8/18 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | 坂本美緒 | 8/26 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | リネット・ビショップ | 6/11 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | ペリーヌ・クロステルマン | 2/28 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | 服部静夏 | 8/18 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | ミーナ・ディートリンデ・ヴィルケ | 3/11 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | エーリカ・ハルトマン | 4/19 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | ゲルトルート・バルクホルン | 3/20 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | シャーロット・E・イェーガー | 2/13 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | フランチェスカ・ルッキーニ | 12/24 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | サーニャ・V・リトヴャク | 8/18 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| ストライクウィッチーズ | エイラ・イルマタル・ユーティライネン | 2/21 | [出典](https://w-witch.jp/strike_witches-rtb/character/) | [機種](https://www.oizumi.co.jp/machine/sw/index.html) |
+| 結城友奈は勇者である | 結城友奈 | 3/21 | [出典](https://prtimes.jp/main/html/rd/p/000010267.000007006.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 東郷美森 | 4/8 | [出典](https://www.kadokawa.co.jp/topics/7585/) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 鷲尾須美 | 4/8 | [出典](https://www.kadokawa.co.jp/topics/7585/) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 弥勒夕海子 | 4/27 | [出典](https://prtimes.jp/main/html/rd/p/000010476.000007006.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 犬吠埼風 | 5/1 | [出典](https://prtimes.jp/main/html/rd/p/000010503.000007006.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 楠芽吹 | 5/9 | [出典](https://prtimes.jp/main/html/rd/p/000010505.000007006.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 藤森水都 | 7/7 | [出典](https://prtimes.jp/main/html/rd/p/000000106.000053906.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 古波蔵棗 | 7/20 | [出典](https://prtimes.jp/main/html/rd/p/000000112.000053906.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 加賀城雀 | 7/22 | [出典](https://prtimes.jp/main/html/rd/p/000000113.000053906.html) | [機種](https://www.daxel.co.jp/products/) |
+| 結城友奈は勇者である | 乃木園子 | 8/30 | [出典](https://group.kadokawa.co.jp/information/promotional_topics/article-5709.html) | [機種](https://www.daxel.co.jp/products/) |
+| サクラ大戦 | 大神一郎 | 1/3 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 真宮寺さくら | 7/28 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 神崎すみれ | 1/8 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | マリア・タチバナ | 6/19 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | アイリス | 7/5 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 李紅蘭 | 3/3 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 桐島カンナ | 9/7 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 米田一基 | 4/1 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 藤枝あやめ | 7/31 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 藤井かすみ | 4/14 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 榊原由里 | 5/20 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 高村椿 | 12/25 | [出典](https://sakura-taisen.com/characters/1/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | ソレッタ・織姫 | 7/7 | [出典](https://sakura-taisen.com/characters/2/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | レニ・ミルヒシュトラーセ | 12/24 | [出典](https://sakura-taisen.com/characters/2/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 藤枝かえで | 10/21 | [出典](https://sakura-taisen.com/characters/2/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | 加山雄一 | 11/11 | [出典](https://sakura-taisen.com/characters/2/) | [機種](https://www.sammy.co.jp/japanese/news/2017/658.html) |
+| サクラ大戦 | エリカ・フォンティーヌ | 8/15 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | グリシーヌ・ブルーメール | 4/18 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | コクリコ | 10/10 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | ロベリア・カルリーニ | 11/13 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | 北大路花火 | 5/22 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | グラン・マ | 10/25 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | 迫水典通 | 1/28 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | メル・レゾン | 6/1 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | シー・カプリス | 2/4 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| サクラ大戦 | ジャン・レオ | 3/24 | [出典](https://sakura-taisen.com/characters/3/) | [機種](https://www.sammy.co.jp/japanese/products/pachislot/2012/) |
+| 青春ブタ野郎シリーズ | 美東美織 | 3/3 | [出典](https://ao-buta.com/santa/) | [機種](https://www.heiwanet.co.jp/products/pachislot/ssb1/) |
+| 青春ブタ野郎シリーズ | 岩見沢寧々 | 3/30 | [出典](https://ao-buta.com/dearfriend/) | [機種](https://www.heiwanet.co.jp/products/pachislot/ssb1/) |
+| 青春ブタ野郎シリーズ | 広川卯月 | 4/30 | [出典](https://ao-buta.com/santa/) | [機種](https://www.heiwanet.co.jp/products/pachislot/ssb1/) |
+| 青春ブタ野郎シリーズ | 姫路紗良 | 6/6 | [出典](https://ao-buta.com/santa/) | [機種](https://www.heiwanet.co.jp/products/pachislot/ssb1/) |
+| 青春ブタ野郎シリーズ | 赤城郁実 | 8/11 | [出典](https://ao-buta.com/santa/) | [機種](https://www.heiwanet.co.jp/products/pachislot/ssb1/) |
+| 青春ブタ野郎シリーズ | 梓川花楓 | 11/25 | [出典](https://ao-buta.com/santa/) | [機種](https://www.heiwanet.co.jp/products/pachislot/ssb1/) |
+| 鉄拳 | アーマーキング | 1/17 | [出典](https://tekken.com/fighters/armor-king) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ザフィーナ | 2/7 | [出典](https://tekken.com/fighters/zafina) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | エディ・ゴルド | 2/20 | [出典](https://tekken.com/fighters/eddy-gordo) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | レオ | 3/5 | [出典](https://tekken.com/fighters/leo) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ポール・フェニックス | 4/3 | [出典](https://tekken.com/fighters/paul-phoenix) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | リン・シャオユウ | 4/7 | [出典](https://tekken.com/fighters/ling-xiaoyu) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | スティーブ・フォックス | 4/10 | [出典](https://tekken.com/fighters/steve-fox) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | フェン・ウェイ | 4/14 | [出典](https://tekken.com/fighters/feng-wei) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | クマ | 4/26 | [出典](https://tekken.com/fighters/kuma) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | 吉光 | 4/29 | [出典](https://tekken.com/fighters/yoshimitsu) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | セルゲイ・ドラグノフ | 5/11 | [出典](https://tekken.com/fighters/sergei-dragunov) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | リロイ・スミス | 5/16 | [出典](https://tekken.com/fighters/leroy-smith) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | クラウディオ・セラフィーノ | 5/21 | [出典](https://tekken.com/fighters/claudio-serafino) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | キング | 5/26 | [出典](https://tekken.com/fighters/king) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ジャック-8 | 6/6 | [出典](https://tekken.com/fighters/jack-8) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ブライアン・フューリー | 6/8 | [出典](https://tekken.com/fighters/bryan-fury) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | アズセナ | 6/30 | [出典](https://tekken.com/fighters/azucena-milagros-ortiz-castillo) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | レイヴン | 7/11 | [出典](https://tekken.com/fighters/raven) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ファラン | 7/15 | [出典](https://tekken.com/fighters/hwoarang) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ニーナ・ウィリアムズ | 7/25 | [出典](https://tekken.com/fighters/nina-williams) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | 風間仁 | 8/5 | [出典](https://tekken.com/fighters/jin-kazama) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | リー・チャオラン | 8/8 | [出典](https://tekken.com/fighters/lee-chaolan) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | マーシャル・ロウ | 9/10 | [出典](https://tekken.com/fighters/marshall-law) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | 風間準 | 9/18 | [出典](https://tekken.com/fighters/jun-kazama) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ラース・アレクサンダーソン | 9/27 | [出典](https://tekken.com/fighters/lars-alexandersson) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | 麗奈 | 10/13 | [出典](https://tekken.com/fighters/reina) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | パンダ | 10/28 | [出典](https://tekken.com/fighters/panda) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | 三島一八 | 11/2 | [出典](https://tekken.com/fighters/kazuya-mishima) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | リリ | 11/11 | [出典](https://tekken.com/fighters/lili) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | シャヒーン | 11/19 | [出典](https://tekken.com/fighters/shaheen) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | ヴィクター・シュヴァリエ | 11/23 | [出典](https://tekken.com/fighters/victor-chevalier) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | アリサ・ボスコノビッチ | 11/30 | [出典](https://tekken.com/fighters/alisa-bosconovitch) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | リディア | 12/3 | [出典](https://tekken.com/fighters/lidia) | [機種](https://yamasa-next.co.jp/slots) |
+| 鉄拳 | 風間飛鳥 | 12/5 | [出典](https://tekken.com/fighters/asuka-kazama) | [機種](https://yamasa-next.co.jp/slots) |
+| ストリートファイター | ジュリ | 1/1 | [出典](https://game.capcom.com/cfn/sfv/column/130744?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 角谷 拳一 | 1/2 | [出典](https://game.capcom.com/cfn/sfv/column/131579?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | キャミィ | 1/6 | [出典](https://game.capcom.com/cfn/sfv/column/130450?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | カイリ | 1/14 | [出典](https://game.capcom.com/cfn/sfv/column/130867?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | マイク | 2/9 | [出典](https://game.capcom.com/cfn/sfv/column/100880?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ケン・マスターズ | 2/14 | [出典](https://game.capcom.com/cfn/sfv/column/130245?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | コーリン | 2/14 | [出典](https://game.capcom.com/cfn/sfv/column/130522?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ヘレン | 2/14 | [出典](https://game.capcom.com/cfn/sfv/column/130451?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 七瀬 | 2/19 | [出典](https://game.capcom.com/cfn/sfv/column/130871?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 春麗 | 3/1 | [出典](https://game.capcom.com/cfn/sfv/column/130247?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ゴロバチョフ | 3/2 | [出典](https://game.capcom.com/cfn/sfv/column/100916?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 李 | 3/3 | [出典](https://game.capcom.com/cfn/sfv/column/100883?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 元 | 3/10 | [出典](https://game.capcom.com/cfn/sfv/column/100884?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | アレン・スナイダー | 3/21 | [出典](https://game.capcom.com/cfn/sfv/column/130866?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 春日野つくし | 3/29 | [出典](https://game.capcom.com/cfn/sfv/column/131106?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ハヤテ | 4/5 | [出典](https://game.capcom.com/cfn/sfv/column/130872?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 激 | 5/5 | [出典](https://game.capcom.com/cfn/sfv/column/100872?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | アレックス | 5/15 | [出典](https://game.capcom.com/cfn/sfv/column/130740?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | レイコ | 5/20 | [出典](https://game.capcom.com/cfn/sfv/column/130401?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ザンギエフ | 6/1 | [出典](https://game.capcom.com/cfn/sfv/column/130248?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 銅昴 | 6/6 | [出典](https://game.capcom.com/cfn/sfv/column/100910?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ジェラルド・ゴルビー | 6/10 | [出典](https://game.capcom.com/cfn/sfv/column/131582?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | まこと | 7/1 | [出典](https://game.capcom.com/cfn/sfv/column/114497?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | シャオメイ | 7/1 | [出典](https://game.capcom.com/cfn/sfv/column/131118?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | サガット | 7/2 | [出典](https://game.capcom.com/cfn/sfv/column/100886?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | リュウ | 7/21 | [出典](https://game.capcom.com/cfn/sfv/column/130242?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | トム | 7/29 | [出典](https://game.capcom.com/cfn/sfv/column/100908?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ディビッド | 8/10 | [出典](https://game.capcom.com/cfn/sfv/column/130230?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ガイ | 8/12 | [出典](https://game.capcom.com/cfn/sfv/column/112553?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | バーディー | 8/22 | [出典](https://game.capcom.com/cfn/sfv/column/100881?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 源柳斎 真紀 | 8/28 | [出典](https://game.capcom.com/cfn/sfv/column/112552?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | エド | 9/3 | [出典](https://game.capcom.com/cfn/sfv/column/130188?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | バイソン | 9/4 | [出典](https://game.capcom.com/cfn/sfv/column/130743?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ヤン | 9/9 | [出典](https://game.capcom.com/cfn/sfv/column/112575?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ユン | 9/9 | [出典](https://game.capcom.com/cfn/sfv/column/112574?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | パトリシア | 9/14 | [出典](https://game.capcom.com/cfn/sfv/column/100909?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ほくと | 9/23 | [出典](https://game.capcom.com/cfn/sfv/column/130869?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ヴルカーノ・ロッソ | 10/12 | [出典](https://game.capcom.com/cfn/sfv/column/131096?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | リーフェン | 10/16 | [出典](https://game.capcom.com/cfn/sfv/column/130229?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | アベル | 11/5 | [出典](https://game.capcom.com/cfn/sfv/column/100915?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ジョー | 11/8 | [出典](https://game.capcom.com/cfn/sfv/column/100879?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | メナト | 11/12 | [出典](https://game.capcom.com/cfn/sfv/column/131971?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ホイメイ | 11/13 | [出典](https://game.capcom.com/cfn/sfv/column/131117?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 千歳ケイ | 11/14 | [出典](https://game.capcom.com/cfn/sfv/column/131093?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | メアリー | 12/3 | [出典](https://game.capcom.com/cfn/sfv/column/130400?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | いぶき | 12/6 | [出典](https://game.capcom.com/cfn/sfv/column/130742?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | ガイル | 12/23 | [出典](https://game.capcom.com/cfn/sfv/column/130741?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | 是空 | 12/29 | [出典](https://game.capcom.com/cfn/sfv/column/130581?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| ストリートファイター | イーグル | 12/31 | [出典](https://game.capcom.com/cfn/sfv/column/100882?lang=ja) | [機種](https://www.enterrise.co.jp/slot.php) |
+| 海物語シリーズ | マリン | 8/1 | [出典](https://prtimes.jp/main/html/rd/p/000000034.000048010.html) | [機種](https://www.sanyobussan.co.jp/products/pk_bigsea5/) |
+| 海物語シリーズ | ワリン | 7/20 | [出典](https://x.com/sanyobussan/status/1946714168310272008) | [機種](https://www.sanyobussan.co.jp/products/pk_bigsea5/) |
+| 海物語シリーズ | ウリン | 8/8 | [出典](https://x.com/sanyobussan/status/1424143320213647362) | [機種](https://www.sanyobussan.co.jp/products/pk_bigsea5/) |
+| 海物語シリーズ | サム | 7/13 | [出典](https://x.com/sanyobussan/status/1414721236202971136) | [機種](https://www.sanyobussan.co.jp/products/pk_bigsea5/) |
+| 海物語シリーズ | クジラッキー | 12/12 | [出典](https://x.com/sanyobussan/status/1999283063449403736) | [機種](https://x.com/sanyobussan/status/1463326505958735873) |
+| 大工の源さんシリーズ | 田村源三 | 10/10 | [出典](https://x.com/sanyobussan/status/1446973750369521666) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 桐島カンナ | 4/4 | [出典](https://x.com/sanyobussan/status/1510754020905811970) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten_black/) |
+| 大工の源さんシリーズ | 神崎愛梨沙 | 11/11 | [出典](https://x.com/sanyobussan/status/1458570167902871553) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 鬼頭大龍 | 8/8 | [出典](https://x.com/sanyobussan/status/1424143566822064128) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 八波弾 | 8/8 | [出典](https://x.com/sanyobussan/status/1424143818408988673) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 刃渡ミカ | 7/7 | [出典](https://x.com/sanyobussan/status/1412546906438258698) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 十文字颯 | 7/7 | [出典](https://x.com/sanyobussan/status/1412547155038859265) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 一条凪 | 6/6 | [出典](https://x.com/sanyobussan/status/1401343082088603648) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 田村源六 | 6/6 | [出典](https://x.com/sanyobussan/status/1401343330307346437) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 田村源九郎 | 2/2 | [出典](https://x.com/sanyobussan/status/1488649036538138625) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten/) |
+| 大工の源さんシリーズ | 百萬石嵐 | 5/5 | [出典](https://x.com/sanyobussan/status/1521988040448741376) | [機種](https://www.sanyobussan.co.jp/products/pk_daikunogensan_idaten_black/) |
+| 清流物語シリーズ | なつき | 7/7 | [出典](https://x.com/sanyobussan/status/1544818483938017281) | [機種](https://www.sanyobussan.co.jp/products/pk_seiryu4/) |
+| わんわんパラダイスシリーズ | ラブ | 11/1 | [出典](https://x.com/sanyobussan/status/1454953833075982342) | [機種](https://www.sanyobussan.co.jp/products/pk_wanpara_okawari/sp/love/) |
+| 沖ドキ！シリーズ | 南野カナ | 8/14 | [出典](https://x.com/UniSlotStreet/status/1426015658391785474) | [機種](https://www.universal-777.com/product/slot/okidoki_duo_encore/) |
+| 沖ドキ！シリーズ | 南野ハナ | 1/27 | [出典](https://x.com/UniSlotStreet/status/1353900471946121216) | [機種](https://www.universal-777.com/product/slot/okidoki_duo_encore/) |
+| HANABIシリーズ | ビリー | 2/2 | [出典](https://x.com/UniSlotStreet/status/1356074796694515715) | [機種](https://www.universal-777.com/product/slot/hanabi_2026/) |
+| HANABIシリーズ | 弥生 | 3/9 | [出典](https://x.com/UniSlotStreet/status/1368758373617868802) | [機種](https://www.universal-777.com/product/slot/hanabi_2026/) |
+| ゲッターマウスシリーズ | ジロー | 2/6 | [出典](https://x.com/UniSlotStreet/status/1357524351738736642) | [機種](https://www.universal-777.com/product/slot/getter_2027/) |
+| ゲッターマウスシリーズ | サブロー | 3/6 | [出典](https://x.com/UniSlotStreet/status/1367671206816677899) | [機種](https://www.universal-777.com/product/slot/getter_2027/) |
+| アレックスシリーズ | アレックス | 4/1 | [出典](https://x.com/UniSlotStreet/status/1377093297466830848) | [機種](https://www.universal-777.com/product/slot/arexbright/) |
+| やじきた道中記シリーズ | 怪堂天音 | 6/14 | [出典](https://x.com/UniSlotStreet/status/1403909998292439042) | [機種](https://www.universal-777.com/product/slot/yajikita_mairu/) |
+| SANKYO パワフルシリーズ | 夢夢ちゃん | 6/6 | [出典](https://www.sankyo-fever.jp/research/71/) | [機種](https://www.sankyo-fever.jp/collection/520/) |
+| SANKYO パワフルシリーズ | ジャムちゃん | 11/6 | [出典](https://www.sankyo-fever.jp/research/71/) | [機種](https://www.sankyo-fever.jp/research/56/) |
+| SANKYO パワフルシリーズ | ナナちゃん | 7/7 | [出典](https://www.sankyo-fever.jp/research/71/) | [機種](https://www.sankyo-fever.jp/research/71/) |
+| マジカルハロウィンシリーズ | ローズ | 4/8 | [出典](https://www.konami.com/amusement/psm/portal/magihallo/dl_wp_birthday2023.html) | [機種](https://www.konami.com/amusement/psm/slot/magihallo-bt/) |
+| マジカルハロウィンシリーズ | アリス | 6/10 | [出典](https://www.konami.com/amusement/psm/portal/magihallo/dl_wp_birthday2023.html) | [機種](https://www.konami.com/amusement/psm/slot/magihallo-bt/) |
+| マジカルハロウィンシリーズ | ノワール | 9/6 | [出典](https://www.konami.com/amusement/psm/portal/magihallo/dl_wp_birthday2023.html) | [機種](https://www.konami.com/amusement/psm/slot/magihallo-bt/) |
+| マジカルハロウィンシリーズ | フロスト | 12/28 | [出典](https://www.konami.com/amusement/psm/portal/magihallo/dl_wp_birthday2023.html) | [機種](https://www.konami.com/amusement/psm/slot/magihallo-bt/) |
+| マジカルハロウィンシリーズ | ルラ＆ルル | 2/8 | [出典](https://www.konami.com/amusement/psm/portal/magihallo/dl_wp_birthday2022.html) | [機種](https://www.konami.com/amusement/psm/slot/magihallo-bt/) |
+| 1000ちゃんシリーズ | 1000ちゃん | 5/1 | [出典](https://1000chan.jp/news/news202105.html) | [機種](https://1000chan.jp/taikenkai/index.html) |
+
 ## 統合の規則（PC `core.merge_date_events`・Android `mergeDateEvents`・閲覧ページ共通）
 
 同じ店舗・日付が両方にあるとき：

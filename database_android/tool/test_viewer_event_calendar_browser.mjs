@@ -147,7 +147,7 @@ try {
   await clickDay(25);
   await enterName('周年');
   // 保存と表示が済むまで待つ（2026-11-05、0.5秒だけ待って1回確かめる形はCIの重い時に間に合わず落ちた）。
-  await waitSeen(/^25\s*周年$/); // saved name is shown with no late mark
+  await waitSeen(new RegExp(`^25\\s*周年${BIRTHDAY}$`)); // saved name is shown with no late mark（10/25はキャラ誕生日の行もある）
   const saved=(await storedEvents()).find(e=>e.day==='2026-10-25');
   assert.equal(saved.name,'周年');
   assert.ok(Date.parse(saved.updated_at)<Date.parse('2026-10-25T02:00:00+09:00'));
