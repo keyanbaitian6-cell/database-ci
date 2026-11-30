@@ -138,6 +138,50 @@ test('メルヘン履歴：60日以前も蓄積・変更日だけ原本更新・
   assert.equal(d.doc('database-viewer-parts-meruhen.json').version, 2);
 });
 
+// 2026-12-01：PCは60日分を毎回書き出すため、変わったのが最新の1日だけでも全日を読み直し、30分ごとの数回に
+// 分かれて2店目の最新日が1〜2時間遅れた。前回と同じ中身の日は読み直さず、1回の実行で終わることを確かめる。
+test('メルヘン履歴：PCの再出力で中身が同じ日は日別原本を読み直さず、変わった日だけを1回で反映する', () => {
+  const day = n => '2026-10-' + String(n).padStart(2, '0');
+  const rows = (n, patch = {}) => Array.from({length: n}, (_, i) => [record(500, day(i + 1)), record(501, day(i + 1), patch[i + 1] || {})]).flat();
+  const d = drive({history: true}), base = d.files[0];
+  d.replace(base, viewer(rows(30))); d.setup();
+  while (d.sync().pending) { /* 24日ずつ */ }
+  const get = () => plain(d.context.vpGet(base, 'meruhen', {}));
+  const rawReads = () => d.files.filter(f => f.name.startsWith('database-history-day-meruhen-')).reduce((n, f) => n + f.reads, 0);
+  assert.equal(get().records.length, 60);
+  // 同じ60日分に新しい1日を足し、10/05の1台だけ値を変えて書き出し直す（PCの毎晩の書き出しと同じ形）。
+  let before = rawReads();
+  d.replace(base, viewer([...rows(30, {5: {games: 4321}}), record(500, day(31))]));
+  assert.equal(d.sync().pending, 0, '1回の実行で終わる');
+  assert.equal(rawReads() - before, 1, '読み直した日別原本は値の変わった10/05だけ（10/31は新しい日なので原本が無い）');
+  assert.equal(get().records.length, 61);
+  assert.equal(get().records.find(r => r.day === day(5) && r.rack === 501).games, 4321);
+  // 中身がまったく同じ再出力（PCが取り込みのあとにもう一度書き出したとき）は、日別原本を1つも読まない。
+  before = rawReads();
+  const manifest = d.doc('database-viewer-parts-meruhen.json');
+  d.replace(base, viewer([...rows(30, {5: {games: 4321}}), record(500, day(31))]));
+  assert.equal(d.sync().pending, 0); assert.equal(rawReads(), before);
+  assert.deepEqual(d.doc('database-viewer-parts-meruhen.json').parts, manifest.parts);
+  // ほかの入力（Android）でその日の原本が変わったら、同じ中身のPCの再出力でもその日は統合し直す。
+  d.add('database-backup-android-20261101-120000.json', backup([record(501, day(7), {jo_net: 777})]));
+  d.sync();
+  assert.equal(get().records.find(r => r.day === day(7) && r.rack === 501).jo_net, 777);
+  before = rawReads();
+  d.replace(base, viewer([...rows(30, {5: {games: 4321}, 7: {games: 1700}}), record(500, day(31))]));
+  assert.equal(d.sync().pending, 0);
+  assert.equal(rawReads() - before, 1, '値の変わった10/07だけを読み直す');
+  const r7 = get().records.find(r => r.day === day(7) && r.rack === 501);
+  assert.equal(r7.games, 1700); assert.equal(r7.jo_net, 777);
+  // 削除の印だけが増えた日も読み直して、その台を消す。
+  const mark = {store: 'saiwaichou', machine: '試験 機種', rack: 500, day: day(3), deleted_at: '2026-11-02T12:00:00+09:00'};
+  d.replace(base, {...viewer([...rows(30, {5: {games: 4321}, 7: {games: 1700}}), record(500, day(31))]), record_deletions: [mark]});
+  assert.equal(d.sync().pending, 0);
+  assert.deepEqual(get().records.filter(r => r.day === day(3)).map(r => r.rack), [501]);
+  // 目印は入力・日ごとに入力にある日だけを持つ。
+  const marks = d.doc('database-viewer-parts-meruhen.json').history_day_inputs;
+  assert.deepEqual(Object.values(marks).map(m => Object.keys(m).length), [31]);
+});
+
 // 2026-11-05：11/4、履歴方式で動いていたところへリポジトリのまま（false）の全文を貼り、古い方式で閲覧用を書き直した。
 test('履歴方式で動いていたあと false の版を貼って実行すると、閲覧用を書き換えずに止まる', () => {
   const h = drive({history: true});

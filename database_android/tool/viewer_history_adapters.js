@@ -151,6 +151,13 @@ function vhMeruhen(folder, base, props, startedAt) {
       }
       return vhMergeMeruhen(old, fresh, input.kind);
     },
+    // PCの閲覧用（kind pc）の1日分の中身の目印。vhMergeMeruhen が PC の入力から使うのは records・stores・
+    // record_deletions だけで、同じ入力を2回重ねても結果は変わらない（その店のPCの台の入れ替え・削除印の新しい方）。
+    // そのため、前回と同じ目印で、日別原本も前回の結果のままなら、読み直しても同じ原本になる（2026-12-01）。
+    dayFingerprint: (fresh, input) => input.kind === 'pc'
+      ? vpHash(JSON.stringify([fresh.stores === undefined ? null : fresh.stores, fresh.records,
+        fresh.record_deletions === undefined ? null : fresh.record_deletions]))
+      : null,
     viewer: value => meruhenApply({records: value.pc}, value.android).records,
     mergeHeader: (old, fresh, input) => {
       const events = new Map((old.date_events || []).map(e => [e.store + '|' + e.day, e]));

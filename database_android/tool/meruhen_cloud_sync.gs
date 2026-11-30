@@ -1142,6 +1142,10 @@ function vhSync(folder, base, props, adapter, startedAt) {
   if (!m.history_inputs) m.history_inputs = {};
   if (!m.history_progress) m.history_progress = {};
   if (!m.history_baselines) m.history_baselines = {};
+  // 入力ごと・日ごとの「前回読んだ中身の目印」と「そのとき出来た日別原本の目印」（2026-12-01）。
+  // PCは60日分を毎回書き出すが、変わるのはふつう最新の1日だけ。同じ中身の日を読み直さないことで、
+  // 新しい日が1回目の実行で閲覧用に入る（以前は30分ごとの数回に分かれ、2店目が1〜2時間遅れた）。
+  if (!m.history_day_inputs) m.history_day_inputs = {};
   if (!m.cloud_days) m.cloud_days = [];
   const days = new Map(m.cloud_days.map(d => [d.day, d]));
   const parts = new Map(), curves = new Map();
@@ -1164,7 +1168,7 @@ function vhSync(folder, base, props, adapter, startedAt) {
   const inputs = adapter.inputs();
   const failures = adapter.failures();
   const live = new Set(inputs.map(i => i.id));
-  for (const table of [m.history_inputs, m.history_progress, m.history_baselines, failures.reasons, failures.versions]) {
+  for (const table of [m.history_inputs, m.history_progress, m.history_baselines, m.history_day_inputs, failures.reasons, failures.versions]) {
     for (const id of Object.keys(table)) if (!live.has(id)) delete table[id];
   }
   const newFailures = []; let processed = 0, changedDays = 0, written = 0, bytes = 0, readBytes = 0;
@@ -1204,13 +1208,26 @@ function vhSync(folder, base, props, adapter, startedAt) {
     const resume = savedProgress?.version === input.version ? savedProgress : null;
     const start = resume?.next || 0;
     let next = start;
+    const marks = adapter.dayFingerprint ? (m.history_day_inputs[input.id] || {}) : null;
     // 大きい初回入力は日付単位で途中確定し、次の30分実行で続きから処理する。
     for (; next < allDays.length; next++) {
       if (changedDays >= 24 || (next > start && Date.now() - startedAt > 150000)) break;
-      const day = allDays[next], prior = loadDay(day);
-      const value = adapter.merge(prior, grouped.get(day), input);
+      const day = allDays[next], fresh = grouped.get(day);
+      const mark = marks ? adapter.dayFingerprint(fresh, input) : null;
+      const seen = mark ? marks[day] : null;
+      // 前回と同じ中身で、日別原本もそのとき出来たまま（ほかの入力で変わっていない）なら、統合しても同じ原本になる。
+      if (seen && seen.in === mark && days.has(day) && days.get(day).hash === seen.out) continue;
+      const prior = loadDay(day);
+      const value = adapter.merge(prior, fresh, input);
       if (value.day !== day || value.site !== site) throw new Error('統合後の日付が不正です。');
       saveDay(day,value);
+      if (mark && days.has(day)) marks[day] = {in: mark, out: days.get(day).hash};
+      else if (marks) delete marks[day];
+    }
+    if (marks) {
+      // 入力から外れた日（60日より前になった日など）の目印は残さない。
+      if (next >= allDays.length) { const live = new Set(allDays); for (const day of Object.keys(marks)) if (!live.has(day)) delete marks[day]; }
+      if (Object.keys(marks).length) m.history_day_inputs[input.id] = marks; else delete m.history_day_inputs[input.id];
     }
     if (next < allDays.length) m.history_progress[input.id] = {version: input.version, next,
       ...(input.baseline ? {baseline:resume?.baseline || input.baseline} : {})};
@@ -1454,6 +1471,13 @@ function vhMeruhen(folder, base, props, startedAt) {
       }
       return vhMergeMeruhen(old, fresh, input.kind);
     },
+    // PCの閲覧用（kind pc）の1日分の中身の目印。vhMergeMeruhen が PC の入力から使うのは records・stores・
+    // record_deletions だけで、同じ入力を2回重ねても結果は変わらない（その店のPCの台の入れ替え・削除印の新しい方）。
+    // そのため、前回と同じ目印で、日別原本も前回の結果のままなら、読み直しても同じ原本になる（2026-12-01）。
+    dayFingerprint: (fresh, input) => input.kind === 'pc'
+      ? vpHash(JSON.stringify([fresh.stores === undefined ? null : fresh.stores, fresh.records,
+        fresh.record_deletions === undefined ? null : fresh.record_deletions]))
+      : null,
     viewer: value => meruhenApply({records: value.pc}, value.android).records,
     mergeHeader: (old, fresh, input) => {
       const events = new Map((old.date_events || []).map(e => [e.store + '|' + e.day, e]));
