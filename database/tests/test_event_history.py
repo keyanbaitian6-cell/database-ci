@@ -444,6 +444,40 @@ class HistoryTests(unittest.TestCase):
             finally:
                 root.destroy()
 
+    def test_faces_are_inserted_automatically_after_capture(self):
+        # 2026-12-01 利用者「この日の差枚で顔文字は今後自動で入るようにして」
+        from event_history import auto_insert_faces, save_entries
+        with tempfile.TemporaryDirectory() as temp:
+            db = Store(Path(temp)/'fixture.db')
+            try:
+                self.assertEqual(auto_insert_faces(db), {}, '記録が無ければ何もしない')
+                self.assertRaises(ValueError, auto_insert_faces, db, 'saiwaichou')
+                week = dict(store='nagamachiminami', type='バラエティ', week='2026-11-30', lineup_day='2026-11-30', removed=False,
+                            machines=[dict(name=n, record_name=n, count=c) for n, c in (('機種A', 2), ('機種B', 1), ('機種C', 2), ('機種D', 1))])
+                save_entries(db, 'nagamachiminami', self.base, 'weeks', [week])
+                # 機種Bは利用者が空欄に戻したマス（手で触ったマスには入れない）
+                save_entries(db, 'nagamachiminami', self.base, 'cells', [dict(store='nagamachiminami', type='バラエティ',
+                             week='2026-11-30', machine='機種B', day='2026-11-30', value='')])
+                row = lambda day, name, rack, net: dict(store='nagamachiminami', kind_code=21, day=day, machine=name, rack=rack,
+                                                        games=1000, bb=4, rb=2, max_hold=100, **({} if net is None else {'jo_net': net}))
+                db.save([row('2026-11-30', '機種A', 1, 2000), row('2026-11-30', '機種A', 2, 1500), row('2026-11-30', '機種B', 3, -10),
+                         row('2026-11-30', '機種C', 4, 5000),  # 2台のうち1台だけ（台数が違う）
+                         row('2026-11-30', '機種D', 6, None),  # 差枚が分からない
+                         row('2026-12-01', '機種A', 1, -300), row('2026-12-01', '機種A', 2, 100)])
+                self.assertEqual(auto_insert_faces(db, since='2026-12-01'), {'2026-12-01': 1}, '始めた日より前は入れない')
+                self.assertEqual(auto_insert_faces(db), {'2026-11-30': 1})
+                cells = {(c['machine'], c['day']): c['value'] for c in db.history_edits()['cells']}
+                self.assertEqual(cells, {('機種A', '2026-11-30'): '😍', ('機種A', '2026-12-01'): '🥶', ('機種B', '2026-11-30'): ''})
+                self.assertEqual(auto_insert_faces(db), {}, '入れたマスは変えない')
+            finally:
+                db.close()
+
+    def test_the_app_inserts_faces_when_the_last_meruhen_window_closes(self):
+        app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+        start = app.index('def auto_variety_weeks():')
+        self.assertIn('faces = auto_insert_faces(db)', app[start:start + 3000])
+        self.assertIn("{'nagamachiminami'} if faces", app[start:start + 3000])
+
     @staticmethod
     def _saved_faces(path):
         db = Store(path)

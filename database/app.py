@@ -20,7 +20,7 @@ import store_pattern_ui
 import input_versions
 import pscube_import
 from event_calendar import PscubeEvents, open_event_calendar
-from event_history import open_event_history as show_event_history, auto_create_variety_weeks
+from event_history import open_event_history as show_event_history, auto_create_variety_weeks, auto_insert_faces
 from machine_list import build_machine_list_tab
 from variety_rainbow import build_variety_tab
 from output_worker import OutputWorker, refresh_outputs
@@ -1186,6 +1186,7 @@ def main():
         """メルヘンの取り込み窓がすべて閉じたら、幸町のバラエティの週表を自動で作る（2026-12-01 利用者「取り込んだら自動で
         作られるように」、event_history.auto_create_variety_weeks）。作ったらログ欄に出し、共有用ファイルを書き出し、
         開いている幸町の週表の窓を読み直す。確認が要る週は作らず、理由を1回だけ出す。失敗しても取り込みの後処理は止めない。"""
+        created, held, faces = [], [], {}
         try:
             db = Store(DATA_DIR / 'database.sqlite3')
             try:
@@ -1194,7 +1195,18 @@ def main():
                 db.close()
         except Exception as error:  # noqa: BLE001 - 週表の自動作成の失敗で日次学習の起動を止めない
             error_log.record(DATA_DIR, 'variety_week.auto', error)
-            return
+        # 長町南の週表の空欄へ、その日の差枚で顔文字を自動で入れる（2026-12-01 利用者「今後自動で入るようにして」）。
+        try:
+            db = Store(DATA_DIR / 'database.sqlite3')
+            try:
+                faces = auto_insert_faces(db)
+            finally:
+                db.close()
+        except Exception as error:  # noqa: BLE001 - 顔文字の自動挿入の失敗で日次学習の起動を止めない
+            error_log.record(DATA_DIR, 'event_faces.auto', error)
+        if faces:
+            tell('長町南の週表に顔文字を自動で入れました：' + '、'.join(f'{d[5:].replace("-", "/")} {n}件' for d, n in sorted(faces.items()))
+                 + '（空欄だけ。手で入れたマスは変えていません）' + chr(10))
         for start, lineup, count in created:
             tell(f'幸町のバラエティの週表（{start}の週、分類日{lineup}・{count}機種）を自動で作りました。\n')
         for start, reason in held:
@@ -1202,10 +1214,11 @@ def main():
                 reported_variety_holds.add(start)
                 tell(f'幸町のバラエティの週表（{start}の週）は自動で作りませんでした：{reason}。'
                      '確かめてから「幸町のバラエティ履歴」の「バラエティの週表を作成」で作ってください。\n')
-        if created:
+        if created or faces:
             schedule_outputs(backup=True)
+            changed = ({'saiwaichou'} if created else set()) | ({'nagamachiminami'} if faces else set())
             for child in root.winfo_children():
-                if getattr(child, 'history_store', None) == 'saiwaichou' and hasattr(child, 'reload_history'):
+                if getattr(child, 'history_store', None) in changed and hasattr(child, 'reload_history'):
                     try:
                         child.reload_history()
                     except Exception as error:  # noqa: BLE001 - 窓を開き直せば出る

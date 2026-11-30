@@ -12,7 +12,7 @@ from event_history_data import (ASSET, KINDS, STORE, FOUR_RACKS, load_base, empt
     clean_edits, edit_key, saved_name, machine_candidates, variety_week_lineup, capture_shortfall, stamp,
     SHORTFALL_DAYS, machine_day_nets, auto_faces, SAIWAI_STORE, VARIETY_KEY,
     saiwaichou_base, store_edits, store_kinds, net_face, machine_day_totals, auto_grades,
-    gap_end, gap_range, grade_gap, GAP_NET)
+    gap_end, gap_range, grade_gap, GAP_NET, item_day_net)
 
 HISTORY_FILE = ASSET
 EVENT_TYPES = KINDS
@@ -86,6 +86,54 @@ def auto_create_variety_weeks(db, location=SAIWAI_STORE):
     if entries:
         save_entries(db, location, base, 'weeks', entries)
     return created, held
+
+
+# 取り込み後に、長町南の週表の空欄へ顔文字を自動で入れる（2026-12-01 利用者「この日の差枚で顔文字は今後自動で入るようにして」）。
+# 基準は窓の「この日の差枚で顔文字を入れる」と同じ（net_face：+3000以上😍・1000〜2999😀・0〜999😌・マイナス🥶）。
+# 窓のボタンより慎重にする：①手で一度でも触ったマス（空欄に戻したマスを含む）には入れない ②その日の台数が週表と違う機種
+# （取り込みの途中・入れ替え）は入れない（差枚の分からない台がある機種も入れない）。対象は AUTO_FACES_FROM 以降で、
+# 保存済みのいちばん新しい日から AUTO_FACES_DAYS 日の日（過去の週を後から埋めない）。
+AUTO_FACES_FROM = '2026-11-30'
+AUTO_FACES_DAYS = 7
+
+
+def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM):
+    """戻り値は {日: 入れた数}。"""
+    if location != STORE:
+        raise ValueError('顔文字の自動挿入は長町南だけです。')
+    latest = db.db.execute('SELECT MAX(day) FROM days WHERE store=?', (location,)).fetchone()[0]
+    if latest is None:
+        return {}
+    first = max(since, (date.fromisoformat(latest) - timedelta(days=AUTO_FACES_DAYS - 1)).isoformat())
+    if first > latest:
+        return {}
+    base = load_base()
+    raw = store_edits(db.history_edits_raw(), location)
+    touched = {(c['type'], c['week'], c['machine'], c['day']) for c in clean_edits(raw, base)[0]['cells']}
+    names = {}
+    for d, m in db.db.execute('SELECT day, machine FROM days WHERE store=? AND day BETWEEN ? AND ?', (location, first, latest)):
+        names.setdefault(d, set()).add(m)
+    totals = machine_day_totals(db, first, latest, location)
+    entries, filled = [], {}
+    for w in materialize(base, raw)[0]:
+        if w['type'] not in KINDS or w['to'] < first or w['from'] > latest:
+            continue
+        start = date.fromisoformat(w['from'])
+        for item in w['machines']:
+            for i, current in enumerate(item['results']):
+                d = (start + timedelta(days=i)).isoformat()
+                if (current != '' or not first <= d <= latest or d in base.get('user_blank_days', ())
+                        or (w['type'], w['from'], item['name'], d) in touched):
+                    continue
+                total = item_day_net(item, d, totals, names)
+                face = net_face(total) if total is not None else None
+                if face is None or face not in base['symbols']:
+                    continue
+                entries.append(dict(store=location, type=w['type'], week=w['from'], machine=item['name'], day=d, value=face))
+                filled[d] = filled.get(d, 0) + 1
+    if entries:
+        save_entries(db, location, base, 'cells', entries)
+    return filled
 
 
 def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTORY_FILE, location=STORE):
