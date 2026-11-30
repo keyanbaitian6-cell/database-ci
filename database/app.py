@@ -20,7 +20,7 @@ import store_pattern_ui
 import input_versions
 import pscube_import
 from event_calendar import PscubeEvents, open_event_calendar
-from event_history import open_event_history as show_event_history
+from event_history import open_event_history as show_event_history, auto_create_variety_weeks
 from machine_list import build_machine_list_tab
 from variety_rainbow import build_variety_tab
 from output_worker import OutputWorker, refresh_outputs
@@ -1166,6 +1166,8 @@ def main():
             if source == 'meruhen':
                 still_open = still_open or bulk_remaining or bulk_capture_pending()
             if not still_open:
+                if source == 'meruhen':
+                    auto_variety_weeks()
                 if source == 'pscube':
                     deferred = forward_gate.flush()
                     if deferred is not None:
@@ -1177,6 +1179,37 @@ def main():
                 check_pending_forward()
 
         root.after(2000, check)
+
+    reported_variety_holds = set()
+
+    def auto_variety_weeks():
+        """メルヘンの取り込み窓がすべて閉じたら、幸町のバラエティの週表を自動で作る（2026-12-01 利用者「取り込んだら自動で
+        作られるように」、event_history.auto_create_variety_weeks）。作ったらログ欄に出し、共有用ファイルを書き出し、
+        開いている幸町の週表の窓を読み直す。確認が要る週は作らず、理由を1回だけ出す。失敗しても取り込みの後処理は止めない。"""
+        try:
+            db = Store(DATA_DIR / 'database.sqlite3')
+            try:
+                created, held = auto_create_variety_weeks(db)
+            finally:
+                db.close()
+        except Exception as error:  # noqa: BLE001 - 週表の自動作成の失敗で日次学習の起動を止めない
+            error_log.record(DATA_DIR, 'variety_week.auto', error)
+            return
+        for start, lineup, count in created:
+            tell(f'幸町のバラエティの週表（{start}の週、分類日{lineup}・{count}機種）を自動で作りました。\n')
+        for start, reason in held:
+            if start not in reported_variety_holds:
+                reported_variety_holds.add(start)
+                tell(f'幸町のバラエティの週表（{start}の週）は自動で作りませんでした：{reason}。'
+                     '確かめてから「幸町のバラエティ履歴」の「バラエティの週表を作成」で作ってください。\n')
+        if created:
+            schedule_outputs(backup=True)
+            for child in root.winfo_children():
+                if getattr(child, 'history_store', None) == 'saiwaichou' and hasattr(child, 'reload_history'):
+                    try:
+                        child.reload_history()
+                    except Exception as error:  # noqa: BLE001 - 窓を開き直せば出る
+                        error_log.record(DATA_DIR, 'variety_week.reload', error)
 
     def poll_forward_results(results):
         def poll():

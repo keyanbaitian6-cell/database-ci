@@ -23,6 +23,71 @@ def load_event_history(path=HISTORY_FILE):
     return load_base(path)['weeks']
 
 
+def save_entries(db, location, base, group, entries):
+    """編集をPCの記録へ保存する（窓の保存と、取り込み後の週表の自動作成で共通）。戻り値は (不一致の数, 形式違いの数)。"""
+    current = clean_edits(store_edits(db.history_edits_raw(), location), base)[0]
+    incoming = empty_edits()
+    for entry in entries:
+        entry['device'] = 'pc'
+        now = datetime.now().astimezone()
+        for old in current.get(group, []):
+            if (old.get('week') == entry.get('week') if group == 'recommendations' else rec.result_key(old) == rec.result_key(entry) if group == 'recommendation_results' else edit_key(group, old) == edit_key(group, entry)):
+                now = max(now, stamp(old['updated_at']) + timedelta(milliseconds=1))
+        entry['updated_at'] = now.isoformat()
+        incoming.setdefault(group, []).append(entry)
+    payload = dict(empty_edits(), **{VARIETY_KEY: incoming}) if location == SAIWAI_STORE else incoming
+    _changed, conflicts, rejected, _skipped_weeks = db.merge_history_edits(payload)
+    return conflicts, rejected
+
+
+# 取り込み後に、幸町のバラエティの週表を自動で作る（2026-12-01 利用者「このバラエティの週表は取り込んだら自動で作られるように
+# してもらってもいい？いちいち手動でやるのめんどくさい」）。幸町だけ（幸町の週表はバラエティの1種類。長町南は1週に1種類で、
+# 4台構成・半列を選ぶ週があるので自動では作らない）。見るのは、保存済みのいちばん新しい日の週とその前の週。
+# 作り方は「バラエティの週表を作成」と同じ（variety_week_lineup）。手動のときに確認を出す場合（分類日の取り込み不足・
+# 台数の疑い）は自動では作らず、理由を返す（利用者が確認して手動で作る）。消した週（removed）は作り直さない。
+AUTO_VARIETY_WEEKS = 2
+
+
+def auto_create_variety_weeks(db, location=SAIWAI_STORE):
+    """戻り値は (作った週 [(週開始日, 分類日, 機種数)], 作らなかった週 [(週開始日, 理由)])。記録が足りない週は
+    次の取り込みで見直すので、どちらにも入れない。"""
+    if location != SAIWAI_STORE:
+        raise ValueError('週表の自動作成は幸町だけです。')
+    base = saiwaichou_base()
+    raw = store_edits(db.history_edits_raw(), location)
+    current = clean_edits(raw, base)[0]
+    existing = {w['week'] for w in current['weeks']} | {w['from'] for w in materialize(base, raw)[0]}
+    records = [dict(store=s, day=d, machine=m, rack=r) for s, d, m, r in db.db.execute(
+        'SELECT store,day,machine,rack FROM days WHERE store=?', (location,))]
+    if not records:
+        return [], []
+    latest = date.fromisoformat(max(r['day'] for r in records))
+    monday = latest - timedelta(days=latest.weekday())
+    created, held, entries = [], [], []
+    for back in reversed(range(AUTO_VARIETY_WEEKS)):
+        start = (monday - timedelta(weeks=back)).isoformat()
+        if start in existing:
+            continue
+        try:
+            lineup, machines, doubtful = variety_week_lineup(records, start, location)
+        except ValueError:
+            continue
+        shortfall = capture_shortfall(records, lineup, location)
+        if shortfall:
+            held.append((start, f'分類日（{lineup}）の保存台数が{shortfall[0]}台で、前後{SHORTFALL_DAYS}日で最も多い日'
+                                f'（{shortfall[1]}台）の8割に届きません'))
+            continue
+        if doubtful:
+            held.append((start, '周辺の日に3台以上ある機種があります（' + '、'.join(doubtful) + '）'))
+            continue
+        entries.append(dict(store=location, type='バラエティ', week=start, lineup_day=lineup, machines=machines,
+                            removed=False))
+        created.append((start, lineup, len(machines)))
+    if entries:
+        save_entries(db, location, base, 'weeks', entries)
+    return created, held
+
+
 def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTORY_FILE, location=STORE):
     from core import Store
     if location not in (STORE, SAIWAI_STORE):
@@ -109,18 +174,7 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
         # 別窓からの編集も取り込んだ上で、対象のセルだけを保存する（まとめて1回）。
         db = Store(db_path)
         try:
-            current = clean_edits(store_edits(db.history_edits_raw(), location), base)[0]
-            incoming = empty_edits()
-            for entry in entries:
-                entry['device'] = 'pc'
-                now = datetime.now().astimezone()
-                for old in current.get(group, []):
-                    if (old.get('week') == entry.get('week') if group == 'recommendations' else rec.result_key(old) == rec.result_key(entry) if group == 'recommendation_results' else edit_key(group, old) == edit_key(group, entry)):
-                        now = max(now, stamp(old['updated_at']) + timedelta(milliseconds=1))
-                entry['updated_at'] = now.isoformat()
-                incoming.setdefault(group, []).append(entry)
-            payload = dict(empty_edits(), **{VARIETY_KEY: incoming}) if saiwaichou else incoming
-            _changed, conflicts, rejected, skipped_weeks = db.merge_history_edits(payload)
+            conflicts, rejected = save_entries(db, location, base, group, entries)
             edits[0] = store_edits(db.history_edits_raw(), location)
         finally:
             db.close()
@@ -432,6 +486,23 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
     week_combo.bind('<<ComboboxSelected>>',render)
     window.protocol('WM_DELETE_WINDOW',close)
     window.flush_history = publish
+
+    def reload_history():
+        # 取り込み後に週表を自動で作ったとき（2026-12-01）、開いている窓にも出す。記録・編集を読み直して描き直す。
+        db = Store(db_path)
+        try:
+            edits[0] = store_edits(db.history_edits_raw(), location)
+            fresh = [dict(store=s,day=d,machine=m,rack=r) for s,d,m,r in db.db.execute(
+                'SELECT store,day,machine,rack FROM days WHERE store=?', (location,))]
+        finally:
+            db.close()
+        records[:] = fresh
+        index.clear()
+        for r in records:
+            index.setdefault(r['day'], set()).add(r['machine'])
+        totals_cache.clear()
+        render()
+    window.reload_history = reload_history
     status.set('編集はPCに保存します。共有への反映はまとめて行います。')
     render()
     return window

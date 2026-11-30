@@ -45,6 +45,102 @@ class SaiwaichouHistoryTests(unittest.TestCase):
         self.assertEqual([m['results'] for m in weeks[0]['machines']], doc['expected']['results'])
         self.assertEqual(materialize(doc['base'], doc)[0][0]['machines'][0]['results'][0], '😍')
 
+    def test_variety_weeks_are_created_automatically_after_capture(self):
+        # 2026-12-01 利用者「このバラエティの週表は取り込んだら自動で作られるようにしてもらってもいい？」
+        from event_history import auto_create_variety_weeks
+        def on(day, name, rack, location=SAIWAI_STORE):
+            return dict(row(name, rack, location=location), day=day)
+        previous = (date.fromisoformat(MONDAY) - timedelta(days=7)).isoformat()
+        with tempfile.TemporaryDirectory() as folder:
+            db = Store(Path(folder) / 'db.sqlite3')
+            try:
+                self.assertEqual(auto_create_variety_weeks(db), ([], []), '記録が無ければ何もしない')
+                self.assertRaises(ValueError, auto_create_variety_weeks, db, STORE)  # 長町南は1週に1種類なので作らない
+                db.save([on(d, n, r) for d in (previous, MONDAY) for n, r in (('機種A', 1), ('機種B', 2), ('機種B', 3), ('3台機種', 4), ('3台機種', 5), ('3台機種', 6))]
+                        + [on(MONDAY, '長町南', 1, STORE)])
+                created, held = auto_create_variety_weeks(db)
+                self.assertEqual(created, [(previous, previous, 2), (MONDAY, MONDAY, 2)], '最新の日の週とその前の週')
+                self.assertEqual(held, [])
+                weeks = materialize(saiwaichou_base(), db.history_edits_raw()[VARIETY_KEY])[0]
+                self.assertEqual(sorted((w['from'], [(m['name'], m['count']) for m in w['machines']]) for w in weeks),
+                                 [(previous, [('機種A', 1), ('機種B', 2)]), (MONDAY, [('機種A', 1), ('機種B', 2)])])
+                self.assertEqual(db.history_edits_raw()['weeks'], [], '長町南の週表には入れない')
+                self.assertEqual(auto_create_variety_weeks(db), ([], []), '作った週は作り直さない')
+            finally:
+                db.close()
+        # 消した週（removed として記録された週）は作り直さない
+        with tempfile.TemporaryDirectory() as folder:
+            db = Store(Path(folder) / 'db.sqlite3')
+            try:
+                edits = empty_edits()
+                edits['weeks'] = [dict(store=SAIWAI_STORE, type='バラエティ', week=MONDAY, lineup_day=MONDAY,
+                                       machines=[dict(name='機種A', record_name='機種A', count=1)], removed=True,
+                                       updated_at='2026-10-22T00:00:00Z', device='pc')]
+                db.merge_history_edits(dict(empty_edits(), **{VARIETY_KEY: edits}))
+                db.save([on(d, n, r) for d in (previous, MONDAY) for n, r in (('機種A', 1), ('機種B', 2))])
+                self.assertEqual(auto_create_variety_weeks(db)[0], [(previous, previous, 2)])
+                self.assertEqual([w['from'] for w in materialize(saiwaichou_base(), db.history_edits_raw()[VARIETY_KEY])[0]], [previous])
+            finally:
+                db.close()
+
+    def test_variety_week_is_held_when_the_manual_flow_would_ask(self):
+        # 手動の作成で確認を出す場合（台数の疑い・取り込み不足）は自動で作らず、理由を返す。
+        from event_history import auto_create_variety_weeks
+        def on(day, name, rack):
+            return dict(row(name, rack), day=day)
+        before = (date.fromisoformat(MONDAY) - timedelta(days=3)).isoformat()
+        with tempfile.TemporaryDirectory() as folder:
+            db = Store(Path(folder) / 'db.sqlite3')
+            try:
+                # 機種Bは前の日に3台あったのに、分類日は2台（取りこぼしの疑い）
+                db.save([on(before, n, r) for n, r in (('機種A', 1), ('機種B', 2), ('機種B', 3), ('機種B', 4))]
+                        + [on(MONDAY, n, r) for n, r in (('機種A', 1), ('機種B', 2), ('機種B', 3), ('機種C', 9))])
+                created, held = auto_create_variety_weeks(db)
+                self.assertNotIn(MONDAY, [w for w, _, _ in created])
+                self.assertEqual([w for w, _ in held], [MONDAY])
+                self.assertIn('機種B', held[0][1])
+                self.assertNotIn(MONDAY, [w['week'] for w in db.history_edits_raw()[VARIETY_KEY]['weeks']], '保存しない')
+            finally:
+                db.close()
+
+    def test_an_open_history_window_shows_the_automatically_created_week(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from event_history import open_event_history, auto_create_variety_weeks
+
+        def children(parent):
+            for w in parent.winfo_children():
+                yield w
+                yield from children(w)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'gui.db'
+            root = tk.Tk(); root.withdraw()
+            try:
+                window = open_event_history(root, lambda n, d: None, db_path=path, location=SAIWAI_STORE)
+                weeks = lambda: [tuple(w.cget('values')) for w in children(window)  # noqa: E731
+                                 if isinstance(w, ttk.Combobox) and w.cget('width') == 34]
+                self.assertEqual(weeks(), [()])
+                db = Store(path)
+                try:
+                    db.save([row('機種A', 1), row('機種B', 2)])
+                    self.assertEqual(len(auto_create_variety_weeks(db)[0]), 1)
+                finally:
+                    db.close()
+                window.reload_history()
+                monday = date.fromisoformat(MONDAY)
+                self.assertEqual(weeks(), [(f'{MONDAY}〜{(monday + timedelta(days=6)).isoformat()}',)])
+                self.assertTrue(any(isinstance(w, ttk.Button) and w.cget('text') == '→' for w in children(window)),
+                                '読み直した記録で、その日のデータを開ける')
+            finally:
+                root.destroy()
+
+    def test_the_app_creates_variety_weeks_when_the_last_meruhen_window_closes(self):
+        app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+        hook = app.index("if source == 'meruhen':\n                    auto_variety_weeks()")
+        self.assertLess(app.rindex('if not still_open:', 0, hook), hook)
+        self.assertIn('child.reload_history()', app)
+
     def test_grade_boundaries_and_missing_values(self):
         for value, expected in [(-1, None), (0, '良'), (2499, '良'), (2500, '優'), (2501, '優'),
                                 (None, None), (True, None), (float('nan'), None), (float('inf'), None)]:
