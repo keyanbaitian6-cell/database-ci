@@ -98,6 +98,74 @@ class Site777BrowserTest(unittest.TestCase):
         core.NavigationCompleted.handlers[0](core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200))
         self.assertEqual(notes[-1][0],'navigation_done_failed')
 
+    def test_content_loaded_is_told_whether_that_navigation_has_finished(self):
+        # 2026-11-30：本文が出たとき（DOMContentLoaded）に、その移動の読み込みが完了したかを見られるようにする。
+        browser=SimpleNamespace(on_new_window_request=lambda *args:None)
+        core=FakeCore(browser.on_new_window_request)
+        core.DOMContentLoaded=FakeEvent()
+        window=SimpleNamespace(native=SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core),browser=browser))
+        seen=[]
+        site777_browser.keep_popups_here(window,content_loaded=seen.append)
+        core.DOMContentLoaded.handlers[0](core,SimpleNamespace(NavigationId=5))
+        finished=seen[0]
+        self.assertFalse(finished())
+        core.NavigationCompleted.handlers[0](core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200,NavigationId=4))
+        self.assertFalse(finished(),'別の移動の完了では完了にしない')
+        core.NavigationCompleted.handlers[0](core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200,NavigationId=5))
+        self.assertTrue(finished())
+        # 知らせる先が失敗しても窓は止めない。content_loaded が無ければ DOMContentLoaded は使わない（従来の窓・試験）。
+        notes=[]
+        core=FakeCore(browser.on_new_window_request);core.DOMContentLoaded=FakeEvent()
+        window.native.webview.CoreWebView2=core
+        site777_browser.keep_popups_here(window,SimpleNamespace(write=lambda kind,**data:notes.append(kind)),
+                                         content_loaded=lambda finished:1/0)
+        core.DOMContentLoaded.handlers[0](core,SimpleNamespace(NavigationId=1))
+        self.assertEqual(notes,['content_loaded_failed'])
+        core=FakeCore(browser.on_new_window_request)
+        window.native.webview.CoreWebView2=core
+        site777_browser.keep_popups_here(window)
+        self.assertFalse(hasattr(core,'DOMContentLoaded'))
+
+    def test_waiting_card_shows_only_while_a_later_page_is_still_loading(self):
+        import threading
+        class Window:
+            def __init__(self,result='true'):
+                self.events=SimpleNamespace(before_load=threading.Event());self.events.before_load.set()
+                self.scripts=[];self.result=result
+            def run_js(self,script):
+                self.scripts.append(script)
+                if isinstance(self.result,Exception):raise self.result
+                return self.result
+        def show(window,finished,notes=None):
+            waits=[]
+            log=SimpleNamespace(write=lambda kind,**data:notes.append(kind)) if notes is not None else None
+            site777_browser.waiting_card(window,lambda:{'left':5},log,wait=waits.append,spawn=lambda work:work())(finished)
+            return waits
+        window=Window();notes=[]
+        self.assertEqual(show(window,lambda:False,notes),[site777_browser.WAITING_DELAY])
+        self.assertEqual(len(window.scripts),1);self.assertEqual(notes,['waiting_card'])
+        self.assertIn('window.__site777Layout={"left": 5}',window.scripts[0])
+        self.assertIn("databaseCaptureCard({id:'database-site777-waiting'",window.scripts[0])
+        # 待つ間に読み込みが終わった・最初のページ（pywebview の準備前）は出さない
+        window=Window();show(window,lambda:True);self.assertEqual(window.scripts,[])
+        window=Window();window.events.before_load.clear();show(window,lambda:False);self.assertEqual(window.scripts,[])
+        # 対象外のページ（JS が false）は記録しない。失敗は記録して続ける
+        window=Window('false');notes=[];show(window,lambda:False,notes);self.assertEqual(notes,[])
+        window=Window(RuntimeError('x'));notes=[];show(window,lambda:False,notes);self.assertEqual(notes,['waiting_card_failed'])
+
+    def test_the_capture_window_uses_the_waiting_card_and_the_overlay_removes_it(self):
+        root=Path(__file__).resolve().parents[1]
+        code=(root/'site777_browser.py').read_text(encoding='utf-8')
+        self.assertIn('content_loaded=waiting_card(window, session._layout, log)',code)
+        overlay=(root/'assets'/'site777_overlay.js').read_text(encoding='utf-8')
+        self.assertLess(overlay.index("getElementById('database-site777-waiting')?.remove()"),
+                        overlay.index('const u=new URL(location.href);'),'対象外のページでも先に消す')
+        # 対象のページの判定は取り込みカードと同じ
+        waiting=(root/'assets'/'site777_waiting.js').read_text(encoding='utf-8')
+        for line in (r"u.hostname!=='m.site777.jp' || !/^\/f\/D(?:0300|2300|3300|4300)\.do$/.test(u.pathname) ||",
+                     "u.searchParams.get('pmc')!=='04034001' || u.searchParams.get('urt')!=='2000'"):
+            self.assertIn(line,overlay);self.assertIn(line,waiting)
+
     def test_it_presents_itself_as_android_chrome_on_a_phone(self):
         ua = site777_browser.ANDROID_USER_AGENT
         self.assertIn('Linux; Android', ua)

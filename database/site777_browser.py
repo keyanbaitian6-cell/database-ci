@@ -20,6 +20,8 @@ import json
 import re
 import sys
 import threading
+import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -233,12 +235,16 @@ def webview_storage(data_dir) -> Path:
 
 
 def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=None,
-                     document_filter='https://m.site777.jp/f/*', document_context=None, navigation_done=None):
+                     document_filter='https://m.site777.jp/f/*', document_context=None, navigation_done=None,
+                     content_loaded=None):
     """スマホとしての見え方をそろえ、新しい窓を開くリンクを普段のブラウザ（ログインしていない、
     PCとして名乗る）ではなくこの窓で開く。pywebview は先に自分の処理（普段のブラウザで開く）を
-    登録するので、それを外してから足す（anaslo_browser_host.install_handlers と同じ理由）。"""
+    登録するので、それを外してから足す（anaslo_browser_host.install_handlers と同じ理由）。
+    content_loaded は本文の読み込みが終わったとき（DOMContentLoaded）に、「その移動の読み込みが完了したか」を
+    返す関数を渡して呼ぶ（読み込み待ちのカード、2026-11-30）。"""
     control = window.native.webview
     note = log.write if log else (lambda *a, **k: None)
+    finished_navigations = deque(maxlen=64)  # 読み込みが完了した移動の番号（NavigationId）
 
     def popup(sender, args):
         # ページの中の処理（PAGE_SCRIPT）で拾えなかった新しい窓。URLだけでこの窓を移動する。
@@ -258,7 +264,15 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
             args.Response = sender.Environment.CreateWebResourceResponse(None, 403, 'Capture scope blocked', '')
             note('document_blocked', href=str(args.Request.Uri))
 
+    def content(sender, args):
+        navigation = getattr(args, 'NavigationId', None)
+        try:
+            content_loaded(lambda: navigation in finished_navigations)
+        except Exception as failure:  # noqa: BLE001 - 待ちのカードが出せなくても窓は止めない
+            note('content_loaded_failed', error=type(failure).__name__)
+
     def completed(sender, args):
+        finished_navigations.append(getattr(args, 'NavigationId', None))
         ok, status = bool(args.IsSuccess), getattr(args, 'HttpStatusCode', None)
         error = None if ok else str(getattr(args, 'WebErrorStatus', '') or '')[:60] or None
         note('loaded', ok=ok, status=status, error=error)
@@ -276,6 +290,8 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
         core.NewWindowRequested += popup
         core.NavigationStarting += starting
         core.NavigationCompleted += completed
+        if content_loaded is not None:
+            core.DOMContentLoaded += content
         if document_guard is not None:
             context = document_context
             if context is None:
@@ -292,7 +308,44 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
         control.CoreWebView2InitializationCompleted += initialized
     else:
         attach(control.CoreWebView2)
-    return [popup, initialized, starting, completed, document_requested]  # 窓が閉じるまで参照を保持
+    return [popup, initialized, starting, content, completed, document_requested]  # 窓が閉じるまで参照を保持
+
+
+# 読み込み待ちのカード（2026-11-30 利用者「オーバーレイがなかなか立ち上がらないことがある」）。取り込みカードは、
+# pywebview がページの部品をすべて読み終えて（NavigationCompleted）からページとPCをつなぐので、本文が出ていても
+# サイトの部品が遅いとその間（11/30 19:35 は約21秒）カードが出なかった。本文が出て WAITING_DELAY 秒たっても
+# 読み込みが終わらないときだけ、「読み込み待ち」のカードを先に出す。取り込みカードが入るときに消える。
+# このカードはPCと話さず（ボタンも無い）、取り込みの時刻・動きは今までと同じ。読み込みの途中は、pywebview の
+# evaluate_js は使えない（pywebview の部品がまだ無く、空の答えになる。実 WebView2 で確認）ので、そのまま実行する run_js で入れる。
+WAITING_DELAY = 1.5
+REMOVE_WAITING_JS = "document.getElementById('database-site777-waiting')?.remove();"
+
+
+def waiting_card(window, layout, log=None, *, delay=WAITING_DELAY, wait=time.sleep, spawn=None, script=None):
+    """keep_popups_here の content_loaded に渡す関数を返す。layout はカードの位置（取り込みカードと同じ場所に出す）。"""
+    note = log.write if log else (lambda *a, **k: None)
+    if spawn is None:
+        spawn = lambda work: threading.Thread(target=work, name='site777-waiting-card', daemon=True).start()  # noqa: E731
+    if script is None:
+        from capture_card import CARD_JS
+        waiting = (Path(__file__).resolve().parent / 'assets' / 'site777_waiting.js').read_text(encoding='utf-8')
+        script = lambda: CARD_JS + '\n;window.__site777Layout=' + json.dumps(layout()) + ';\n' + waiting  # noqa: E731
+
+    def show(finished):
+        def later():
+            wait(delay)
+            # 最初のページ（pywebview の準備前）は run_js が読み込みの完了まで待つので、出さない。
+            if finished() or not window.events.before_load.is_set():
+                return
+            try:
+                shown = window.run_js(script())
+            except Exception as error:  # noqa: BLE001 - 出せなくても、読み込み完了で取り込みカードが入る
+                note('waiting_card_failed', error=type(error).__name__)
+                return
+            if shown in (True, 'true'):
+                note('waiting_card')
+        spawn(later)
+    return show
 
 
 def reload_page(window, url, invoke=None):
@@ -334,7 +387,8 @@ def run(data_dir, start_url=START_URL, window_id=None):
         try:
             handlers.extend(keep_popups_here(window, log, navigation_guard=session._navigation_starting,
                                              document_guard=session._document_allowed,
-                                             navigation_done=session._navigation_done))
+                                             navigation_done=session._navigation_done,
+                                             content_loaded=waiting_card(window, session._layout, log)))
             from site777_history import install as install_history
             handlers.extend(install_history(window, log))
         except Exception as error:  # noqa: BLE001 - 表示は続ける。何が効かないかを残す
@@ -363,6 +417,10 @@ def run(data_dir, start_url=START_URL, window_id=None):
         except Exception:
             session.pause('取り込みカードを表示できませんでした。窓を開き直してください。', 'overlay_failed')
             log.write('overlay_failed')
+            try:
+                window.run_js(REMOVE_WAITING_JS)  # 「読み込み待ち」のまま残さない
+            except Exception:  # noqa: BLE001
+                pass
         site777_samples.collect(window, data_dir, log)
 
     window.events.loaded += loaded

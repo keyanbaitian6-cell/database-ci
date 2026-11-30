@@ -5603,3 +5603,31 @@
 | 今回の直しで遅くなったか | いいえ | 待ちは `loaded` の後で、API はその時点でそろっている。11/19以前の記録にも23秒の例がある（Claude） |
 | 遅れの原因 | 済 | ページの読み込み完了まで21秒（`site777-browser.log` 19:35:03→19:35:24） |
 | 直すか | 未定 | 利用者の判断待ち |
+
+### 2026-12-01 0時 Claude（Opus 5.5）：サイトセブンの窓に「読み込み待ち」のカードを足した
+
+- 依頼：上の調査（11/30 夜）を受けて、利用者が「直して」と依頼。
+- 調べて分かったこと（実 WebView2 で確認）：
+  - 本文が出てから読み込みが完了するまでの間、pywebview の `evaluate_js` は空の答え（None）を返す。ページに pywebview の部品（`pywebview.stringify`）がまだ無いため。
+  - そのまま実行する `run_js` は届く。
+  - pywebview は読み込み完了のたびに `window.pywebview` を作り直す。読み込み完了の前に取り込みカード（PCとつながる）を入れると、作り直しのときに途中の問い合わせの返事が届かなくなり、カードが止まるおそれがある。
+- 方針：取り込みカードはこれまでどおり読み込み完了のあとに入れる。本文が出て（DOMContentLoaded）1.5秒たっても読み込みが完了しないときだけ、PCと話さない「読み込み待ち」のカードを `run_js` で先に出す。カードには「サイトのページの読み込みが終わるのを待っています（n秒）。終わると取り込みカードに替わります。」と出し、ボタンは置かない。取り込みカードが入るときに消える。自動取り込みの時刻・動き・サイトへの要求は変わらない。
+- 変更：
+  - `database/site777_browser.py`：`keep_popups_here(content_loaded=)` を足した。読み込みを完了した移動の番号（NavigationId）を覚え、本文が出たときにその移動が完了したかを渡す。`waiting_card()`・`WAITING_DELAY=1.5`・`REMOVE_WAITING_JS` を足した。取り込みカードを入れられなかったときも、待ちのカードは消す。
+  - `database/assets/site777_waiting.js`（新規）：対象ページの判定は `site777_overlay.js` と同じ。
+  - `database/assets/site777_overlay.js`：最初に待ちのカードを消す。
+  - 最初のページ（pywebview の準備前）には出さない。
+- 試験：
+  - `tests/test_site777_browser.py` に3件（完了の判定・待ちのカードを出す条件・本番の窓がつないでいること）。
+  - `database_android/tool/test_site777_capture_browser.mjs` に読み込み待ちのカードの確認（対象外のページに出ない・重ねて出ない・秒数の表示・取り込みカードが入ると消える）。
+  - 実 WebView2 の `tests/smoke_site777_waiting_card.py`（localhost だけを使う。画像が8秒返らないページで、1.6秒後に待ちのカードが出て、8.0秒後に取り込みカードへ替わった。速いページには出ない）。
+  - 既存の `smoke_site777_session.py` と `--failed-load` も成功。`test_site777*.py` 120件成功。PC全試験 1,256件成功。
+- 送信：12/1 0時（日本時間）は正本へコードを送れない時間（9時ごろまで）なので、コミットだけして、まだ送っていない。
+- 月の替わり目：`AI_COLLABORATION.md` の11月分を `ai_collaboration/2026-11.md` へ移すのは、まだしていない。このファイルに Codex のコミットしていない記録があるため。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 読み込みが遅いページで、カードの場所に待ちのカードがすぐ出る | 済 | smoke_site777_waiting_card.py（実 WebView2、1.6秒で表示） |
+| 読み込み完了後は今までどおりの取り込みカード | 済 | 同じ smoke・Playwright の試験 |
+| 取り込みの動き・サイトへのアクセスは変えない | 済 | smoke_site777_session.py（通常・--failed-load）、PC全試験 1,256件 |
+| 実サイトでの見え方 | 未確認 | 利用者の次の取り込みで見る（`site777-browser.log` の `waiting_card`） |

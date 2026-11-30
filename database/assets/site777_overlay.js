@@ -1,5 +1,7 @@
 /* 枠・ドラッグ・倍率はメルヘンと共通。読み取りとページ送りだけを差し替える。 */
 (() => {
+  // 読み込み待ちのカード（site777_waiting.js）は、このカードを入れるときに消す（2026-11-30）。
+  document.getElementById('database-site777-waiting')?.remove();
   const u=new URL(location.href);
   if(u.hostname!=='m.site777.jp' || !/^\/f\/D(?:0300|2300|3300|4300)\.do$/.test(u.pathname) ||
      u.searchParams.get('pmc')!=='04034001' || u.searchParams.get('urt')!=='2000' ||

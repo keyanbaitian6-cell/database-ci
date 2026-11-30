@@ -403,6 +403,32 @@ try {
   await listing.evaluate(()=>{window.__s.added=1;});
   await listing.waitForFunction(()=>window.__asked.length===2);
   assert.equal(await listing.evaluate(()=>document.querySelectorAll('.database-site777-badge').length),4,'付け直しても重ならない');
+  // 読み込み待ちのカード（2026-11-30 利用者「オーバーレイがなかなか立ち上がらないことがある」）：対象のページだけに出し、
+  // 取り込みカードが入ると消える。取り込みカードがあるページには出さない。
+  const waitingScript=readFileSync(new URL('../../database/assets/site777_waiting.js',import.meta.url),'utf8');
+  const slow=await browser.newPage({viewport:{width:560,height:800}});
+  slow.on('pageerror',e=>errors.push(e.message));
+  await slow.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<h2 class=page-title>一覧</h2>'}));
+  await slow.goto('https://m.site777.jp/f/P0300.do?skskb=3');
+  await slow.evaluate(card);
+  assert.equal(await slow.evaluate(waitingScript),false,'対象外のページには出さない');
+  await slow.goto('https://m.site777.jp/f/D0300.do?pmc=04034001&clc=03&urt=2000&pan=1');
+  await slow.evaluate(card);
+  await slow.evaluate(()=>{window.__site777Layout={left:20,top:30};});
+  assert.equal(await slow.evaluate(waitingScript),true);
+  assert.equal(await slow.evaluate(waitingScript),false,'重ねて出さない');
+  assert.match(await slow.textContent('#database-site777-waiting'),/読み込みが終わるのを待っています/);
+  assert.equal(await slow.evaluate(()=>document.querySelectorAll('#database-site777-waiting button:not([title])').length),0,'取り込みのボタンは無い');
+  await slow.waitForFunction(()=>/（\d+秒）/.test(document.querySelector('#database-site777-waiting').textContent));
+  await slow.evaluate(()=>{
+    window.__s={enabled:false,epoch:1,ready:false,day:'2026-11-09',days:['2026-11-09'],status:'停止',added:0,kept:0};
+    window.pywebview={api:{state:async()=>structuredClone(window.__s),save_overlay_layout:async()=>{},
+      machine_status:async()=>({day:'2026-11-09',status:[]})}};
+  });
+  await slow.evaluate(reader);await slow.evaluate(overlay);
+  await slow.waitForSelector('#database-site777-auto');
+  assert.equal(await slow.evaluate(()=>!!document.getElementById('database-site777-waiting')),false,'取り込みカードが入ると消える');
+  assert.equal(await slow.evaluate(waitingScript),false,'取り込みカードがあれば出さない');
   assert.deepEqual(errors,[]);
-  console.log('サイトセブン：表31台・遅延グラフ20+11台・必要な台だけの画像待ち・非表示の複製除外・不足画像の診断記録・停止・番号リンク・追加取得なし・グラフが出ないときの1分後の読み込み直し（3回まで）・それでも出ない1台はグラフなしで進む（2台目は停止）・移動中の読み直しなし・開始し直しで回数を戻す（自動の再開では戻さない）・停止の理由コード・自動の再開待ちの表示と取り消し・前回の案内・機種一覧の取り込み状況：成功');
+  console.log('サイトセブン：表31台・遅延グラフ20+11台・必要な台だけの画像待ち・非表示の複製除外・不足画像の診断記録・停止・番号リンク・追加取得なし・グラフが出ないときの1分後の読み込み直し（3回まで）・それでも出ない1台はグラフなしで進む（2台目は停止）・移動中の読み直しなし・開始し直しで回数を戻す（自動の再開では戻さない）・停止の理由コード・自動の再開待ちの表示と取り消し・前回の案内・機種一覧の取り込み状況・読み込み待ちのカード：成功');
 } finally {await browser.close();}
