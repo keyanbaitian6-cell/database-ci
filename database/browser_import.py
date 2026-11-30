@@ -1053,7 +1053,7 @@ def today_iso(now=None):
 
 
 # 指定位置から下へ進み、末尾のあと先頭に戻って残りを探す。
-MACHINE_STARTS = {'tenth': 10, 'seventeenth': 17, 'twenty-third': 23}
+MACHINE_STARTS = {'tenth': 10, 'seventeenth': 17, 'twenty-eighth': 28}
 DIRECTIONS = ('top', 'bottom', *MACHINE_STARTS)
 
 

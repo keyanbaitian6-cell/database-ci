@@ -321,10 +321,10 @@ class PageAndArgsTests(unittest.TestCase):
         self.assertEqual(bi.page_kind('', 'saiwaichou'), 'outside')
 
     def test_order_for_direction(self):
-        items = [f'M{i}' for i in range(1, 26)]
+        items = [f'M{i}' for i in range(1, 31)]
         self.assertEqual(bi.order_for_direction(items, 'top'), items)
         self.assertEqual(bi.order_for_direction(items, 'bottom'), items[::-1])
-        for direction, position in (('tenth', 10), ('seventeenth', 17), ('twenty-third', 23)):
+        for direction, position in (('tenth', 10), ('seventeenth', 17), ('twenty-eighth', 28)):
             with self.subTest(direction=direction):
                 # 指定位置から下へ進み、末尾のあとは先頭から残りを探す。
                 self.assertEqual(bi.order_for_direction(items, direction), items[position-1:] + items[:position-1])
@@ -340,8 +340,8 @@ class PageAndArgsTests(unittest.TestCase):
         bridge = bi._Bridge(folder / 'db.sqlite3', folder, __file__)
         host = bi.BROWSER_URLS['saiwaichou'].split('/saiwaichou/')[0]
         machines = [{'name': f'M{i}', 'url': f'{host}/saiwaichou/standlist_slot/?kind_code=21&machine_name=M{i}', 'count': 1}
-                    for i in range(1, 26)]
-        for direction, name in (('tenth', 'M10'), ('seventeenth', 'M17'), ('twenty-third', 'M23')):
+                    for i in range(1, 31)]
+        for direction, name in (('tenth', 'M10'), ('seventeenth', 'M17'), ('twenty-eighth', 'M28')):
             with self.subTest(direction=direction):
                 bridge.set_target_day(DAY, direction)
                 result = json.loads(bridge._next_unimported_machine({

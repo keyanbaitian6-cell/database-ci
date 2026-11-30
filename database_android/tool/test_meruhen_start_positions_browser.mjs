@@ -29,7 +29,7 @@ try {
   }, day);
   await page.evaluate(overlay);
 
-  for (const [label, direction] of [['17機種目から取り込む', 'seventeenth'], ['23機種目から取り込む', 'twenty-third']]) {
+  for (const [label, direction] of [['17機種目から取り込む', 'seventeenth'], ['28機種目から取り込む', 'twenty-eighth']]) {
     const button = page.getByRole('button', {name: label, exact: true});
     const bounds = await button.boundingBox();
     assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= viewport.height, label);
@@ -43,7 +43,7 @@ try {
       button.textContent === label && !button.disabled && button.getAttribute('aria-pressed') === 'true'), label);
   }
   assert.equal(await page.evaluate(() => window.starts.length), 2);
-  console.log('17・23機種目の開始、営業日の引き継ぎ、選択表示と運転中の操作制限を確認しました。');
+  console.log('17・28機種目の開始、営業日の引き継ぎ、選択表示と運転中の操作制限を確認しました。');
 } finally {
   await browser.close();
 }

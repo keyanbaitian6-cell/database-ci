@@ -153,7 +153,7 @@ AUTO_CAPTURE_JS = r'''
     bottom: makeStart('database-auto-bottom', '下から取り込む'),
     tenth: makeStart('database-auto-tenth', '10機種目から取り込む'),
     seventeenth: makeStart('database-auto-seventeenth', '17機種目から取り込む'),
-    'twenty-third': makeStart('database-auto-twenty-third', '23機種目から取り込む'),
+    'twenty-eighth': makeStart('database-auto-twenty-eighth', '28機種目から取り込む'),
   };
   startButtons.tenth.style.gridColumn = '1 / span 2';
   autoStartRow.append(...Object.values(startButtons));

@@ -97,8 +97,8 @@ class DaySelectionTests(unittest.TestCase):
             self.bridge.set_target_day('')
         self.bridge.set_auto_capture(False, 3.5)
         self.assertEqual(self.bridge.get_auto_capture()['target_day'], yesterday, 'OFFにしても選んだ日は残る')
-        self.assertEqual(DIRECTIONS, ('top', 'bottom', 'tenth', 'seventeenth', 'twenty-third'))
-        for direction in ('tenth', 'seventeenth', 'twenty-third'):
+        self.assertEqual(DIRECTIONS, ('top', 'bottom', 'tenth', 'seventeenth', 'twenty-eighth'))
+        for direction in ('tenth', 'seventeenth', 'twenty-eighth'):
             with self.subTest(direction=direction):
                 self.assertEqual(self.bridge.set_target_day(None, direction)['direction'], direction)
 
