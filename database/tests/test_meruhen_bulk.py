@@ -175,6 +175,10 @@ class BulkStartTests(unittest.TestCase):
         self.assertEqual(starter.state, 'auth')
         now[0] += 0.2
         self.assertTrue(starter.quiet(bridge), '認証待ちの間も間引く')
+        due[0] = True
+        self.assertTrue(starter.quiet(bridge), '認証待ちは取り込み予定時刻を過ぎていても間引く')
+        now[0] += 1
+        self.assertFalse(starter.quiet(bridge), '認証待ちでも1秒後には再判定する')
         starter.state = 'preparing'
         self.assertFalse(starter.quiet(bridge), '準備中（機種一覧を開く前）は間引かない')
 
@@ -252,6 +256,60 @@ class BulkStartTests(unittest.TestCase):
         self.assertEqual(bridge.calls, [])
         self.assertEqual(window.loads, [])
         self.assertEqual(self.read()['state'], 'auth')
+
+    def test_auth_waiter_closes_after_matching_peer_verified_completion(self):
+        bridge = bi._Bridge(Path(self.tmp.name) / 'db.sqlite3', Path(self.tmp.name), __file__)
+        window = FakeWindow('https://example.com/challenge')
+        starter = bi.BulkStart('saiwaichou', DAY, 'bottom', self.status, peers=('peer',))
+        flashes = []
+        starter.flash = flashes.append
+        peer = bi.BulkStart('saiwaichou', DAY, 'top', self.status.with_name('peer.json'))
+        starter.step(bridge, window)
+        self.assertEqual(self.read()['state'], 'auth')
+
+        cutoff = bi.stale_capture_cutoff(DAY, bridge._fresh_since)
+        for bad_store, bad_day, bad_cutoff in (
+            ('nagamachiminami', DAY, cutoff), ('saiwaichou', bi.recent_days()[0], cutoff),
+            ('saiwaichou', DAY, None), ('saiwaichou', DAY, cutoff - 1),
+        ):
+            with self.subTest(store=bad_store, day=bad_day, cutoff=bad_cutoff):
+                peer.store, peer.day = bad_store, bad_day
+                peer.report('done', '完了', checked_cutoff=bad_cutoff)
+                # 試験では同じ窓IDで違う内容を書き直す。
+                peer._written_status = None
+                self.assertFalse(starter.step(bridge, window))
+                self.assertEqual(self.read()['state'], 'auth')
+                self.assertFalse(bridge._completed)
+
+        peer.store, peer.day = 'saiwaichou', DAY
+        peer.report('done', '全機種の取り込み完了', checked_cutoff=cutoff)
+        bridge._pending_advance = ({}, None, None, None)
+        self.assertFalse(starter.step(bridge, window))
+        self.assertEqual(self.read()['state'], 'auth')
+        bridge._pending_advance = None
+        self.assertFalse(starter.step(bridge, window))
+        self.assertEqual(self.read()['state'], 'done')
+        self.assertIsNone(self.read()['checked_cutoff'])
+        self.assertIn('別窓で完了を確認', bridge._completed)
+        self.assertEqual(flashes, [True, False])
+        self.assertEqual(window.loads, [])
+
+    def test_only_auto_completion_with_graphs_publishes_coverage(self):
+        bridge = bi._Bridge(Path(self.tmp.name) / 'db.sqlite3', Path(self.tmp.name), __file__)
+        answer = json.dumps({'reason': 'all_done', 'message': '完了', 'capture_floor': 999})
+        with mock.patch.object(bridge, '_next_unimported_machine', return_value=answer):
+            bridge.set_tables_only(True)
+            bridge.set_auto_capture(True, 3.5, DAY, 'top')
+            bridge.next_unimported_machine({'auto': True, 'store': 'saiwaichou'})
+            self.assertIsNone(bridge._completion_coverage)
+            bridge.set_tables_only(False)
+            bridge.set_auto_capture(True, 3.5, DAY, 'top')
+            bridge.next_unimported_machine({'auto': False, 'store': 'saiwaichou'})
+            self.assertFalse(bridge._completed)
+            bridge.next_unimported_machine({'auto': True, 'store': 'saiwaichou'})
+        starter = self.starter()
+        starter.step(bridge, FakeWindow(LIST['saiwaichou']))
+        self.assertEqual(self.read()['checked_cutoff'], 999)
 
     def test_challenge_while_running_waits_and_resumes_without_pressing_start_again(self):
         bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
@@ -425,6 +483,10 @@ class BulkLauncherTests(unittest.TestCase):
                                                       '幸町・上', '幸町・下', '幸町・10機種目から'])
         self.assertEqual(len({w.window_id for w in started}), 6)
         self.assertTrue(all(p.command[4] == w.window_id for p, w in zip(self.processes, started)))
+        for process, window in zip(self.processes, started):
+            _, _, bulk, _ = bi.parse_session_args(process.command[2:])
+            self.assertEqual(set(bulk['peers']), {peer.window_id for peer in started
+                                                  if peer.store == window.store and peer is not window})
 
     def test_pressing_again_does_not_open_running_windows_twice(self):
         self.days = iter(['2026-11-27'] * 3)

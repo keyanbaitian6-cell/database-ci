@@ -70,6 +70,8 @@ def window_child(args):
     bi = localize(os.environ['DATABASE_TEST_BASE'])
     from meruhen_bulk_registry import process_birth
     positional, store, bulk, slot = bi.parse_session_args(args)
+    if os.environ.get('MERUHEN_SMOKE_PEER_CLOSE') and bulk and slot == 1:
+        bi.BROWSER_URLS[store] = os.environ['DATABASE_TEST_BASE'] + '/verify?store=nagamachiminami&keep=1'
     pids = Path(os.environ['DATABASE_TEST_FOLDER']) / 'pids'
     pids.mkdir(exist_ok=True)
     (pids / f'{positional[2]}.json').write_text(
@@ -115,6 +117,8 @@ class Site:
                 # 長町南は店の入口、幸町は取り込み対象外の確認ページへ戻す。
                 return (f'/{store}/rack_info?check=1' if store == 'nagamachiminami'
                         else f'/verify?store={store}')
+            if url.path == '/verify' and query.get('keep') == ['1']:
+                return '<h2>この窓は手動確認が済んでいません</h2>'
             if query.get('check') == ['1'] or url.path == '/verify':
                 store = query.get('store', [store])[0]
                 # 模擬サイト側の確認を解除するまでは、既存の認証文言に当たらない画面を保つ。
@@ -199,11 +203,13 @@ def copy_app(folder):
 
 
 def app_child(folder):
+    peer_close = bool(os.environ.get('MERUHEN_SMOKE_PEER_CLOSE'))
     folder = Path(folder)
     copy = copy_app(folder)
     site = Site()
     down_first = ('table', 'nagamachiminami', MACHINES['nagamachiminami'][-1])
-    site.challenge[down_first] = True  # ×の試験では保存中の子プロセスがいないことを固定する
+    if not peer_close:
+        site.challenge[down_first] = True  # ×の試験では保存中の子プロセスがいないことを固定する
     base = site.serve()
     os.environ.update(DATABASE_TEST_BASE=base, DATABASE_TEST_COPY=str(copy), DATABASE_TEST_FOLDER=str(folder))
     sys.path.insert(0, str(copy))
@@ -309,7 +315,10 @@ def app_child(folder):
         yield 2500
         assert all_waiting_after_redirect()
         with site.lock:
-            assert site.startup_redirects == {store: 3 for store in MACHINES}, site.startup_redirects
+            expected_redirects = {store: 3 for store in MACHINES}
+            if peer_close:
+                expected_redirects['nagamachiminami'] = 2  # 下の窓は最初から確認ページ
+            assert site.startup_redirects == expected_redirects, site.startup_redirects
         results['passed'].append('six windows waited after startup redirects; exactly one list request per window')
         site.done(('entry', 'nagamachiminami'))
         # 幸町の3窓は認証待ちのまま、確認を済ませた長町南は保存を進める。
@@ -324,11 +333,12 @@ def app_child(folder):
         results['passed'].append('all three 幸町 windows showed 人間認証待ち at once in the app while 長町南 kept saving: ' + repr(rows))
         # 1窓だけ×で閉じる（長町南・下）。中断として出て、残りは長町南・上が取る。
         yield from until(lambda: by_label('長町南・下')[1].get('state') == 'auth', '長町南・下 waits on its first table')
-        wid, _ = by_label('長町南・下')
-        assert close_fixture(json.loads((folder / 'pids' / f'{wid}.json').read_text())), wid
-        yield from until(lambda: any(r.startswith('長町南・下　中断') for r in app_rows(root)), '長町南・下 shown as 中断')
-        site.done(down_first)
-        results['passed'].append('closing 長町南・下 with × shown as 中断 in the app')
+        if not peer_close:
+            wid, _ = by_label('長町南・下')
+            assert close_fixture(json.loads((folder / 'pids' / f'{wid}.json').read_text())), wid
+            yield from until(lambda: any(r.startswith('長町南・下　中断') for r in app_rows(root)), '長町南・下 shown as 中断')
+            site.done(down_first)
+            results['passed'].append('closing 長町南・下 with × shown as 中断 in the app')
         # 途中の人間認証：長町南・上が次に開く機種の表で出す
         # まだどの窓も表を開いていない機種のうち、一覧の上から最初のもの（長町南・上が次に開く）
         requested = set(site.table_requests('nagamachiminami'))
@@ -357,10 +367,16 @@ def app_child(folder):
         site.done(('table', 'nagamachiminami', remaining[0]))
         yield from until(lambda: saved('nagamachiminami') == set(MACHINES['nagamachiminami'])
                          and saved('saiwaichou') == set(MACHINES['saiwaichou']), 'all machines of both stores saved', timeout=240)
-        yield from until(lambda: sum(1 for r in app_rows(root) if r.split('　')[1:2] == ['完了']) == 5,
-                         'five windows 完了', timeout=120)
+        expected_done = 6 if peer_close else 5
+        yield from until(lambda: sum(1 for r in app_rows(root) if r.split('　')[1:2] == ['完了']) == expected_done,
+                         f'{expected_done} windows 完了', timeout=120)
         rows = app_rows(root)
-        assert any(r.startswith('長町南・下　中断') for r in rows), rows
+        if peer_close:
+            assert any(r.startswith('長町南・下　完了') for r in rows), rows
+            assert '別窓で完了を確認しました' in by_label('長町南・下')[1].get('message', '')
+            results['passed'].append('確認画面のままの長町南・下も別窓の完了で自動終了')
+        else:
+            assert any(r.startswith('長町南・下　中断') for r in rows), rows
         assert all(any(r.startswith(x + '　完了') for r in rows) for x in N + S), rows
         results['passed'].append('final rows: ' + repr(rows))
         # 保存結果：店・営業日ごとに全機種、台は1台ずつ（重複なし）、上下の向き
@@ -379,7 +395,8 @@ def app_child(folder):
             for name in site.table_requests(store):
                 if name not in firsts:
                     firsts.append(name)
-            assert set(firsts[:3]) == {MACHINES[store][0], MACHINES[store][-1], MACHINES[store][9]}, (store, firsts)
+            expected_indexes = (0, 9) if peer_close and store == 'nagamachiminami' else (0, -1, 9)
+            assert set(firsts[:len(expected_indexes)]) == {MACHINES[store][i] for i in expected_indexes}, (store, firsts)
         results['passed'].append('saved rows match store/day for all machines; the first tables per store were the top, bottom and 10th machines')
         assert 'メルヘン（長町南・上）' in log_text(root) or '長町南・上' in log_text(root)
         # 個別の「メルヘンワールドを取り込む」もこれまでどおり開く
@@ -653,6 +670,8 @@ if __name__ == '__main__':
     elif len(sys.argv) > 1 and sys.argv[1] == '--restart':
         restart_smoke()
     else:
+        if '--peer-close' in sys.argv:
+            os.environ['MERUHEN_SMOKE_PEER_CLOSE'] = '1'
         with tempfile.TemporaryDirectory(prefix='tmp-bulk-smoke-', ignore_cleanup_errors=True) as folder:
             subprocess.run([sys.executable, str(HERE), '--app', folder], timeout=600)
             result = json.loads((Path(folder) / 'results.json').read_text(encoding='utf-8'))

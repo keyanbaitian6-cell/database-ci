@@ -80,13 +80,15 @@ class BulkLauncher:
         """足りない窓だけを順に開く。戻り値：(開いた窓, 開いていたので飛ばした窓の名前, 開けなかった (名前, 例外))。"""
         day = self.today()  # 全窓で共有する営業日。ここで1回だけ決める
         started, skipped, failed = [], [], []
-        for slot, (store, direction) in enumerate(bi.BULK_ORDER):
+        window_ids = {pair: uuid.uuid4().hex[:12] for pair in bi.BULK_ORDER}
+        for slot, ((store, direction), window_id) in enumerate(window_ids.items()):
             key = (store, day, direction)
-            window_id = uuid.uuid4().hex[:12]
+            peers = [wid for (peer_store, _), wid in window_ids.items() if peer_store == store and wid != window_id]
 
             def spawn():
                 command = list(self.command_for(window_id)) + [
-                    '--store', store, '--day', day, '--direction', direction, '--slot', str(slot)]
+                    '--store', store, '--day', day, '--direction', direction, '--slot', str(slot),
+                    '--peers', ','.join(peers)]
                 return self.popen(command)
 
             try:

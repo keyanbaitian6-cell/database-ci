@@ -1210,12 +1210,13 @@ class BulkStart:
     # 必ず確かめてから動くので、人間認証の見落としは増えない。認証待ちの表示・点滅の切り替えが最大1秒遅れるだけ。
     IDLE_CHECK_SECONDS = 1.0
 
-    def __init__(self, store, day, direction, status_path, seconds=3.5, clock=monotonic):
+    def __init__(self, store, day, direction, status_path, seconds=3.5, clock=monotonic, peers=()):
         if store not in BULK_STORE_LABELS or direction not in BULK_DIRECTION_LABELS:
             raise ValueError('一括取り込みの店・向きが不正です。')
         date.fromisoformat(day)
         self.store, self.day, self.direction, self.seconds = store, day, direction, seconds
         self.status_path = Path(status_path)
+        self._peers = peers
         self.started = False
         self.state = None
         self._written_status = None
@@ -1226,7 +1227,7 @@ class BulkStart:
         # 人間認証待ちになったらタスクバーを点滅させ、抜けたら止める（run_session が窓の題名で設定する）
         self.flash = None
 
-    def report(self, state, message=''):
+    def report(self, state, message='', checked_cutoff=None):
         previous = self.state
         self.state = state
         if self.flash is not None and (state == 'auth') != (previous == 'auth'):
@@ -1234,17 +1235,18 @@ class BulkStart:
                 self.flash(state == 'auth')
             except Exception as error:  # noqa: BLE001 - 点滅は知らせだけ。失敗しても取り込みは続ける
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.flash', error)
-        if (state, message) == self._written_status:
+        if (state, message, checked_cutoff) == self._written_status:
             return
         try:
             with atomic_writer(self.status_path) as out:
                 json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
                            'store': self.store, 'direction': self.direction, 'day': self.day, 'pid': os.getpid(),
-                           'at': datetime.now().astimezone().isoformat(timespec='seconds')}, out, ensure_ascii=False)
+                           'at': datetime.now().astimezone().isoformat(timespec='seconds'),
+                           'checked_cutoff': checked_cutoff}, out, ensure_ascii=False)
         except OSError as error:
             error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
         else:
-            self._written_status = state, message
+            self._written_status = state, message, checked_cutoff
 
     def _wait_for_auth(self, message):
         self._may_open_list = False
@@ -1266,20 +1268,36 @@ class BulkStart:
 
     def quiet(self, bridge):
         """いまはページを確かめなくてよいか（True なら、この回は step も保存・移動・取り込みもしない）。
-        取り込み中・認証待ち・停止中で、保存の知らせ・移動の予定・取り込みの時刻のどれも無く、前回の確かめから
-        IDLE_CHECK_SECONDS たっていないときだけ True。"""
+        認証待ちではページ確認も完了通知の読み取りも毎秒1回まで。保存・移動は認証後に再開する。
+        取り込み中・停止中は、保存の知らせ・移動の予定・次の取り込みの時刻があればすぐ確かめる。"""
         if self._checked_at is None or self.state not in ('running', 'auth', 'stopped'):
             return False
-        if (bridge._completed or bridge._connection.failure or bridge._pending_advance is not None
-                or bridge._signal_path.exists() or bridge._auto.is_due()):
+        if bridge._completed or bridge._connection.failure:
+            return False
+        if self.state != 'auth' and (bridge._pending_advance is not None or bridge._signal_path.exists()
+                                     or bridge._auto.is_due()):
             return False
         return self._clock() - self._checked_at < self.IDLE_CHECK_SECONDS
+
+    def _finish_from_peer(self, bridge):
+        """同じ一括起動の同じ店で、表・グラフの完了を実際に確認した窓の知らせを使う。"""
+        for peer_id in self._peers:
+            report = read_bulk_status(self.status_path.parent.parent, peer_id) or {}
+            cutoff = report.get('checked_cutoff')
+            if (report.get('state') == 'done' and report.get('store') == self.store and report.get('day') == self.day
+                    and type(cutoff) in (int, float)):
+                message = report.get('message')
+                if isinstance(message, str) and message and bridge._accept_peer_completion(self.day, cutoff, message, self.started):
+                    return True
+        return False
 
     def step(self, bridge, window):
         """自動取り込みの処理を進めてよいページであれば True。"""
         self._checked_at = self._clock()
         if bridge._completed:
-            self.report('done', bridge._completed)
+            coverage = getattr(bridge, '_completion_coverage', None)
+            cutoff = coverage[2] if coverage and coverage[:2] == (self.store, self.day) else None
+            self.report('done', bridge._completed, checked_cutoff=cutoff)
             return bridge._pending_advance is not None  # 完了前に届いた保存通知があれば処理する
         if bridge._connection.failure:
             self.report('stopped', bridge._connection.failure['message'])
@@ -1291,6 +1309,10 @@ class BulkStart:
             return (bridge._overlay_ready.is_set()
                     and page_kind(window.get_current_url(), self.store) in ('list', 'capture')
                     and not self._waiting_for_check(window))
+
+        if self.state == 'auth' and self._finish_from_peer(bridge):
+            self.report('done', bridge._completed)
+            return False
 
         url = window.get_current_url()
         if not url or url == 'about:blank':
@@ -1348,7 +1370,7 @@ class BulkStart:
 def parse_session_args(args):
     """取り込み窓の引数：DB・レポート・窓ID（位置）と、一括取り込みの --store / --day / --direction / --slot。"""
     positional, options = [], {}
-    names = {'--store', '--day', '--direction', '--slot'}
+    names = {'--store', '--day', '--direction', '--slot', '--peers'}
     i = 0
     while i < len(args):
         if args[i] in names:
@@ -1368,6 +1390,13 @@ def parse_session_args(args):
             raise ValueError('一括取り込みには店・日・向きがすべて必要です。')
         date.fromisoformat(options['day'])
         bulk = {'day': options['day'], 'direction': options['direction']}
+    if 'peers' in options:
+        peers = tuple(options['peers'].split(','))
+        own_id = positional[2] if len(positional) > 2 else None
+        if bulk is None or len(peers) != 2 or len(set(peers)) != 2 or own_id in peers or not all(
+                peer == clean_window_id(peer) for peer in peers):
+            raise ValueError('一括取り込みの関連窓IDが不正です。')
+        bulk['peers'] = peers
     slot = int(options.get('slot', 0))
     return positional, store, bulk, slot
 
@@ -1658,6 +1687,7 @@ class _Bridge:
         self._no_racks = set()
         # 自動取り込みが機種一覧で「未取り込みなし」になったときの文。窓はこれを見て閉じる（close_when_finished）。
         self._completed = None
+        self._completion_coverage = None
         self._advance_generation = None
         self._auto_session = 0
         self._advance_session = None
@@ -1716,6 +1746,7 @@ class _Bridge:
             if enabled and not self._auto.state()['enabled']:
                 self._fresh_since = datetime.now().astimezone()
                 self._completed = None
+                self._completion_coverage = None
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
             self._manual_continuation = False
@@ -2066,6 +2097,9 @@ class _Bridge:
         """`_next_unimported_machine` の結果を返す。自動取り込みが機種一覧で「未取り込みなし」になったら、
         自動取り込みをOFFにして、窓を閉じる理由を覚える（2026-10-30 利用者「各取り込み終わったら停止してほしい」。
         それまではONのまま機種一覧に留まり、窓もサイトのページを開いたままだった）。手動の「次へ」では閉じない。"""
+        with self._auto._lock:
+            session = self._auto_session
+            target_day = self._target_day
         result = self._next_unimported_machine(raw)
         try:
             request = json.loads(raw) if isinstance(raw, str) else raw
@@ -2079,12 +2113,31 @@ class _Bridge:
         if isinstance(data, dict) and data.get('reason') == 'all_done':
             with self._auto._lock:
                 state = self._auto.state()
-                if state['enabled']:
+                if state['enabled'] and self._auto_session == session:
                     message = data.get('message') or '未取り込みの機種・グラフはありません。'
-                    self._completed = f'{message}（自動取り込みを停止しました）'
-                    self._auto.configure(False, state['seconds'])
-                    self._auto.pause(self._completed)
+                    floor = data.get('capture_floor')
+                    coverage = ((request.get('store'), target_day, floor)
+                                if target_day and floor is not None and not self._tables_only else None)
+                    self._complete_capture(f'{message}（自動取り込みを停止しました）', state['seconds'], coverage)
         return result
+
+    def _complete_capture(self, message, seconds, coverage=None):
+        self._completion_coverage = coverage
+        self._completed = message
+        self._auto.configure(False, seconds)
+        self._auto.pause(message)
+
+    def _accept_peer_completion(self, day, cutoff, message, started):
+        with self._auto._lock, self._submit_lock:
+            state = self._auto.state()
+            if (self._completed or self._retrying or self._connection.failure or state['enabled'] != started
+                    or (started and self._target_day != day)
+                    or self._pending_advance is not None or self._signal_path.exists()
+                    or any(child.poll() is None for child in self._children)
+                    or not cutoff >= stale_capture_cutoff(day, self._fresh_since)):
+                return False
+            self._complete_capture(f'同じ店舗・営業日の別窓で完了を確認しました。{message}', state['seconds'])
+            return True
 
     def _next_unimported_machine(self, raw):
         """Choose the next item from the displayed machine list.
@@ -2239,8 +2292,14 @@ class _Bridge:
                            if note else '未取り込みの機種・グラフはありません。')
                 if self._tables_only:
                     message = '未取り込みの表はありません。'
-                return json.dumps({'url': None, 'reason': 'all_done', 'message': message},
-                                  ensure_ascii=False)
+                # 数秒遅く起動した窓にも、実際の保存時刻がその窓の基準を満たす場合は完了を伝えられる。
+                names = {machine_key(machine['name']) for machine in machines}
+                checked_names = names - {key for location, checked_day, key in self._no_racks
+                                         if location == store_path and checked_day == day}
+                capture_floor = (min(last_capture[key] for key in checked_names)
+                                 if checked_names and checked_names <= last_capture.keys() else cutoff)
+                return json.dumps({'url': None, 'reason': 'all_done', 'message': message,
+                                   'capture_floor': capture_floor}, ensure_ascii=False)
 
             def search(candidates, prefix=''):
                 # 一覧の並び（選んだ向き）の順に1回だけ見る：グラフが残る機種も、未取込・台数変更・
@@ -2733,7 +2792,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     take_finished_message(data_dir, window_id)  # 同じ窓IDの古い知らせが残っていれば消す（ほかの窓の分は消さない）
     starter = None
     if bulk is not None:
-        starter = BulkStart(store, bulk['day'], bulk['direction'], bulk_status_path(data_dir, window_id))
+        starter = BulkStart(store, bulk['day'], bulk['direction'], bulk_status_path(data_dir, window_id),
+                            peers=bulk.get('peers', ()))
         starter.report('preparing', '取り込み窓を開いています')
     layout = load_browser_layout(data_dir, _desktop_rect())
     bridge = _Bridge(db_path, reports_folder, str(Path(__file__).resolve()), layout=layout, start_url=start_url)
