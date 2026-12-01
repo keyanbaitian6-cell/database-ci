@@ -5758,3 +5758,11 @@
 - 元に戻す手順：閲覧ページを公開したあとは、`keyanbaitian6-cell/database-viewer` でその公開のコミットを `git revert` して push。B4の控え（localStorage `database-viewer-b4-store`・`database-viewer-b4-day:<店>`、診断の `nextday`）は戻した版では読まれないだけ。
 - 送信・公開（12/1 19:18〜19:22、利用者「送信と公開」）：`760c23c`・`665436e` を `tools/push_ci.py` で正本 `imakurudev-eng/database` へ送った（`c322ce6..665436e`。CI [46625332368](https://github.com/imakurudev-eng/database/actions/runs/46625332368) は送った時点で実行中）。閲覧ページは `keyanbaitian6-cell/database-viewer` `17b6995..e90ebe2`（`stage_viewer.py` の出力がゲートの viewer-stage と全ファイル同じ〔`diff -rq`〕。中身が変わった `index.html`・`main.dart.js`・`storage_report.mjs` の3ファイルだけをコミット）。Pages [46625524337](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/46625524337) success。配信の `main.dart.js` はコミットと SHA-256 一致、`assets/database_seed.json` は 404。元に戻すときは `database-viewer` で `git revert e90ebe2` して push。
 - CI（12/1 確認）：`665436e` の実行 [46625332368](https://github.com/imakurudev-eng/database/actions/runs/46625332368) は **success**（Claude が `gh run view` で確認）。
+
+## 2026-12-02 Claude（Opus 5.5）：段階B4の iPhone での照合を確認（利用者の診断）
+
+- 同期のあと、利用者のiPhoneの閲覧ページ（メルヘン版）の診断「更新・差枚の取得状況」（12/2 0:29）を利用者が写真で送った。
+- 日別キャッシュと本体：一致（122日・91,246件）。カレンダー：一致（122日・207マス）・この表で表示。日・機種一覧の採点：一致（長町南・11/18・12/01の2日・712台）。台の推移：一致（幸町・12/01・30台・210行）。
+- **翌日候補・★の日別計算：一致（長町南・11/30・12/01の2日・候補152台・★13台）**。B4の照合は最後まで終わった1回・0.7秒・途中で終わった0回。B3は10回・最長1.1秒・途中で終わった0回。
+- 上の12/1の確認の表の「iPhoneで一致・途中で終わった回数・照合の時間」は、長町南の1回分について **済**（利用者の診断の写真で確認）。幸町（ジャグラー・ハナハナの前60日の窓）は次の更新で照合される予定で、まだ未確認。
+- 次（着手は利用者が決める）：幸町でのB4の一致を見る。そのあとはB5の照合、B2〜B4の画面の切り替えをB7と一緒に、P’s CUBE版への段階Bの拡大のいずれか。
