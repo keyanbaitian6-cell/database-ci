@@ -266,3 +266,15 @@ B0に着手する前にコードを読み直したところ、閲覧ページの
 - 橋渡し：`databaseViewer.checkTrend(onDay, finish)`（`web/index.html`、B1・B2と共通の `dayCheck`）、`checkViewerTrend`（`lib/viewer_bridge_web.dart`）。診断：区切り `trend`（`storage_report.mjs` の `recordTrend`・`trendHold`。途中で終わったら24時間はB3だけ止める）。B2の照合のあとに動く。
 - 試験：`test/rack_trend_check_test.dart`（合成108・180日で9日ごとの日と最後の日の全台が一致。同じ台番号の機種の入れ替え A→B→A をまたぐ推移、日の欠け・1台の数値の違いを検出、台の選び方の一巡）、`tool/test_viewer_calendar_check_browser.mjs`（実ビルドで更新後に1回動いて一致・通信を増やさない・止めている間・P’s CUBE）、`tool/test_viewer_storage_report.mjs`。
 - 合格条件：上の試験と全体ゲート ALL PASSED。公開後、利用者のiPhoneの診断で「台の推移の日別計算：一致」が続き、「途中で終わった」が増えないこと。照合の時間（前回…秒）も見る。
+
+## 段階B4：翌日候補・★の日別計算と照合（2026-12-01 Claude。ソース実装済み・未公開）
+
+- 依頼：12/1 の利用者のiPhoneの診断で B0〜B3 が一致（`AI_COLLABORATION.md` 2026-12-01）。利用者「B3切替とB4」→ Claude が「B3の画面の切り替えは、起動時に本体を丸ごと読む作り（B7まで残る）のままではiPhoneを軽くせず、推移を開くたびに日別キャッシュを全日読むので表示が遅くなる」と伝え、案A（B4は照合だけ、B2・B3・B4の画面の切り替えはB7と一緒に）を提案 → 利用者「A」。
+- **やる**：翌日候補（日の画面の全機種 `dayCandidates`、結果タブの `dayCandidates(excludeNormal: true)`、「ジャグラー・ハナハナのおすすめ」`normalDayCandidates`）と、日の画面の各候補の★（`candidateIsFocus`）を、日別キャッシュの窓だけから計算し（`lib/next_day_check.dart` の `NextDayCheck`）、今の計算（本体の記録から）と、各一覧の機種数・判断できた機種数と、候補の台・並び順・指数・日数・確からしさ・バラエティか・★まで1件ずつ比べる。診断に「翌日候補・★の日別計算：一致（店・対象の日・候補n台・★n台）」または「一致しない n件（例：…）」を出す。
+- **やらない**：画面の読み先は切り替えない。P’s CUBE版は対象外（日別キャッシュはメルヘンだけ）。翌日候補の選び方・係数・凍結済みの検証は変えない。
+- **窓**（2026-12-01 にコードで確かめた範囲）：通常の機種（`nextDayEvidence`）・バラエティ（`varietyHitPercent` → `comparisonPool`）・★の点数（`scoreRecord`）は、その日と前30暦日。幸町のジャグラー・ハナハナの予想の式（`normalHistoryValues`・`normalModelFeatures`）は前60暦日（`_longDays`。それより前の日はどの特徴にも入らない。「直近の明らかに高い」も4〜23日前まで）。バラエティかどうか・終わり方はその日の記録だけ。そこで窓は前30暦日＋幸町のジャグラー・ハナハナだけ前60暦日（`keepInWindow`）。
+- 1回の更新で比べるのは、B2と同じく1店の「最新の日＋順に回す1日」（`pickScoreDays(rotating: 1)`。店は `database-viewer-b4-store` で交互、日は店ごとに `database-viewer-b4-day:<店>`）。日別キャッシュは対象のいちばん古い日の60日前から読む（`from`）。
+- 橋渡し：`databaseViewer.checkNextDay(onDay, finish, from)`（`web/index.html`、B1〜B3と共通の `dayCheck`）、`checkViewerNextDay`（`lib/viewer_bridge_web.dart`・stub）。診断：区切り `nextday`（`storage_report.mjs` の `recordNextDay`・`nextDayHold`。途中で終わったら24時間はB4だけ止める）。B3の照合のあとに動く。
+- 試験：`test/next_day_check_test.dart`（合成108・180日を 2026-09-01 からにずらして予想の式の適用日〔10/17〕をまたぎ、バラエティの機種と★の付く台を足したデータで、全日の候補・★が全記録からの計算とも本番と同じ窓の形とも一致。30日で切ると「ジャグラー・ハナハナのおすすめ」の並びが変わる日があり、60日の窓なら一致することも確かめる。日の欠け・1台の数値の違い・キャッシュに無い日を検出）、`tool/test_viewer_storage_report.mjs`（診断の行・B4だけ止める）、`tool/test_viewer_calendar_check_browser.mjs`（実ビルドで更新のあとに1回動いて一致・控える・from より前を読まない・止めている間・P’s CUBE）。
+- 合格条件：上の試験と全体ゲート ALL PASSED。公開後、利用者のiPhoneの診断で「翌日候補・★の日別計算：一致」が続き、「翌日候補の日別計算と照合」の「途中で終わった」が増えないこと。照合の時間（前回…秒）も見る（候補は機種ごとに全台の窓を見るので、B2より重い可能性がある。iPhoneでは未確認）。
+- 次：B5（入替・低稼働継続／🌈の週表・最終🌈／イベント週表・4大おすすめ）の照合。B2〜B4の画面の切り替えはB7と一緒に行う。

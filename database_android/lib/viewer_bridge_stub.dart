@@ -45,6 +45,12 @@ Future<String?> checkViewerTrend({
   required String Function() finish,
 }) async => null;
 
+Future<String?> checkViewerNextDay({
+  required void Function(String rowsJson) onDay,
+  required String Function() finish,
+  String? from,
+}) async => null;
+
 Future<String?> backupFromRemote(
   String url, {
   String? unlessExportedAt,

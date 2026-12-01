@@ -215,6 +215,32 @@ Future<String?> checkViewerTrend({
   }
 }
 
+@JS('databaseViewer.checkNextDay')
+external JSPromise<JSString?> _checkNextDay(
+  JSFunction onDay,
+  JSFunction finish,
+  JSString? from,
+);
+
+/// 段階B4：[checkViewerScores] と同じ形で、翌日候補・★を日別キャッシュの窓から照合し、診断に控える。
+/// [from] より前の日は読まない（対象の日と前60日だけ）。
+Future<String?> checkViewerNextDay({
+  required void Function(String rowsJson) onDay,
+  required String Function() finish,
+  String? from,
+}) async {
+  try {
+    final result = await _checkNextDay(
+      ((JSString day, JSString rows) => onDay(rows.toDart)).toJS,
+      (() => finish().toJS).toJS,
+      from?.toJS,
+    ).toDart;
+    return result?.toDart;
+  } on Object {
+    return null;
+  }
+}
+
 /// 本体と別に置いた🌈の印（JSONの配列）。無ければ null。
 Future<String?> loadRainbowMarks() async => (await _loadMarks().toDart)?.toDart;
 

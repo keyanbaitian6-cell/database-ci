@@ -163,6 +163,22 @@ const helpers = () => {
   assert.ok(lines.some(l => l.startsWith('台の推移の日別計算：一致（長町南・11/10・2台・6行）')), lines.join('\n'));
   assert.ok(lines.some(l => /^台の推移の日別計算と照合：最後まで終わった1回/.test(l)), lines.join('\n'));
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b3-store')), '1', '次の更新では幸町');
+  // 段階B4（2026-12-01）：翌日候補・★も、日別キャッシュの窓から出して一致する。初回は長町南の最新の日11/10と、
+  // 順に回す1日（11/09）。台が少ないので候補は0台でも、照合は最後まで動いて控えられる。
+  for (let i = 0; i < 160 && !(log?.nextday && !log.running); i++) {
+    await page.waitForTimeout(250);
+    log = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('database-viewer-diag')); } catch { return null; } });
+  }
+  assert.equal(log.nextday?.status, 'match', JSON.stringify(log.nextday));
+  assert.equal(log.nextday.store, 'nagamachiminami');
+  assert.deepEqual(log.nextday.targets, ['2026-11-09', '2026-11-10']);
+  assert.equal(log.nextday.mismatched, 0);
+  assert.equal(log.phases.nextday.count, 1); assert.equal(log.phases.nextday.unfinished, 0);
+  const lines4 = await page.evaluate(async () => JSON.parse(await window.databaseViewer.storageReport()));
+  assert.ok(lines4.some(l => l.startsWith('翌日候補・★の日別計算：一致（長町南・11/09・11/10の2日・候補0台・★0台）')), lines4.join('\n'));
+  assert.ok(lines4.some(l => /^翌日候補の日別計算と照合：最後まで終わった1回/.test(l)), lines4.join('\n'));
+  assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b4-store')), '1', '次の更新では幸町');
+  assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b4-day:nagamachiminami')), '2026-11-09');
   await context.close();
 }
 
@@ -331,6 +347,23 @@ const helpers = () => {
     await new Promise((res, rej) => { const tx = kv.transaction('kv', 'readwrite'); tx.objectStore('kv').put('pscube', 'active_source'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); kv.close();
   });
   assert.equal(await page.evaluate(() => window.databaseViewer.checkTrend(() => {}, () => '{}')), null, 'B3もP’s CUBEでは動かない');
+  assert.equal(await page.evaluate(() => window.databaseViewer.checkNextDay(() => {}, () => '{}')), null, 'B4もP’s CUBEでは動かない');
+  // 段階B4：メルヘンに戻し、from より前の日は読まない・止めている間（nextday_halt）はB4だけ止まる。
+  await page.evaluate(async () => {
+    const kv = await window.__open('database-viewer', 1, ['kv']);
+    await new Promise((res, rej) => { const tx = kv.transaction('kv', 'readwrite'); tx.objectStore('kv').put('meruhen', 'active_source'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); kv.close();
+  });
+  const next = await page.evaluate(async () => {
+    const days = [];
+    const status = await window.databaseViewer.checkNextDay((day, json) => days.push(day), () => JSON.stringify({status: 'match', store: 'saiwaichou', targets: ['2026-11-09'], candidates: 3, focus: 1, mismatched: 0, examples: []}), '2026-11-08');
+    return {status, days, diag: window.__diag().nextday};
+  });
+  assert.equal(next.status, 'match');
+  assert.deepEqual(next.days, ['2026-11-08', '2026-11-09'], 'from より前の日は読まない');
+  assert.deepEqual({candidates: next.diag.candidates, focus: next.diag.focus}, {candidates: 3, focus: 1});
+  await page.evaluate(() => { const log = window.__diag(); log.nextday_halt = {at: new Date().toISOString()}; localStorage.setItem('database-viewer-diag', JSON.stringify(log)); });
+  assert.equal(await page.evaluate(() => window.databaseViewer.checkNextDay(() => {}, () => '{}')), null, 'B4を止めている間はB4だけ動かない');
+  assert.notEqual(await page.evaluate(() => window.databaseViewer.checkTrend(() => {}, () => JSON.stringify({status: 'match', racks: 0, entries: 0, mismatched: 0, examples: []}))), null, 'B3は止まらない');
   await context.close();
 }
 await browser.close(); server.close();

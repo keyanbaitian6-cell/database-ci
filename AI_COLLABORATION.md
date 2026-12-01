@@ -5735,3 +5735,24 @@
   - 照合（いずれも 12/1 6:44 の結果、途中で終わった0回）：日別キャッシュと本体 **一致（121日・90,358件）**、カレンダー **一致（121日・205マス）・カレンダーはこの表で表示**、日・機種一覧の採点 **一致（幸町・11/16・11/30の2日・1,064台）**、台の推移（B3） **一致（長町南・11/30・30台・210行）**。11/25 公開の B1切り替え・B3照合が利用者のiPhoneで動いていることを、これで確かめた。
 - P’s CUBE版（12/1 18:36〜18:37）：表示中の記録 42,278件・150日（11/6は27,441件・100日）。本体 約35.6MB（37,338,054文字。11/6は約21.7MB）。保存領域 約111.2MB。日別キャッシュ 150日分。起動時の読み込み 60回・途中で終わった0回。Googleドライブの更新 52回・最長71.3秒・**途中で終わった7回（最後：11/30 16:26:15）**（11/6は1回）。P’s CUBE版には段階Bの照合は入っていない。1件あたりの本体はメルヘン版の約2倍。
 - 見立て（未確認）：照合はすべて一致し、次は計画どおりB3の画面の切り替えとB4（`VIEWER_DAY_STORE.md`）。P’s CUBE版は11/22からサイトセブンで入るようになって本体が急に大きくなっており、段階Bを P’s CUBE版にも広げるかを利用者に相談する。着手は利用者が決める。
+
+## 2026-12-01 Claude（Opus 5.5）：段階B4（翌日候補・★の日別計算と照合）をソース実装（未公開・未送信）
+
+- 依頼：利用者「B3切替とB4」。Claude が「B3の画面の切り替えは、B7（起動時に本体を丸ごと読むのをやめる）までは iPhone を軽くせず、台の推移を開くたびに日別キャッシュを全日読むので表示が遅くなる」と伝え、案A（B4は照合だけ。B2・B3・B4の画面の切り替えはB7と一緒に）を示した → 利用者「A」。基準：`760c23c`（手元の main）。作業ツリーにある別のAIの未コミットの文書6件（AGENTS.md・README.md・database/PSCUBE_*.md・database/README.md と、この共有記録の 12/1 の別の節）には触れていない。
+- 完了の条件（着手前に利用者へ示した）：翌日候補（通常・バラエティ・幸町のジャグラー・ハナハナ）と★を日別キャッシュの窓だけから出し、今の計算と台・順位・★まで比べて診断に出す。画面は変えない。合成108・180日で全日一致、1台の違いを検出、全体ゲート ALL PASSED、公開後にiPhoneで一致・途中で終わった回数が増えない。
+- 変更：新規 `database_android/lib/next_day_check.dart`（`NextDayCheck`・`keepInWindow`・`candidateTexts`）、`lib/viewer_main.dart`（`_checkNextDayFromCache`、B3のあと）、`lib/viewer_bridge_web.dart`・`viewer_bridge_stub.dart`（`checkViewerNextDay`）、`web/index.html`（`databaseViewer.checkNextDay`）、`web/storage_report.mjs`（区切り `nextday`・`recordNextDay`・`nextDayHold`・診断の行）。詳しくは `VIEWER_DAY_STORE.md`「段階B4」。窓は前30暦日、幸町のジャグラー・ハナハナだけ前60暦日（予想の式の `_longDays`）。
+- 確認の表：
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 窓だけの候補・★が全記録からの候補と全日一致 | 済 | `flutter test test/next_day_check_test.dart` 9件 OK（合成108・180日を 2026-09-01 開始にずらし、予想の式の適用日10/17をまたぐ。バラエティの候補・★の付く候補・おすすめの候補があることも確かめる） |
+| 幸町のジャグラー・ハナハナに前60日が要る | 済 | 同上「前60日のうち…」：30日で切るとおすすめの並びが変わる日があり、60日の窓なら全日一致 |
+| 違いを見つける | 済 | 同上：日の欠け・1台の数値の違い・キャッシュに無い日で mismatch |
+| 診断の行・B4だけ止める | 済 | `tool/test_viewer_storage_report.mjs` 12件 OK |
+| 実ビルドで更新のあとに1回動いて一致・from より前を読まない・止めている間・P’s CUBE | 済 | `tool/test_viewer_calendar_check_browser.mjs`（全体ゲート内で OK） |
+| 全体ゲート | 済 | `bash database_android/tool/check_before_build.sh` **ALL PASSED**（OK 109項目） |
+| iPhoneで一致・途中で終わった回数・照合の時間 | **未確認** | 公開してから、次の取り込み・同期のあとに利用者の診断で見る |
+
+- 未確認：iPhoneでの照合の時間とメモリ（候補は機種ごとに全台の窓を見るので、B2より重い可能性がある）。`measure_viewer_update_peak.mjs` での測定はしていない。
+- 公開・送信：**閲覧ページは未公開、GitHubへは未送信**（このあと利用者の確認をとる。直前の記録の送信が自動の判定で止められたため）。
+- 元に戻す手順：閲覧ページを公開したあとは、`keyanbaitian6-cell/database-viewer` でその公開のコミットを `git revert` して push。B4の控え（localStorage `database-viewer-b4-store`・`database-viewer-b4-day:<店>`、診断の `nextday`）は戻した版では読まれないだけ。

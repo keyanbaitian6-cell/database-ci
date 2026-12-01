@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import {DIAG_KEY, DRIVE_HOLD_MS, CHECK_HOLD_MS, CALENDAR_HOLD_MS, driveHold, checkHold, calendarHold, recordCheck, recordCalendar, recordSaveFailure, recordScores, scoresHold, SCORES_HOLD_MS, recordTrend, trendHold, TREND_HOLD_MS, phaseStarted, phaseFinished, storageReportLines} from '../web/storage_report.mjs';
+import {DIAG_KEY, DRIVE_HOLD_MS, CHECK_HOLD_MS, CALENDAR_HOLD_MS, driveHold, checkHold, calendarHold, recordCheck, recordCalendar, recordSaveFailure, recordScores, scoresHold, SCORES_HOLD_MS, recordTrend, trendHold, TREND_HOLD_MS, recordNextDay, nextDayHold, NEXTDAY_HOLD_MS, phaseStarted, phaseFinished, storageReportLines} from '../web/storage_report.mjs';
 
 function memoryStorage(initial = {}) {
   const items = new Map(Object.entries(initial));
@@ -298,4 +298,29 @@ test('段階B3の推移照合とB1の切り替えの表示：別に止め・控�
   recordCalendar({status: 'match', days: 116, cells: 194, mismatched: 0, examples: [], switched: 'yes'}, {storage});
   assert.equal(JSON.parse(storage.getItem(DIAG_KEY)).calendar.switched, undefined, 'true のときだけ控える');
   assert.ok(lines().some(l => l.startsWith('カレンダーの日別計算：一致（116日・194マス）（')), lines().join(' | '));
+});
+
+test('段階B4の翌日候補・★の照合：別に止め・控え、画面に出す（2026-12-01）', () => {
+  const storage = memoryStorage();
+  const lines = () => storageReportLines({log: JSON.parse(storage.getItem(DIAG_KEY) || '{"version":1,"phases":{}}'), databases: null});
+  assert.ok(!lines().some(l => l.includes('翌日候補')), '記録が無いうちは行を出さない');
+  phaseStarted('nextday', {storage, now: at('2026-12-01T07:00:00Z')});
+  phaseStarted('open', {storage, now: at('2026-12-01T07:10:00Z')});
+  assert.equal(nextDayHold({storage, now: at('2026-12-01T07:10:00Z')}), '2026-12-02T07:00:00.000Z');
+  assert.equal(trendHold({storage, now: at('2026-12-01T07:10:00Z')}), null, 'B3は止めない');
+  assert.equal(scoresHold({storage, now: at('2026-12-01T07:10:00Z')}), null, 'B2は止めない');
+  assert.equal(NEXTDAY_HOLD_MS, 24 * 3600 * 1000);
+  phaseFinished('open', {storage});
+  phaseStarted('nextday', {storage, now: at('2026-12-02T08:00:00Z')});
+  phaseFinished('nextday', {storage, now: at('2026-12-02T08:00:03Z')});
+  assert.equal(nextDayHold({storage, now: at('2026-12-02T08:00:04Z')}), null);
+  recordNextDay({status: 'match', days: 121, records: 90358, store: 'saiwaichou', targets: ['2026-11-16', '2026-11-30'], candidates: 120, focus: 4, mismatched: 0, examples: [], extra: 1}, {storage});
+  assert.equal(JSON.parse(storage.getItem(DIAG_KEY)).nextday.extra, undefined);
+  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算：一致（幸町・11/16・11/30の2日・候補120台・★4台）')), lines().join(' | '));
+  assert.ok(lines().some(l => l.startsWith('翌日候補の日別計算と照合：最後まで終わった1回・前回3秒・最長3秒・途中で終わった1回')), lines().join(' | '));
+  recordNextDay({status: 'mismatch', store: 'nagamachiminami', targets: ['2026-11-30'], candidates: 80, focus: 2, mismatched: 1,
+    examples: [{store: 'nagamachiminami', day: '2026-11-30', what: '日の画面の候補 3番目', old: 'ジャグラー 7番・★', next: 'ジャグラー 7番'}]}, {storage});
+  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算：一致しない 1件（長町南・11/30の1日。例：nagamachiminami 11/30 日の画面の候補 3番目 今の計算［ジャグラー 7番・★］・日別［ジャグラー 7番］）')), lines().join(' | '));
+  recordNextDay({status: 'no-cache'}, {storage});
+  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算：日別キャッシュが無いので照合していません')), lines().join(' | '));
 });

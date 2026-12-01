@@ -15,6 +15,7 @@ import 'exploratory_page.dart';
 import 'list_views.dart';
 import 'machine_sections.dart';
 import 'models.dart';
+import 'next_day_check.dart';
 import 'daily_net_page.dart';
 import 'daily_learning_page.dart';
 import 'date_events.dart';
@@ -305,6 +306,8 @@ class _ViewerHomeState extends State<ViewerHome> {
     if (saved) await _checkScoresFromCache();
     // 段階B3：台の推移（直近7記録と各日の点数）を、日別キャッシュから作って照合する（表示は変えない）。
     if (saved) await _checkTrendFromCache();
+    // 段階B4：翌日候補・★を、日別キャッシュの窓（その日と前30暦日、幸町のジャグラー・ハナハナは前60暦日）から出して照合する（表示は変えない）。
+    if (saved) await _checkNextDayFromCache();
     if (mounted) setState(() => _syncing = false);
   }
 
@@ -331,6 +334,39 @@ class _ViewerHomeState extends State<ViewerHome> {
     );
     final check = DayScoreCheck(data.records, pick.targets, store: store);
     final status = await checkViewerScores(
+      onDay: (rowsJson) => check.addDay(jsonDecode(rowsJson) as List),
+      finish: () => jsonEncode(check.finish()),
+      from: check.from,
+    );
+    if (status == 'match' || status == 'mismatch') {
+      saveViewerSetting(storeKey, '${(storeAt + 1) % stores.length}');
+      final next = pick.next;
+      if (next != null) saveViewerSetting(key, next);
+    }
+  }
+
+  Future<void> _checkNextDayFromCache() async {
+    final data = _data;
+    if (data == null || data.source == 'pscube') return;
+    // B2と同じく、1回の更新で比べるのは1店の、最新の日と順に回す1日だけ。店は更新のたびに交互にし、順に回す日は
+    // 店ごとに「最後に比べた日」で覚える（next_day_check.dart）。
+    const storeKey = 'database-viewer-b4-store';
+    final stores = {for (final r in data.records) r.store}.toList()..sort();
+    if (stores.isEmpty) return;
+    final storeAt =
+        (int.tryParse(loadViewerSetting(storeKey) ?? '') ?? 0) % stores.length;
+    final store = stores[storeAt];
+    final key = 'database-viewer-b4-day:$store';
+    final pick = pickScoreDays(
+      {
+        for (final r in data.records)
+          if (r.store == store) r.day,
+      },
+      loadViewerSetting(key),
+      rotating: 1,
+    );
+    final check = NextDayCheck(data.records, pick.targets, store: store);
+    final status = await checkViewerNextDay(
       onDay: (rowsJson) => check.addDay(jsonDecode(rowsJson) as List),
       finish: () => jsonEncode(check.finish()),
       from: check.from,
