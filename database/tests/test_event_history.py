@@ -464,7 +464,9 @@ class HistoryTests(unittest.TestCase):
                          row('2026-11-30', '機種C', 4, 5000),  # 2台のうち1台だけ（台数が違う）
                          row('2026-11-30', '機種D', 6, None),  # 差枚が分からない
                          row('2026-12-01', '機種A', 1, -300), row('2026-12-01', '機種A', 2, 100)])
-                self.assertEqual(auto_insert_faces(db, since='2026-12-01'), {'2026-12-01': 1}, '始めた日より前は入れない')
+                self.assertEqual(auto_insert_faces(db, since='2026-12-01', today='2026-12-01'), {},
+                                 '日本時間の今日の分（営業中の途中の差枚）は入れない（2026-12-02）')
+                self.assertEqual(auto_insert_faces(db, since='2026-12-01', today='2026-12-02'), {'2026-12-01': 1}, '始めた日より前は入れない')
                 self.assertEqual(auto_insert_faces(db), {'2026-11-30': 1})
                 cells = {(c['machine'], c['day']): c['value'] for c in db.history_edits()['cells']}
                 self.assertEqual(cells, {('機種A', '2026-11-30'): '😍', ('機種A', '2026-12-01'): '🥶', ('機種B', '2026-11-30'): ''})
@@ -477,6 +479,18 @@ class HistoryTests(unittest.TestCase):
         start = app.index('def auto_variety_weeks():')
         self.assertIn('faces = auto_insert_faces(db)', app[start:start + 3000])
         self.assertIn("{'nagamachiminami'} if faces", app[start:start + 3000])
+
+    def test_the_periodic_check_also_runs_the_automatic_history_steps(self):
+        # 2026-12-02：人間認証待ちの窓が「開いている」扱いで残り、窓を閉じたときの後処理が動かず12/1の顔文字が入らなかった。
+        # 1分ごとの定期確認（起動直後の1回目を含む）でも、本体DBが変わって2分たてば同じ処理を動かす。
+        app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+        check = app[app.index('def daily_check():'):app.index('def daily_on_start():')]
+        self.assertIn('auto_history_check()', check)
+        guard = app[app.index('def auto_history_check():'):app.index('def auto_variety_weeks():')]
+        self.assertIn("DATA_DIR / 'database.sqlite3'", guard)
+        self.assertIn('time.time() - stamp < QUIET_SECONDS', guard)
+        self.assertIn('stamp == auto_history_stamp[0]', guard)
+        self.assertIn('auto_variety_weeks()', guard)
 
     @staticmethod
     def _saved_faces(path):

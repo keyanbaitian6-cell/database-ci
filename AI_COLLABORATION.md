@@ -5778,3 +5778,15 @@
   - 後処理は「メルヘンの窓がすべて閉じた」（台帳に行が無い）ときだけ動く。行が残った＝アプリが動いている間にこの窓の終了を受け取れなかった。PCアプリの終了の記録（「PCアプリを閉じます」）は今回 run.log に無く、閉じ方は確かめられていない。
 - 次にPCアプリを起動すると、台帳に残った窓を引き継いで終了を受け取り（`recover` → `finish`）、後処理が動くはず（コードからの推測、未確認）。
 - 12/1の分を入れた（12/2 0:38、利用者「とりあえず今入れて」）：PCアプリが閉じているのを確かめてから、本物のDBに `auto_insert_faces` で12/1の67マス（🥶41・😌10・😀8・😍8）を入れた。そのあと `output_worker.refresh_outputs(backup=True)` で同期フォルダへ書き出した（約18秒、知らせなし）。同期フォルダの `database-event-history.json`（0:38更新）に12/1の67マスが入っていることを確かめた。iPhone・共有カレンダーの画面ではまだ確かめていない。台帳に残った窓の行はそのまま（次の起動で後処理が動いても、空欄が無いので何も入らない）。窓が残っても顔文字が入るようにする直しは、まだしていない（利用者の判断待ち）。
+- 直し（12/2、利用者「直す」）：窓が残っても後処理が動くようにした。
+  - `database/app.py`：1分ごとの定期確認（`daily_check`、起動直後の1回目を含む）から `auto_history_check` を呼ぶ。本体DB（`data/database.sqlite3`）の更新時刻が前回から変わり、2分（`QUIET_SECONDS`）書かれていなければ、窓を閉じたときと同じ `auto_variety_weeks`（幸町の週表の自動作成・長町南の顔文字の自動入力）を動かす。自分で書いた分では動き直さない。窓が人間認証で止まったまま残っていても動く。週表は同じ週を作り直さず、顔文字は空欄で手を触れていないマスだけなので、何度呼んでも結果は変わらない。
+  - `database/event_history.py`：`auto_insert_faces` は日本時間の今日の日を対象にしない（`today` 引数）。定期確認は取り込みの途中でも動くので、営業中の途中の差枚で入れて空欄でなくなり後から直らない、を防ぐ。
+  - 注意：メルヘンの取り込みが人間認証で止まったまま2分たつと、幸町の週表は「取り込み不足」として作らず、その理由がログ欄に1回だけ出ることがある。取り込みが進んでそろえば、次の定期確認で作る。
+- 試験：`tests/test_event_history.py` に今日の日を入れないこと・定期確認からの呼び出しの2点を足した。PC全試験 1263件は、既存の `test_forward_validation.test_app_wires_both_capture_windows`（`check_pending_forward()` の直後が `return problem` であることを文字で確かめる）だけ落ちた。呼ぶ位置をその前へ移し、`test_forward_validation`・`test_event_history`・`test_saiwaichou_history` を流し直して成功（決まりの「落ちた項目だけの流し直し」）。
+- PCアプリを `start.cmd` から起動し直すと効く。実際の夜の取り込みではまだ確かめていない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 12/1の顔文字を入れて閲覧・カレンダー用に出す | 済（iPhoneは未確認） | 67マス、同期フォルダの database-event-history.json 0:38（Claude） |
+| 窓が残っても自動で入る | 済（実際の取り込みは未確認） | test_the_periodic_check_also_runs_the_automatic_history_steps、PC全試験 |
+| 今日の途中の差枚では入れない | 済 | test_faces_are_inserted_automatically_after_capture |

@@ -1181,6 +1181,26 @@ def main():
         root.after(2000, check)
 
     reported_variety_holds = set()
+    auto_history_stamp = [None]
+
+    def auto_history_check():
+        """取り込み窓を閉じたときの後処理（auto_variety_weeks）が動かなかったときの保険。1分ごとの定期確認から呼ぶ
+        （起動直後の1回目を含む）。本体DBが前回から変わり、2分書かれていなければ動かす。
+        2026-12-02：人間認証待ちで止まった長町南の窓が「開いている」扱いで残り、データはそろったのに後処理が動かず、
+        12/1の顔文字が入らなかった（利用者「直す」）。週表の自動作成も顔文字の自動入力も、済んだものは変えない。"""
+        from daily_learning_runtime import QUIET_SECONDS
+        path = DATA_DIR / 'database.sqlite3'
+        try:
+            stamp = path.stat().st_mtime
+        except OSError:
+            return
+        if stamp == auto_history_stamp[0] or time.time() - stamp < QUIET_SECONDS:
+            return
+        auto_variety_weeks()
+        try:
+            auto_history_stamp[0] = path.stat().st_mtime  # 自分で書いた分では動き直さない
+        except OSError:
+            auto_history_stamp[0] = stamp
 
     def auto_variety_weeks():
         """メルヘンの取り込み窓がすべて閉じたら、幸町のバラエティの週表を自動で作る（2026-12-01 利用者「取り込んだら自動で
@@ -2398,6 +2418,10 @@ def main():
 
             threading.Thread(target=_retry_sync, name='daily-sync-retry', daemon=True).start()
         drain_daily_results()
+        try:
+            auto_history_check()
+        except Exception as error:  # noqa: BLE001 - 保険の失敗で定期確認を止めない
+            error_log.record(DATA_DIR, 'variety_week.tick', error)
         check_pending_forward()
         return problem
 

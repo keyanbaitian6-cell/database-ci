@@ -1,5 +1,5 @@
 """長町南の週イベント履歴。編集はSQLiteへ保存し、共有出力はまとめて更新する。"""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import sqlite3
 import unicodedata
@@ -93,15 +93,19 @@ def auto_create_variety_weeks(db, location=SAIWAI_STORE):
 # 窓のボタンより慎重にする：①手で一度でも触ったマス（空欄に戻したマスを含む）には入れない ②その日の台数が週表と違う機種
 # （取り込みの途中・入れ替え）は入れない（差枚の分からない台がある機種も入れない）。対象は AUTO_FACES_FROM 以降で、
 # 保存済みのいちばん新しい日から AUTO_FACES_DAYS 日の日（過去の週を後から埋めない）。
+# 日本時間の今日の分は入れない（営業中の途中の差枚で入れると、空欄でなくなり後から直らない。2026-12-02、定期確認からも
+# 呼ぶようにしたため）。
 AUTO_FACES_FROM = '2026-11-30'
 AUTO_FACES_DAYS = 7
 
 
-def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM):
-    """戻り値は {日: 入れた数}。"""
+def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM, today=None):
+    """戻り値は {日: 入れた数}。today（既定は日本時間の今日）より前の日だけ。"""
     if location != STORE:
         raise ValueError('顔文字の自動挿入は長町南だけです。')
-    latest = db.db.execute('SELECT MAX(day) FROM days WHERE store=?', (location,)).fetchone()[0]
+    if today is None:
+        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+    latest = db.db.execute('SELECT MAX(day) FROM days WHERE store=? AND day<?', (location, today)).fetchone()[0]
     if latest is None:
         return {}
     first = max(since, (date.fromisoformat(latest) - timedelta(days=AUTO_FACES_DAYS - 1)).isoformat())
