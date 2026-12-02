@@ -83,6 +83,28 @@ class SaiwaichouHistoryTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_variety_weeks_do_not_use_today_while_it_may_be_half_captured(self):
+        # 2026-12-02 レビュー指摘2：月曜の夜、取り込みの途中（前週比8割台）で定期確認が動くと、途中の月曜を分類日にして
+        # 週表を作り、残りを取り込んでも作り直さなかった。日本時間の今日の日は使わない（翌日以降に作る）。
+        from event_history import auto_create_variety_weeks
+        def on(day, name, rack):
+            return dict(row(name, rack), day=day)
+        previous = (date.fromisoformat(MONDAY) - timedelta(days=7)).isoformat()
+        names = [(f'機種{i}', i) for i in range(1, 11)]
+        with tempfile.TemporaryDirectory() as folder:
+            db = Store(Path(folder) / 'db.sqlite3')
+            try:
+                db.save([on(previous, n, r) for n, r in names] + [on(MONDAY, n, r) for n, r in names[:9]])  # 9/10台
+                created, held = auto_create_variety_weeks(db, today=MONDAY)
+                self.assertEqual(created, [(previous, previous, 10)], '今日（取り込み中の月曜）の週は作らない')
+                self.assertEqual(held, [])
+                db.save([on(MONDAY, *names[9])])
+                tuesday = (date.fromisoformat(MONDAY) + timedelta(days=1)).isoformat()
+                created, _held = auto_create_variety_weeks(db, today=tuesday)
+                self.assertEqual(created, [(MONDAY, MONDAY, 10)], '翌日になってから、そろった月曜で作る')
+            finally:
+                db.close()
+
     def test_variety_week_is_held_when_the_manual_flow_would_ask(self):
         # 手動の作成で確認を出す場合（台数の疑い・取り込み不足）は自動で作らず、理由を返す。
         from event_history import auto_create_variety_weeks

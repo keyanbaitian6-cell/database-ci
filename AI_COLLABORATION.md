@@ -5823,3 +5823,43 @@
 - 試験の変更は `database/tests/test_meruhen_bulk.py` と `database/tests/smoke_meruhen_bulk.py`。日本時間で一括起動の単体試験40件、終了後処理に関係する前向き検証39件が成功。localhost・一時DB・WindowsのWebView2で `--peer-close` 11項目成功。6窓起動の5区間は2.04、2.04、2.02、2.02、2.02秒。両店舗の取り込み・認証待ちの窓を含む終了まで確認した。
 - 親再起動の試験では、旧窓の終了監視が台帳から除く前に記録数を検査して一度失敗した。起動済みの枠を先に通知する調整と、稼働数・旧窓の終了処理を別々に確認する修正後、`--restart` 4項目が成功。元の6窓の復元、空いた1枠だけの補充、最終窓終了後の日次処理を確認した。
 - 専用作業ツリーから起動元PCの main へ `810d9fb`、`79bd6d8` を反映。実運用でのエラー率の変化は未確認。GitHubへの送信・ビルド・実サイト接続は行っていない。
+
+## 2026-12-02 Claude（Opus 5.5）：直近更新レビュー（11指摘）の3AIの担当分けと、Claude担当分（指摘1・2・8の一部・9）の修正
+
+- 依頼：利用者が「直近更新レビュー報告（2026-12-02）」（11指摘、レビュー担当のAI名は報告に無し）を貼り、「改善の担当分けをしてください。3つのAIで」。Claudeの案に利用者「この分け方で進めて」（12/2）。基準：手元 `main` `c136236`（`origin/main` より5コミット先、未push。他AIの未コミット文書7件はそのまま）。
+- **担当（利用者決定、12/2）**。同じファイルを2つのAIが同時に直さないように分けた。
+
+| AI | 指摘 | 主に触るファイル |
+|---|---|---|
+| Codex | 3（補充窓の `--peers` が架空ID）・4（`_seen` 停止・%エンコード差・停滞窓への別窓完了不達）・5（起動途中の本体終了・取り込み中の日次学習）・6（3時またぎの12窓・`_target_day`）・8（一括窓のフルバックアップ集約）・11-3（過去日バッジ・失敗枠の表示） | `meruhen_bulk.py`・`meruhen_bulk_registry.py`・`browser_import.py`・`auto_capture.py`・`core.py`・`app.py` の一括起動/終了（`open_next`・`close_app`・`open_sources`） |
+| Claude | 1（顔文字の0時またぎ）・2（週表の途中確定・保留の黙殺）・8の `app.py` の印・9（サイトセブン待機カードの残留） | `event_history.py`・`app.py` の定期確認（`auto_history_check`・`auto_variety_weeks`）・`site777_browser.py`・`assets/site777_waiting.js` |
+| Gemini | 7（Google同期の3ファイル分割で2回目が省略されない・イベントだけの日の残留・`SCRIPT_RELEASE`）・10の(B)(C)（履歴一覧の下の余白とFAB、B4照合が窓内比較で常に一致になる点） | `database_android/tool/viewer_history_cloud.js`・`meruhen_cloud_sync.gs`・`test_meruhen_cloud_sync.mjs`・`event_history.dart`・`next_day_check.dart` |
+
+- **順番と送信の決まり**：
+  - `app.py` は Claude と Codex が触る。**Claude の修正はこの節のコミットで済んだので、Codex は `app.py` に入ってよい**（Claudeはこれ以降、Codexの作業中は `app.py` を触らない）。
+  - 送信は1回にまとめる（12/2は前半＝正本）。未pushの5コミット＋Codex・Claudeの修正＋Geminiの修正を、全体ゲート ALL PASSED のあと `python tools/push_ci.py` で1回。Codex の修正が最後に終わる見込みなので、送信は Codex が担当し、その前に Claude 分（このコミット）と Gemini 分が入っているかを確かめる。
+  - Gemini はクラウドなら `imakurudev-eng/database` の `cloud/20261202-gas-sync-viewer` へ送る（main・PRは禁止）。PCへの取り込みは Claude が担当（手が空き次第）。このPCの作業コピーで作業する場合は、自分の変えたファイルだけをコミットし、送信はしない。
+  - Googleのスクリプト（`meruhen_cloud_sync.gs`）の貼り替えは利用者。貼る版では `SCRIPT_RELEASE` も新しくする（指摘7）。
+  - 利用者の決定待ちで、どのAIも着手しない：**10(A)**（バラエティ表の固定列を狭い画面で縮める＝見た目の変更）、**11-2**（サイトセブンの2窓目の確認を出さない＝操作の決まりの変更）。
+- **Codex への依頼**：上の表のCodexの行。レビューの「最小の修正案」「追加すべき回帰試験」に沿って直す。報告は「送る前に3・5を直す価値が高い」としている。`browser_import.py:1833` の `same_page_url` 比較（4-B）は、「同じページか」の判定の決まり（AGENTS.md）どおり、PC・Androidで規則をそろえる。
+- **Gemini への依頼**：指摘7は `vhSync` の全入力処理のあと、その回で扱った `(input.id, day)` の `out` ハッシュを最終の `days.get(day).hash` にそろえ、`records`・`record_deletions` が空のイベントだけの日は日別処理をしない。`test_meruhen_cloud_sync.mjs` に「3ファイル分割の2回目の再出力で `rawReads == 0`」「イベントだけの過去・未来の日が残らない」を足す。指摘10(B)は `ListView` 下の余白、(C)は B4 の本番で照合元も同じ窓で切っていることを、診断表示に明記するか1日分だけ全期間で比べる（どちらにするかは小さい方でよい。表示が変わるなら閲覧ページの公開まで）。
+
+### Claude 担当分の修正（このコミット）
+
+- **指摘1**（`app.py`）：定期確認（`auto_history_check`）が覚える印を「本体DBの更新時刻」だけから **（更新時刻・日本時間の日付・週表を作ったか）** に変えた（`history_check_key`）。23:50に長町南の取り込みが終わってその日を「今日」として飛ばしても、0時を過ぎれば日付が変わって動き直し、前日の顔文字が入る。PCアプリを0時前に閉じた場合は、次の起動直後の1回目で入る（これは従来どおり）。
+- **指摘2**（`event_history.py`・`app.py`）：①`auto_create_variety_weeks` は日本時間の今日の日を使わない（`today` 引数、顔文字と同じ。`jst_today()` を共通にした）②定期確認では、メルヘンの取り込み窓が開いている間（`capture_open('meruhen')`）は週表を作らず、顔文字だけ入れる。窓が閉じたときの後処理（従来どおり）か、窓が閉じたあとの定期確認（印の「週表を作ったか」が変わるので動き直す）で作る ③作らなかった理由の知らせを、週ごとではなく（週・理由）ごとに1回にした。
+  - 変わる動き：月曜の分を月曜の夜に取り込んだ場合、その週の週表は**0時を過ぎてから**（PCアプリが開いていれば0時過ぎの定期確認、閉じていれば次の起動時）作られる。認証待ちの窓が残り続けると、その間は週表が作られない（窓が閉じれば作る。窓が残る件はCodexの担当の指摘3・4で直す）。
+  - 直していないこと：途中のデータで一度作られた週表を、後から自動で作り直すこと（手で消して作り直せる）。
+- **指摘8の `app.py` 分**：窓が閉じたときの後処理（`auto_variety_weeks()`）のあとに印を覚える（`remember_history_check(weeks=True)`）。2分後の定期確認で同じ処理をもう一度動かさない。フルバックアップの集約（`browser_import.py`・`core.py`）はCodexの担当。
+- **指摘9**（`site777_browser.py`・`assets/site777_waiting.js`）：`REMOVE_WAITING_JS` が消すときに `window.__site777WaitingDone=true` を立て、`site777_waiting.js` はこの印があれば出さない。遅れて動いた `waiting_card` が、`overlay_failed` で消した直後にカードを入れ直すことがなくなる（ページが替われば印も消えるので、次のページでは出る）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 0時を過ぎたら定期確認が動き直す | 済（コード） | `test_the_periodic_check_runs_again_after_midnight_and_spares_open_captures`（印に `jst_today()` を含む） |
+| 今日の途中の月曜で週表を作らず、翌日にそろった月曜で作る | 済 | `test_variety_weeks_do_not_use_today_while_it_may_be_half_captured`（9/10台の月曜 → 作らない、翌日 → 10機種で作る） |
+| 取り込み窓が開いている間は週表を作らない・理由が変われば出し直す・閉じた後に2分後の重複なし | 済（コード） | 同上の試験（`capture_open('meruhen')`・`(start, reason)`・`remember_history_check(weeks=True)`） |
+| 消した待機カードが入れ直されない | 済 | `node database_android/tool/test_site777_waiting_done.mjs`（本物の `site777_waiting.js` と `REMOVE_WAITING_JS` を模擬ページで実行） |
+| 関係する試験 | 済 | `TZ=JST-9` で `tests.test_event_history`・`tests.test_saiwaichou_history` 47件、`tests.test_site777_browser` 18件 成功。PC全試験の結果は下に追記 |
+| 実PCアプリで0時をまたいで顔文字が入る | 未確認 | 12/3 0時以降に、利用者のPCの記録（ログ欄「長町南の週表に顔文字を自動で入れました」）で確かめる |
+| 全体ゲート・送信 | 未 | Codex の修正と合わせて1回で行う（上の決まり） |
+- PC全試験：`cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests` 1,274件成功（約346秒）。Flutter・画面試験・全体ゲートは未実行（Codexの修正と合わせて送る前に流す）。

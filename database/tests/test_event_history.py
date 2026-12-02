@@ -476,7 +476,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_the_app_inserts_faces_when_the_last_meruhen_window_closes(self):
         app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
-        start = app.index('def auto_variety_weeks():')
+        start = app.index('def auto_variety_weeks(')
         self.assertIn('faces = auto_insert_faces(db)', app[start:start + 3000])
         self.assertIn("{'nagamachiminami'} if faces", app[start:start + 3000])
 
@@ -486,11 +486,27 @@ class HistoryTests(unittest.TestCase):
         app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
         check = app[app.index('def daily_check():'):app.index('def daily_on_start():')]
         self.assertIn('auto_history_check()', check)
-        guard = app[app.index('def auto_history_check():'):app.index('def auto_variety_weeks():')]
+        guard = app[app.index('def auto_history_check():'):app.index('def auto_variety_weeks(')]
         self.assertIn("DATA_DIR / 'database.sqlite3'", guard)
         self.assertIn('time.time() - stamp < QUIET_SECONDS', guard)
-        self.assertIn('stamp == auto_history_stamp[0]', guard)
-        self.assertIn('auto_variety_weeks()', guard)
+        self.assertIn('history_check_key(stamp, weeks) == auto_history_stamp[0]', guard)
+        self.assertIn('auto_variety_weeks(weeks=weeks)', guard)
+
+    def test_the_periodic_check_runs_again_after_midnight_and_spares_open_captures(self):
+        # 2026-12-02 レビュー指摘1：23:30〜23:59 に長町南の取り込みが終わると、その日は「今日」で顔文字を入れず、
+        # 更新時刻だけを覚えたので、0時を過ぎてもDBが書かれるまで動き直さなかった。印に日本時間の日付を含める。
+        # 指摘2：取り込み窓が開いている間（途中）は幸町の週表を作らない。窓が閉じたら作る（印に含めて動き直す）。
+        # 指摘8：窓が閉じたときの後処理のあと、2分後の定期確認で同じ処理を繰り返さない。
+        app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+        key = app[app.index('def history_check_key('):app.index('def remember_history_check(')]
+        self.assertIn('return (stamp, jst_today(), weeks)', key)
+        guard = app[app.index('def auto_history_check():'):app.index('def auto_variety_weeks(')]
+        self.assertIn("weeks = not capture_open('meruhen')", guard)
+        self.assertIn('remember_history_check(weeks)', guard)
+        body = app[app.index('def auto_variety_weeks('):app.index('def auto_variety_weeks(') + 4000]
+        self.assertRegex(body, r'if weeks:\s+created, held = auto_create_variety_weeks\(db\)')
+        self.assertIn('(start, reason) not in reported_variety_holds', body)
+        self.assertRegex(app, r"if source == 'meruhen':\s+auto_variety_weeks\(\)\s+remember_history_check\(weeks=True\)")
 
     @staticmethod
     def _saved_faces(path):

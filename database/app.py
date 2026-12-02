@@ -1172,6 +1172,7 @@ def main():
             if not still_open:
                 if source == 'meruhen':
                     auto_variety_weeks()
+                    remember_history_check(weeks=True)  # 2分後の定期確認で同じ処理をもう一度動かさない（レビュー指摘8）
                 if source == 'pscube':
                     deferred = forward_gate.flush()
                     if deferred is not None:
@@ -1187,26 +1188,39 @@ def main():
     reported_variety_holds = set()
     auto_history_stamp = [None]
 
+    def history_check_key(stamp, weeks):
+        """定期確認が覚える印。本体DBの更新時刻だけでなく、日本時間の日付と週表を作ったかも含める（2026-12-02 レビュー指摘1：
+        23:30〜23:59 に長町南の取り込みが終わると、その日は「今日」なので顔文字を入れず、更新時刻だけを覚えたため、
+        0時を過ぎてもDBが書かれるまで動き直さず、その日の顔文字が入らなかった）。"""
+        from event_history import jst_today
+        return (stamp, jst_today(), weeks)
+
+    def remember_history_check(weeks):
+        try:
+            auto_history_stamp[0] = history_check_key((DATA_DIR / 'database.sqlite3').stat().st_mtime, weeks)
+        except OSError:
+            pass
+
     def auto_history_check():
         """取り込み窓を閉じたときの後処理（auto_variety_weeks）が動かなかったときの保険。1分ごとの定期確認から呼ぶ
         （起動直後の1回目を含む）。本体DBが前回から変わり、2分書かれていなければ動かす。
         2026-12-02：人間認証待ちで止まった長町南の窓が「開いている」扱いで残り、データはそろったのに後処理が動かず、
-        12/1の顔文字が入らなかった（利用者「直す」）。週表の自動作成も顔文字の自動入力も、済んだものは変えない。"""
+        12/1の顔文字が入らなかった（利用者「直す」）。週表の自動作成も顔文字の自動入力も、済んだものは変えない。
+        メルヘンの取り込み窓が開いている間は、幸町の週表は作らない（取り込みの途中で作ると、残りを取り込んでも直らない。
+        レビュー指摘2）。窓が閉じたときの後処理で作る。顔文字は機種ごとに台数がそろった分だけなので、開いていても入れる。"""
         from daily_learning_runtime import QUIET_SECONDS
         path = DATA_DIR / 'database.sqlite3'
         try:
             stamp = path.stat().st_mtime
         except OSError:
             return
-        if stamp == auto_history_stamp[0] or time.time() - stamp < QUIET_SECONDS:
+        weeks = not capture_open('meruhen')
+        if history_check_key(stamp, weeks) == auto_history_stamp[0] or time.time() - stamp < QUIET_SECONDS:
             return
-        auto_variety_weeks()
-        try:
-            auto_history_stamp[0] = path.stat().st_mtime  # 自分で書いた分では動き直さない
-        except OSError:
-            auto_history_stamp[0] = stamp
+        auto_variety_weeks(weeks=weeks)
+        remember_history_check(weeks)  # 自分で書いた分では動き直さない
 
-    def auto_variety_weeks():
+    def auto_variety_weeks(weeks=True):
         """メルヘンの取り込み窓がすべて閉じたら、幸町のバラエティの週表を自動で作る（2026-12-01 利用者「取り込んだら自動で
         作られるように」、event_history.auto_create_variety_weeks）。作ったらログ欄に出し、共有用ファイルを書き出し、
         開いている幸町の週表の窓を読み直す。確認が要る週は作らず、理由を1回だけ出す。失敗しても取り込みの後処理は止めない。"""
@@ -1214,7 +1228,8 @@ def main():
         try:
             db = Store(DATA_DIR / 'database.sqlite3')
             try:
-                created, held = auto_create_variety_weeks(db)
+                if weeks:
+                    created, held = auto_create_variety_weeks(db)
             finally:
                 db.close()
         except Exception as error:  # noqa: BLE001 - 週表の自動作成の失敗で日次学習の起動を止めない
@@ -1234,8 +1249,9 @@ def main():
         for start, lineup, count in created:
             tell(f'幸町のバラエティの週表（{start}の週、分類日{lineup}・{count}機種）を自動で作りました。\n')
         for start, reason in held:
-            if start not in reported_variety_holds:
-                reported_variety_holds.add(start)
+            # 同じ週でも理由が変われば出し直す（レビュー指摘2：「8割未満」のあと「3台以上」に変わっても黙っていた）
+            if (start, reason) not in reported_variety_holds:
+                reported_variety_holds.add((start, reason))
                 tell(f'幸町のバラエティの週表（{start}の週）は自動で作りませんでした：{reason}。'
                      '確かめてから「幸町のバラエティ履歴」の「バラエティの週表を作成」で作ってください。\n')
         if created or faces:

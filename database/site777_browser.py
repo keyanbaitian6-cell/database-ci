@@ -318,7 +318,10 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
 # このカードはPCと話さず（ボタンも無い）、取り込みの時刻・動きは今までと同じ。読み込みの途中は、pywebview の
 # evaluate_js は使えない（pywebview の部品がまだ無く、空の答えになる。実 WebView2 で確認）ので、そのまま実行する run_js で入れる。
 WAITING_DELAY = 1.5
-REMOVE_WAITING_JS = "document.getElementById('database-site777-waiting')?.remove();"
+# 消すときは、このページではもう出さない印も立てる（2026-12-02 レビュー指摘9：遅れて動いた waiting_card が、
+# overlay_failed で消した直後にカードを入れ直し、秒数を数え続けた）。印は site777_waiting.js が見る。
+REMOVE_WAITING_JS = ("window.__site777WaitingDone=true;"
+                     "document.getElementById('database-site777-waiting')?.remove();")
 
 
 def waiting_card(window, layout, log=None, *, delay=WAITING_DELAY, wait=time.sleep, spawn=None, script=None):

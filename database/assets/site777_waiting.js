@@ -5,7 +5,7 @@
 (() => {
   const u=new URL(location.href);
   if(u.hostname!=='m.site777.jp' || !/^\/f\/D(?:0300|2300|3300|4300)\.do$/.test(u.pathname) ||
-     u.searchParams.get('pmc')!=='04034001' || u.searchParams.get('urt')!=='2000' || !document.body ||
+     u.searchParams.get('pmc')!=='04034001' || u.searchParams.get('urt')!=='2000' || !document.body || window.__site777WaitingDone ||
      document.getElementById('database-site777') || document.getElementById('database-site777-waiting')) return false;
   const {card,mount}=databaseCaptureCard({id:'database-site777-waiting',layout:window.__site777Layout||{}});
   const text=document.createElement('div');

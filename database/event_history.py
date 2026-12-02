@@ -48,17 +48,25 @@ def save_entries(db, location, base, group, entries):
 AUTO_VARIETY_WEEKS = 2
 
 
-def auto_create_variety_weeks(db, location=SAIWAI_STORE):
+def jst_today():
+    return datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+
+
+def auto_create_variety_weeks(db, location=SAIWAI_STORE, *, today=None):
     """戻り値は (作った週 [(週開始日, 分類日, 機種数)], 作らなかった週 [(週開始日, 理由)])。記録が足りない週は
-    次の取り込みで見直すので、どちらにも入れない。"""
+    次の取り込みで見直すので、どちらにも入れない。
+    today（既定は日本時間の今日）以降の日は使わない（2026-12-02 レビュー指摘2：月曜の夜、取り込みの途中〔前週比8割台〕で
+    定期確認が動くと、その途中の月曜を分類日にして週表を作り、残りを取り込んでも作り直さなかった）。"""
     if location != SAIWAI_STORE:
         raise ValueError('週表の自動作成は幸町だけです。')
+    if today is None:
+        today = jst_today()
     base = saiwaichou_base()
     raw = store_edits(db.history_edits_raw(), location)
     current = clean_edits(raw, base)[0]
     existing = {w['week'] for w in current['weeks']} | {w['from'] for w in materialize(base, raw)[0]}
     records = [dict(store=s, day=d, machine=m, rack=r) for s, d, m, r in db.db.execute(
-        'SELECT store,day,machine,rack FROM days WHERE store=?', (location,))]
+        'SELECT store,day,machine,rack FROM days WHERE store=? AND day<?', (location, today))]
     if not records:
         return [], []
     latest = date.fromisoformat(max(r['day'] for r in records))
@@ -104,7 +112,7 @@ def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM, today=None):
     if location != STORE:
         raise ValueError('顔文字の自動挿入は長町南だけです。')
     if today is None:
-        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+        today = jst_today()
     latest = db.db.execute('SELECT MAX(day) FROM days WHERE store=? AND day<?', (location, today)).fetchone()[0]
     if latest is None:
         return {}
