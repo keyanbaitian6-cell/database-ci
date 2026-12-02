@@ -5960,3 +5960,23 @@
 | この完了まとめのGitHub反映 | 未実施 | 手元保存・ローカルコミットのみ。追加pushなし |
 - 追記（Claude、12/2）：上の「P’s CUBE同期の初回失敗1件（原因未確定）」は、Claudeの手元でも同じ試験（`全期間バックアップは既存PCで読み込み可能で…`）が同じ形で落ちた。`test_pscube_cloud_sync.mjs:590` は環境変数 `PYTHON` が無いと `python` を呼び、このPCの `python` はMicrosoft Storeの入口（終了コード9009）なので失敗する。`PYTHON=database/.venv/Scripts/python.exe` を指定すると50件すべて成功した。試験の環境の問題で、Geminiの修正による失敗ではない。全体ゲートは `PYTHON` を渡すので落ちない。正本CI [46878982634](https://github.com/imakurudev-eng/database/actions/runs/46878982634) は21時台の確認時点で `pc (ubuntu-latest, UTC)` 成功、`pc (windows-latest, UTC)`・`full` は実行中。
 - 追記（Claude、12/2 夜）：**利用者が Google のスクリプト2本（`meruhen_cloud_sync.gs`・`pscube_cloud_sync.gs`、版 `1f34387b136e`）を貼り替えた**（利用者の報告「2本張り替えた」。AIは Google 側を直接は確かめていない）。2本とも履歴方式の設定行（`MERUHEN_HISTORY_VIEWER = true`・`PSCUBE_HISTORY_VIEWER = true`）が true のままの版であることは、Claude が貼る前に確かめた。`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs` は版の数字だけの変更なので貼り替えていない（不要）。反映の確かめ方：次の同期のあと、閲覧ページの「更新・差枚の取得状況」の診断で「Google処理の版：1f34387b136e」と出ること（未確認）。
+
+<!-- 2026-12-02 Claude：以下の2節は、正本の一時ブランチ cloud/20261129-viewer-fixed-columns（4a82e7d）にだけあった Codex の記録を、利用者「移して消して」により原文のまま移した。コードは同じ内容が d603531 として main に入っている（4fb6c99 と machine_sections.dart・test_viewer_fixed_columns_browser.mjs の差分なしを確認）。移したあと、この一時ブランチは消した。 -->
+
+## 2026-11-29 夜 Codex　ブラウザ版の台番号と機種名を横スクロール時に固定
+
+- 依頼：iPhoneの閲覧ページの「バラエティ」で、右端までスクロールすると台番号だけが残り、機種名が分からなくなる。全ブラウザの機種別・バラエティの閲覧で、台と機種を見失わないようにする。
+- 基準：正本 `origin/main` は `1100513`、`database-ci/main` は `914b32c`。前者を含む後者からクラウド引き渡し用の `cloud/20261129-viewer-fixed-columns` を作成。実装と再発試験は `4fb6c99`。
+- 原因と修正：`database_android/lib/machine_sections.dart` の `MachineDataTable` は台番号を固定側に置き、機種列を数値列と同じ横スクロール側に置いていた。Web共通の固定側に機種列の見出し・各台のセル・平均行の空欄を移した。バラエティと全機種の台一覧（機種で絞った状態も含む）に適用。機種ごとのページでは上部の機種名と固定の台番号で確認できる。行高36・台番号66・機種124、交互の背景色、印、数値・並べ方、台詳細への遷移を継承。Androidアプリは既存の表の構成。
+- 再発試験：`node tool/test_viewer_fixed_columns_browser.mjs` を実ビルドのステージに対して Chromium・Firefox・WebKit で成功。合成データで 320/393px のバラエティ・全機種と、393px の機種別（各エンジン5画面）。G数から点数が見える位置まで送り、台番号・機種名の行の位置、台詳細への遷移、単一機種ページの見出しの位置を確認。修正前の公開版 `d043010` では同試験が右端の601番台の行に機種名が無いことを検出して失敗。Chromiumの393pxタッチ入力でもバラエティの横スワイプと台詳細への遷移を確認。iPhone実機は未確認。
+- 全体確認：`CHECK_JS_JOBS=2 bash database_android/tool/check_before_build.sh`。PC 1,236件の初回は仮想ディスプレイ未起動で Tk が接続できず失敗した。Xvfb `:102` を保持した同じ実行セッションで `python -m unittest discover -s tests` を再実行し、1,236件成功。UTC日付試験31件・Flutter927件・解析（情報34件、エラーと警告0）・閲覧ビルド・閲覧と共有のステージは成功。確認ログはクラウドの `/workspace/.cloud-setup/machine-columns-gate/`。
+- 閲覧公開物：`tool/stage_viewer.py` を通した出力を公開中の `d043010` と照合。実データのシードとイベント履歴JSONは公開物から除外済み。ライセンス一覧の改行や掲載順の差を除くと公開ファイルの差分は `main.dart.js` だけ。ステージとGitHubの公開用Gitオブジェクトのハッシュ一致を確認。
+- 初回の画面試験では別エンジンの導入時にPlaywrightが既存のChromiumキャッシュを掃除した影響で、共有カレンダー検証・閲覧カレンダー照合・日別キャッシュ照合の3ファイルが起動失敗。Chromiumを復元して同じステージで3ファイル成功。別に `test_viewer_parts.mjs` でNodeの試験ランナーから一過性の結果デコードエラーが出た。同じ `node --test` の単独再実行で18件成功。修正コードを変えず、Xvfbと復元済みブラウザで全体ゲートを再実行。
+- 最終の全体ゲート（`/workspace/.cloud-setup/machine-columns-gate-final/`）は **ALL PASSED**。PC 1,236件・UTC 31件・Flutter 927件・解析・閲覧ビルドと両ステージ・JS/ブラウザ101ファイル成功。最終ステージの `main.dart.js` は3エンジンで確認したステージとバイト一致（SHA-256 `88634ac8a3e1e71c4a0e6dd8bc70dc7b0f1c48ac937017718a5c6ca1705b1ca8`）。
+- Web公開：`keyanbaitian6-cell/database-viewer` の main を `d043010` から `aec01cd` に非強制更新。Pages [46275436026](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/46275436026) は対象コミットで成功。公開先は https://keyanbaitian6-cell.github.io/database-viewer/ 。リリース時にクラウドのネットワークからGitHub・Pagesへの直接接続がHTTP 503になり、公開ファイルの直接再取得は確認中。
+- 引き渡し：`git push origin HEAD:refs/heads/cloud/20261129-viewer-fixed-columns` はクラウドからの接続がHTTP 503で止まった。正本の一時ブランチへの送信の代わりに、基準 `914b32c` 以降の修正と記録を `/workspace/outputs/20261129-viewer-fixed-columns.bundle` に保存。公開処理の `build`・`deploy` は GitHub コネクターでともに成功を確認。公開URLのファイルはクラウドからのHTTP 503で直接照合できず。
+
+### 2026-11-30 Codex　配信内容の照合とソース引き渡し
+
+- 通常の公開URLから `main.dart.js` を取り直し、`cmp` で検証済みの公開ステージとバイト一致を確認。GitHub Pages [46275436026](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/46275436026) は `aec01cd` で成功のまま。再公開は不要。
+- 11/30 11:58 JSTの正本は `1100513`、`database-ci/main` は `0b54c73`。どちらも列固定の `4fb6c99` は未取り込み。基準 `914b32c` 以降に入った8件はPCの取り込み関連と誕生日データで、`machine_sections.dart` と再発試験には変更がない。誕生日を含む閲覧版を作る際は、正本の `cloud/20261129-viewer-fixed-columns` から `4fb6c99` を最新ソースへ取り込み、両方の変更を含む版をビルド・確認する。今回のクラウド引き渡しは検証済みのコードとこの記録。
