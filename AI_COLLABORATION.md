@@ -571,3 +571,20 @@
 | 公開URLライブ配信照合・ブラウザ確認 | 済 | 更新10/10 HTTP 200・SHA-256一致、非公開4パス HTTP 404、`SHARE_PUBLIC_URL` `test_share_viewer_browser.mjs` PASS、公開URL 393px で参考メモ表示確認 |
 | 自動分割ツール＋単体試験＋初回11月分割・INDEX生成 | 済 | `test_ai_collaboration_split.py` 4件 OK（全体ゲート内 PC 1,304件にも含む）、11月3ファイル＋`INDEX.md` 生成・無欠損検算済 |
 | 正本 `imakurudev-eng/database` への push | 保留 | 並行中の Claude `876d96e`・Codex 指摘4とまとめて送るため手元コミットのみ（共有カレンダーWeb公開は完了） |
+
+### 2026-12-03 Codex：指摘4の書き出し一時ファイルを起動時に片付ける
+
+- 依頼：`DATABASE_REVIEW_20261203.md` の指摘4を修正する。作業開始時の基準は `8c706c5`。Claude の指摘1〜3の共有記録とコミット `876d96e` を確認してから `database/app.py` に追加した。
+- 変更ファイル：`database/file_io.py`、`database/app.py`、`database/tests/test_file_io_cleanup.py`、`AI_COLLABORATION.md`（この節）。
+- `database/file_io.py`：直下の通常ファイルで、名前が `.〈元の名前〉.json-〈a-z・0-9・_ の8文字〉.tmp` に一致し、更新から1時間を超えたものを削除する。ほかのプロセスが先に移動・削除したものは件数に入れない。読み取り・削除で失敗した分は続行し、必要な情報を手元の `errors.log` に残す。
+- `database/app.py`：起動時にバックグラウンドで1回、手元の `database/data` と `pscube_import.sync_folder(DATA_DIR)` が返す同期先を片付ける。同期先が `None` なら手元だけを処理する。1件以上消した場合は、合計を画面のログ欄に1行出す。
+- 試験は `database` で専用の `.venv/Scripts/python.exe` を使用した。起動前に `TZ=JST-9` を設定し、UTCとの差が `+09:00` であることを実測した。
+
+| 要件 | 結果（済・失敗・未確認） | 証拠 |
+|---|---|---|
+| 古い一時ファイルだけを削除し、1時間以内のファイル・本体・別名・下の階層を保護する | 済 | `-B -m unittest discover -s tests -p test_file_io_cleanup.py` 7件。1時間ちょうど、未作成・読み取り不可のフォルダ、削除不可でもほかを続行する場合を含む。 |
+| 起動時に1回だけ実行し、件数を1行表示する。同期先なしなら手元だけを処理する | 済 | 新規試験で同期先 `None` と2フォルダの合計を確認。`-B -m unittest discover -s tests -p test_app_startup.py` 3件成功。一時フォルダと非表示Tkを使い、`.venv/Scripts/python.exe -B -` で起動確認1件。2フォルダから1個ずつ削除し、最近の一時ファイルと試験用の設定が残り、ログが1行だけ出た。 |
+| PC全試験 | 済（1,351件を分割確認） | `-B -m unittest discover -s tests` は1,328件成功、制限環境でローカルGitの準備18件とGit Bashの起動5件が失敗。通常のWindows環境で `-p test_push_ci.py -k PushTests` の18件と `-p test_project_python.py -k InterpreterSelectionTests` の7件が成功（後者は同じシェルで動く2件の再確認を含む。両コマンドとも `-B -m unittest discover -s tests` で実行）。 |
+| 実際の同期フォルダの一時ファイルが消えたか | 未確認（次の起動のあと） | 今回の試験は一時フォルダを使用した。この修正は `database/start.cmd` でPCアプリを起動し直してから効く。 |
+
+- 対象サイトへの接続、本体DB・Cookie・実際の設定への変更、実際の一時ファイルの削除、日次学習の保護対象の閲覧、EXE・APK作成、GitHubへの送信は行っていない。並行作業の差分を含めず、この節と `app.py` の自分の差分だけを部分ステージした。

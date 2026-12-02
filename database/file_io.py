@@ -2,8 +2,16 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import tempfile
+import time
+
+import error_log
+
+
+_ATOMIC_JSON_TEMP = re.compile(r'\..*\.json-[a-z0-9_]{8}\.tmp', re.DOTALL)
 
 
 @contextmanager
@@ -27,6 +35,47 @@ def atomic_copy(source, destination):
     with Path(source).open('rb') as source_file, atomic_writer(destination, binary=True) as out:
         shutil.copyfileobj(source_file, out)
     return Path(destination)
+
+
+def remove_stale_temp_files(folder, *, older_than=3600, now=None, log_dir=None):
+    """直下に残った古いJSON書き出し用の一時ファイルを消し、消した数を返す。"""
+    cutoff = (time.time() if now is None else now) - older_than
+    removed = 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not _ATOMIC_JSON_TEMP.fullmatch(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                        os.unlink(entry.path)
+                        removed += 1
+                except FileNotFoundError:
+                    # 別の窓が書き出しや片付けを終えた場合は数えない。
+                    pass
+                except OSError as error:
+                    if log_dir is not None:
+                        error_log.record(log_dir, 'file_io.temp_cleanup', error)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        if log_dir is not None:
+            error_log.record(log_dir, 'file_io.temp_cleanup', error)
+    return removed
+
+
+def cleanup_export_temp_files(data_dir, sync_folder):
+    """PCの起動時に手元と同期先を片付け、削除数を合算する。"""
+    removed = remove_stale_temp_files(data_dir, log_dir=data_dir)
+    try:
+        folder = sync_folder(data_dir)
+    except OSError as error:
+        error_log.record(data_dir, 'file_io.temp_cleanup.sync_folder', error)
+        return removed
+    if folder is not None and Path(folder) != Path(data_dir):
+        removed += remove_stale_temp_files(folder, log_dir=data_dir)
+    return removed
 
 
 def write_notice(path, message):

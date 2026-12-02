@@ -21,6 +21,7 @@ import input_versions
 import pscube_import
 from event_calendar import PscubeEvents, open_event_calendar
 from event_history import open_event_history as show_event_history, auto_create_variety_weeks, auto_insert_faces
+from file_io import cleanup_export_temp_files
 from machine_list import build_machine_list_tab
 from variety_rainbow import build_variety_tab
 from output_worker import OutputWorker, refresh_outputs
@@ -2560,6 +2561,22 @@ def main():
         from daily_learning_runtime import trace
         trace(DATA_DIR, f'PCアプリを起動しました（版 {source_version()}）')
     note_app_start()
+
+    removed_temp_files = 0
+
+    def cleanup_temp_files():
+        nonlocal removed_temp_files
+        removed_temp_files = cleanup_export_temp_files(DATA_DIR, pscube_import.sync_folder)
+
+    def report_temp_cleanup():
+        if temp_cleanup.is_alive():
+            root.after(200, report_temp_cleanup)
+        elif removed_temp_files:
+            tell(f'書き出しの途中で残った一時ファイルを{removed_temp_files}個片付けました。\n')
+
+    temp_cleanup = threading.Thread(target=cleanup_temp_files, name='export-temp-cleanup', daemon=True)
+    temp_cleanup.start()
+    root.after(200, report_temp_cleanup)
     root.after(0, refresh_bulk_rows)  # 前の親画面に残った取り込み窓を、日次学習の起動時確認より先に引き継ぐ
     root.after(5_000, forward_on_start)
     root.after(5_000, daily_on_start)
