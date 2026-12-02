@@ -84,6 +84,10 @@ def backup_after_close(session, data_dir, log, window_id=None):
     except Exception as error:  # noqa: BLE001 - 書き出せなくてもDBへの保存は済んでいる
         log.write('backup_after_close_failed', error=type(error).__name__)
         note = f'バックアップに失敗（取り込みは保存済み）：{type(error).__name__}'
+    finally:
+        leave = getattr(session, '_leave_windows', None)
+        if leave is not None:
+            leave()  # 書き出しの前に失敗しても、ほかの窓に「開いている窓」と数えられたまま残さない
     if note:
         write_notice(notice_path(data_dir, BACKUP_NOTE_NAME, window_id),
                      f'{note}。本体の「バックアップ・同期」で状態を確かめてください（サイトへ戻る必要はありません）')
@@ -454,7 +458,16 @@ def run(data_dir, start_url=START_URL, window_id=None):
                 session._check_hidden_wait()
             except Exception as error:  # noqa: BLE001 - 待機知らせで監視を止めない
                 log.write('hidden_wait_check_failed', error=type(error).__name__)
+            publish()
 
+    def publish():
+        # ほかの窓が閉じるときに「まだ取り込み中の窓があるか」を見られるよう、この窓の状態を残す（2026-12-03 指摘3）。
+        try:
+            session._publish_window()
+        except Exception as error:  # noqa: BLE001 - 状態を残せなくても取り込みは続ける
+            log.write('window_state_failed', error=type(error).__name__)
+
+    publish()
     threading.Thread(target=watch_finished, daemon=True).start()
     log.write('start')
     # pywebview の初期設定はシークレットモード（閉じるとCookieが消える）なので、

@@ -52,6 +52,9 @@ REASON_LABELS = {
 # 前回どこまで取り込んだかが分からなかった）。窓を開いたとき、カードに案内を出し、残りの日を選んでおく。
 LAST_RUN_NAME = 'site777-last-run.json'
 BACKUP_DUE_NAME = 'site777-backup-due.json'
+# 開いている窓ごとの状態（プロセスと、自動取り込みが動いているか）。閉じる窓が、ほかの窓がまだ取り込み中かを見る
+# （2026-12-03 レビュー指摘3：窓を3〜4つ使うと、閉じるたびにバックアップと Google への書き出しを窓の数だけ繰り返していた）。
+WINDOWS_FOLDER = 'site777-windows'
 # 機種ごとの途中の記録を残す日数（今の営業日から。サイトが見せる8日分より長く取る。2026-11-08）。
 STAGING_KEEP_DAYS = 14
 # この回転数に満たない台（0Gを含む）は取り込まない（2026-11-10 利用者「0ゲーム、500g未満の台については取り込まない」）。
@@ -67,6 +70,57 @@ MAX_GRAPHLESS = 1
 def graphless_limit(racks):
     """1機種でグラフなしにしてよい台数。[racks] はその機種の表の台数。"""
     return max(MAX_GRAPHLESS, int(racks) // 2)
+
+
+def _window_alive(state):
+    from meruhen_bulk_registry import process_birth
+    try:
+        pid, birth = int(state['pid']), state['birth']
+    except (KeyError, TypeError, ValueError):
+        return False
+    try:
+        return birth is not None and process_birth(pid) == birth
+    except OSError:
+        return True  # 照会の失敗は終了扱いにしない（メルヘンの一括の台帳と同じ）
+
+
+def open_windows(data_dir, exclude=None):
+    """開いているサイトセブンの窓の {窓の名前: 状態}。プロセスが終わった窓のファイルは消す（強制終了で残った分）。"""
+    found = {}
+    folder = Path(data_dir) / WINDOWS_FOLDER
+    try:
+        paths = list(folder.glob('*.json'))
+    except OSError:
+        return found
+    for path in paths:
+        if path.stem == exclude:
+            continue
+        try:
+            state = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue  # 書きかけ・読めないファイルは数えない
+        if not isinstance(state, dict):
+            continue
+        if _window_alive(state):
+            found[path.stem] = state
+        else:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return found
+
+
+def backup_left_due(data_dir):
+    """書き出しの印が残っていて、開いている窓が1つも無いか（親画面の保険。最後の窓が書かずに終わったとき）。"""
+    return (Path(data_dir) / BACKUP_DUE_NAME).is_file() and not open_windows(data_dir)
+
+
+def clear_backup_due(data_dir):
+    try:
+        (Path(data_dir) / BACKUP_DUE_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
 # 同じDB（pscube.sqlite3）へほかの窓・PC本体が書いている間、待つ秒数（既定の5秒から延ばした。2026-11-13）。
 DB_WAIT = 30.0
 _low_thread_lock = threading.Lock()
@@ -208,6 +262,10 @@ class Session(Bridge):
         self._stage = None
         # 窓を閉じたあとに書き出す分がある（1機種でも保存した、または前の窓で書き出しに失敗した）。_backup_after_close が見る。
         self._backup_due = self._backup_due_path().is_file()
+        # 窓の状態のファイル（WINDOWS_FOLDER）に最後に書いた「取り込み中か」。None はまだ書いていない・閉じた。
+        self._published = None
+        self._closing = False
+        self._window_file_lock = threading.Lock()
         # 自動の再開（RESUME_DELAY 秒後）。_resume_at は monotonic の時刻、_resume_plan は再開する日・範囲・向き・理由、
         # _resume_count は取り込みが進まないまま続けて再開した回数、_resume_serial は再開のたびに増やす番号
         # （記録用。2026-11-08 からカードはこれで読み込み直しの回数を戻さない。再開1回につき読み込み1回）。
@@ -241,6 +299,41 @@ class Session(Bridge):
                 self._backup_due_path().unlink(missing_ok=True)
         except OSError:
             pass
+
+    def _window_state_path(self):
+        name = self._window_id or f'pid{os.getpid()}'
+        return self._folder / WINDOWS_FOLDER / f'{name}.json'
+
+    def _capturing(self):
+        """自動取り込みが動いている、または止まって3分後の自動の再開を待っている。対象外への移動・停止ボタンなど、
+        自動で再開しない止まり方では False（その窓を待つと、誰も書き出さないまま残るため。2026-12-03 指摘3）。"""
+        return bool(self._enabled or self._resume_at is not None)
+
+    def _publish_window(self):
+        """この窓の状態のファイルを、変わったときだけ書く（site777_browser.run の見張りが0.5秒ごとに呼ぶ）。"""
+        from meruhen_bulk_registry import process_birth
+        with self._window_file_lock:
+            capturing = self._capturing()
+            if self._closing or capturing == self._published:
+                return
+            try:
+                path = self._window_state_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self._write(path, {'pid': os.getpid(), 'birth': process_birth(os.getpid()), 'capturing': capturing,
+                                   'at': self._now().isoformat(timespec='seconds')})
+            except OSError:
+                return  # 次の見張りで書き直す
+            self._published = capturing
+
+    def _leave_windows(self):
+        """窓を閉じた。ほかの窓から「開いている窓」に数えられないよう、状態のファイルを消す（以後は書かない）。"""
+        with self._window_file_lock:
+            self._closing = True
+            self._published = None
+            try:
+                self._window_state_path().unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _prune_staging(self):
         """もう取り込めない古い日の、機種ごとの途中の記録（site777-staging/日付-機種.json）を消す（2026-11-08。
@@ -1222,9 +1315,18 @@ class Session(Bridge):
     def _backup_after_close(self):
         """窓を閉じたあとに1回だけ呼ぶ（site777_browser.run）。1機種でも保存していれば、バックアップ・閲覧用ファイルを
         書き出す。保存中の処理があれば終わるのを待つ。書き出しに失敗してもDBへの保存は済んでいる（印を残し、次に閉じたときにまた書く）。
-        戻り値：失敗したときの文（親画面のログ欄に出す）。成功・書き出す分が無いときは None。"""
+        戻り値：失敗したときの文（親画面のログ欄に出す）。成功・書き出す分が無いときは None。
+        ほかの窓がまだ取り込み中なら書かずに印だけ残し、最後に閉じる窓が1回だけ書く（2026-12-03 指摘3。窓を3〜4つ
+        使うと、閉じるたびに約54MBの書き出しを窓の数だけ繰り返し、最後の窓が閉じてから41〜56秒かかっていた）。
+        その窓が書かずに終わったとき（強制終了など）は、親画面が印を見て書く（app.py の site777_backup_note）。"""
         with self._work_lock:
+            self._leave_windows()
             if not self._backup_due and not self._backup_due_path().is_file():
+                return None
+            others = sorted(name for name, state in open_windows(self._folder).items() if state.get('capturing'))
+            if others:
+                self._set_backup_due(True)
+                self._log.write('backup_deferred', windows=len(others))
                 return None
             try:
                 store = self._store_factory(self._db_path)

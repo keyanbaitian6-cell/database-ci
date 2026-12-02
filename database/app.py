@@ -1420,6 +1420,7 @@ def main():
     bulk_shown = {}
     bulk_labels = []  # 表示順に保持し、状態が変わった行だけを書き換える
     bulk_timer = [None]  # 状態表示の更新の予約（1つだけ）
+    bulk_auth_hold = meruhen_bulk.AuthHold()  # 残った窓がすべて人間認証待ちのまま5分たったか（2026-12-03 指摘1）
     bulk_starting = False
     bulk_launch_timer = [None]
     bulk_slots = [None]
@@ -1473,6 +1474,9 @@ def main():
                         bulk_launch_timer[0] = root.after(meruhen_bulk.LAUNCH_INTERVAL_MS, open_next)
                         scheduled = True
                         return
+            except meruhen_bulk.LeftoverWindows as exc:
+                # 前の晩の窓が残ったまま次の晩に押すと、残りの5窓が前の晩の日で開いていた（2026-12-03 指摘2）。
+                tell(f'{exc}\n')
             except (OSError, sqlite3.Error) as exc:
                 tell(f'一括取り込みの起動を続けられませんでした：{exc}\n')
             finally:
@@ -1500,6 +1504,7 @@ def main():
         rows = list(bulk_launcher.rows())
         while len(bulk_labels) > len(rows):
             bulk_labels.pop().destroy()
+        waiting = []  # 開いている窓の (窓ID, 名前, 状態)
         for index, window in enumerate(rows):
             active = active or not window.closed
             try:
@@ -1522,6 +1527,19 @@ def main():
                 logbox.insert('end', line + '\n')
                 logbox.see('end')
             bulk_shown[window.window_id] = state
+            if not window.closed:
+                waiting.append((window.window_id, window.label, state))
+        # 残った窓がすべて人間認証待ちのまま5分たったら、1回だけ知らせて、保存済みの分を先に書き出す（2026-12-03 指摘1。
+        # 11/29〜12/2 の4晩とも、認証待ちの窓が1つ残っただけで Google への書き出し・週表・日次学習がすべて待っていた）。
+        # 一括の台帳の epoch・completed は変えないので、残った窓があとで閉じたときも、その窓の分は今までどおり書き出す。
+        # 週表・日次学習は、残った窓がまだ保存し得るので、今までどおり窓が閉じるまで待つ。
+        stuck = bulk_auth_hold.check(waiting)
+        if stuck and not daily_closing[0]:
+            logbox.insert('end', f'{"、".join(stuck)}が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・'
+                          'Googleへ書き出します。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を済ませるか、'
+                          '窓を閉じてください。\n')
+            logbox.see('end')
+            schedule_outputs(backup=True)
         if active:
             bulk_timer[0] = root.after(1000, refresh_bulk_rows)
 
@@ -1570,6 +1588,23 @@ def main():
             if note:
                 logbox.insert('end', f'サイトセブン：{note}。\n')
                 logbox.see('end')
+                return
+            # 窓が複数のときは最後に閉じる窓だけが書く（2026-12-03 指摘3）。その窓が書かずに終わった（強制終了など）とき、
+            # 書き出しの印が残り、開いている窓も無ければ、ここで1回書く。
+            try:
+                import site777_session
+                left = site777_session.backup_left_due(DATA_DIR)
+            except Exception as error:  # noqa: BLE001 - 確かめられなくても日次学習の起動は止めない
+                error_log.record(DATA_DIR, 'site777.backup_left', error)
+                return
+            if left:
+                def written(result):
+                    # 窓と同じく、同期先まで書けたときだけ印を消す（失敗・同期フォルダ未設定なら次に閉じたときにまた書く）。
+                    if not result.error and not any('未設定' in n for n in result.value.get('notices', [])):
+                        site777_session.clear_backup_due(DATA_DIR)
+                logbox.insert('end', 'サイトセブン：窓が書き出さずに閉じたため、PC本体でバックアップ・閲覧用ファイルを書き出します。\n')
+                logbox.see('end')
+                schedule_outputs(pscube=True, done=written)
         watch_capture_window(process, 'サイトセブン', lambda: site777_browser.take_finished_message(DATA_DIR, window_id),
                              after_auto=lambda message: save_forward_after('サイトセブン', message),
                              take_stop=lambda: site777_browser.take_stop_message(DATA_DIR, window_id),

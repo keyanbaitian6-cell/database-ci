@@ -10,13 +10,60 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 import uuid
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import browser_import as bi
 from meruhen_bulk_registry import BulkRegistry
 
 LAUNCH_INTERVAL_MS = 2000
+# 残った窓がすべて人間認証待ちのまま、この秒数たったら知らせて、保存済みの分を先に書き出す（2026-12-03 レビュー指摘1）。
+AUTH_HOLD_SECONDS = 300
+# 前の営業日の窓が残っているとき、その日で補充してよいのは、その翌日の3時〜この時刻まで（2026-12-03 レビュー指摘2）。
+REFILL_UNTIL_HOUR = 12
+
+
+class LeftoverWindows(Exception):
+    """前の営業日などの窓が残っていて、今日の分の窓を開けない（押した人への案内の文を持つ）。"""
+
+
+class AuthHold:
+    """一括の窓のうち、開いている窓がすべて人間認証待ちのまま AUTH_HOLD_SECONDS たったかを見張る
+    （2026-12-03 レビュー指摘1）。1窓でも認証待ちで残ると、ほかの窓が保存を終えて閉じても、バックアップ
+    （Google への書き出し）・週表・日次学習がすべて待っていた。11/29〜12/2 の4晩とも、自動で終わらない窓があった。
+    同じ組の窓には1回だけ知らせる。どれかが認証待ちを抜けたら・閉じたら、その組はまた知らせてよい。"""
+
+    def __init__(self, hold=AUTH_HOLD_SECONDS, clock=time.monotonic):
+        self.hold, self.clock = hold, clock
+        self._since = {}
+        self._told = set()
+
+    def check(self, windows):
+        """windows は開いている窓の (窓ID, 名前, 状態) の並び。すべて認証待ちで hold 秒たち、
+        まだ知らせていない組なら、その窓の名前の並びを返す。それ以外は None。"""
+        now = self.clock()
+        open_ids = {window_id for window_id, _, _ in windows}
+        for window_id, _, state in windows:
+            if state == 'auth':
+                self._since.setdefault(window_id, now)
+            else:
+                self._since.pop(window_id, None)
+        for window_id in list(self._since):
+            if window_id not in open_ids:
+                del self._since[window_id]
+        # 認証待ちを抜けた・閉じた窓を含む組は、次に同じ組で止まったときにもう一度知らせる。
+        self._told = {group for group in self._told if group <= set(self._since)}
+        if not windows or any(state != 'auth' for _, _, state in windows):
+            return None
+        if any(now - self._since[window_id] < self.hold for window_id, _, _ in windows):
+            return None
+        group = frozenset(open_ids)
+        if group in self._told:
+            return None
+        self._told.add(group)
+        return [label for _, label, _ in windows]
 
 
 class BulkWindow:
@@ -60,11 +107,12 @@ class BulkWindow:
 class BulkLauncher:
     """一括取り込みの窓（1店舗3窓・計6窓）の起動と見張りの台帳。command_for(window_id) は1窓分の起動コマンド（店・日・向きは足す）。"""
 
-    def __init__(self, data_dir, command_for, popen, today=bi.today_iso):
+    def __init__(self, data_dir, command_for, popen, today=bi.today_iso, clock=datetime.now):
         self.data_dir = Path(data_dir)
         self.command_for = command_for
         self.popen = popen
         self.today = today
+        self.clock = clock
         self.registry = BulkRegistry(self.data_dir / bi.BULK_FOLDER)
         self.windows: dict[str, BulkWindow] = {}
 
@@ -103,8 +151,7 @@ class BulkLauncher:
         for record in self.registry.entries():
             if record.poll() is None:
                 live.append(record)
-        # 起動中の組を補充するときは3時をまたいでもその組の営業日を使う。
-        day = live[0].day if live else self.today()
+        day = self._refill_day(live)
         # 押した時に動いていた窓は、順番待ちの数秒で完了しても開き直さない。
         already_open = set()
         for record in live:
@@ -143,9 +190,32 @@ class BulkLauncher:
             self.windows[window_id] = window
             yield window, label, None
 
+    def _refill_day(self, live):
+        """窓を開く営業日。起動中の組を補充するときは、3時をまたいでもその組の営業日を使う（2026-12-02 指摘6）。
+        ただし、それは前の営業日の窓が残っていて、いまが翌日の3時〜正午のとき（3時またぎの朝）だけ。前の晩の窓が
+        残ったまま次の晩に押すと、残りの5窓が前の晩の日で開き、その晩の分が取り込まれなかった（2026-12-03 指摘2）。
+        それ以外で別の日の窓が残っているときは、窓を開かずに案内の文を出す（LeftoverWindows）。"""
+        today = self.today()
+        days = {record.day for record in live}
+        if not days or days == {today}:
+            return today
+        now = self.clock()
+        previous = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        if days == {previous} and now.date().isoformat() == today and now.hour < REFILL_UNTIL_HOUR:
+            return previous
+        left = [record for record in live if record.day != today]
+        labels = '、'.join(bi.bulk_label(record.store, record.direction) for record in left)
+        raise LeftoverWindows(f'{_month_day(min(record.day for record in left))}の取り込み窓が残っています（{labels}）。'
+                              f'{_month_day(today)}の分を開くには、その窓を閉じてからもう一度押してください。')
+
     def rows(self):
         """稼働中の窓をすべて出す。店・向きごとに、終了した窓だけなら最新の一窓を出す。"""
         for store, direction in bi.BULK_ORDER:
             windows = [w for w in self.windows.values() if (w.store, w.direction) == (store, direction)]
             open_by_day = {w.day: w for w in windows if not w.closed}
             yield from open_by_day.values() if open_by_day else windows[-1:]
+
+
+def _month_day(day):
+    """2026-12-02 → 12/02（案内の文に出す日付）。"""
+    return day[5:].replace('-', '/')

@@ -6117,3 +6117,35 @@
 | 共有カレンダー全試験（新規＋既存16ファイル） | 済（65件全合格） | `SHARE_WEB_ROOT=<stage> node --test --test-concurrency=2 tool/test_share_*.mjs`（320/393/1280px横はみ出しゼロ、`test_share_trend_notes_browser.mjs` 含む全16ファイル65件 PASS） |
 | 関連JS試験（念押し） | 一部済（15/16 PASS） | `test_day_comment.mjs`・`test_double_tap_zoom.mjs`・`test_daily_learning_browser.mjs`・`test_event_history_browser.mjs`・`test_variety_week_browser.mjs` 15件 PASS（`test_capture_health_browser.mjs` はサンドボックスの `C:\tmp` 出力制限 `EPERM` のため未確認） |
 | 全体ゲート・共有カレンダーWeb公開・GitHub push | 未実施 | ソース手元コミットまで（公開・送信は利用者の確認後） |
+
+### 2026-12-03 Claude：改善点1〜3の修正
+
+- 依頼：利用者「1－3までclaudeがやって。4は他AIへの指示プロンプトを。」（`DATABASE_REVIEW_20261203.md` の指摘1〜3）。担当：1〜3 Claude（この節）、4 ほかのAI（Claude が指示文を出した。`file_io.py`＋`app.py` 起動処理）、5 未定。基準コミット `8c706c5`（正本 main と同じ。12/3 に `git fetch` で正本に新しいコミットが無いことを確認）。対象サイトに接続していない。本体DB・`journal.sqlite3` は開いていない。
+- 作業コピーにある、ほかのAIの未コミットの変更（Codex の文書6件と共有記録の11月の節、指摘4の `file_io.py`・`tests/test_file_io_cleanup.py`、`tools/split_ai_collaboration.py`・`tests/test_ai_collaboration_split.py`）は触っていない。コミットはこの節と下の6ファイルだけ（共有記録は部分ステージ）。
+- **PCアプリを `start.cmd` で起動し直してから効く**（今動いているアプリは古いまま）。
+
+1. **一括6窓のうち認証待ちの窓だけが残ったとき**（指摘1）：`meruhen_bulk.AuthHold` を足し、`app.py` の `refresh_bulk_rows`（1秒ごと）が、開いている一括の窓がすべて「人間認証待ち」のまま5分（`AUTH_HOLD_SECONDS = 300`）たったら、ログ欄に1回だけ「幸町・上が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・Googleへ書き出します。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を済ませるか、窓を閉じてください。」と出し、`schedule_outputs(backup=True)` を1回出す。
+   - 一括の台帳（`windows.sqlite3`）の `epoch`・`completed` は変えない。残った窓があとで保存して閉じたときも、その窓の分は今までどおり書き出す。週表・日次学習は今までどおり窓が閉じるまで待つ（知らせと書き出しだけ足した）。人間認証を自動で済ませることはしていない。
+   - 1窓でも「取り込み中」なら何もしない。同じ組には1回だけ。どれかが認証待ちを抜けて、また認証待ちになったら、そこから5分で再び知らせる。PCアプリを閉じている途中は書き出さない。親画面を起動し直すと5分は数え直し。
+2. **前の晩の窓が残ったまま次の晩に一括ボタンを押したとき**（指摘2）：`meruhen_bulk.BulkLauncher._refill_day`。残った窓の営業日で補充するのは、前の営業日の窓が残っていて、いまがその翌日の3時〜正午（`REFILL_UNTIL_HOUR = 12`）のときだけ。それ以外で別の日の窓が残っていれば、窓を1つも開かず、ログ欄に「12/02の取り込み窓が残っています（長町南・上）。12/03の分を開くには、その窓を閉じてからもう一度押してください。」と出す（`LeftoverWindows`、`app.py` の `open_meruhen_bulk` で受ける。ボタンは押せる状態に戻る）。深夜0〜3時（暦の翌日）は前の営業日の窓では補充しない。同じ営業日の窓が残っているときの補充は今までどおり。`BulkLauncher` に `clock`（既定 `datetime.now`）を足した。
+3. **サイトセブンの窓を複数使ったときの書き出し**（指摘3）：窓ごとに状態のファイル `data/site777-windows/<窓ID>.json`（PID・プロセスの作成時刻・取り込み中か）を置く。窓の見張り（0.5秒ごと）が「取り込み中か」（自動取り込みON、または3分後の自動の再開待ち）が変わったときだけ書き直す。閉じる窓は自分のファイルを消してから、ほかに取り込み中の窓が生きていれば書き出さずに共有の印（`site777-backup-due.json`）だけ残し（記録 `backup_deferred`）、いなければ今までどおり1回書く。
+   - 対象外への移動（`navigation_blocked`）・停止ボタン（`user_stop`）など自動で再開しない止まり方の窓、取り込みを始めていない窓は待たない。プロセスが終わった窓のファイル（強制終了で残った分）は読むときに消す。
+   - 親画面の保険（`app.py` の `site777_backup_note`）：窓が閉じたとき、窓からの失敗の知らせが無く、印が残っていて、開いている窓が1つも無ければ、PC本体で `schedule_outputs(pscube=True)` を1回出し、同期先まで書けたら印を消す（失敗・同期フォルダ未設定なら残す）。
+   - 残る弱点：取り込み中だった窓が、そのあと止まったまま（例：停止ボタンで止めて開いたまま）だと、その窓を閉じるまで書き出しが遅れる（閉じたときに書く）。2窓がまったく同時に閉じると、今までどおり2回書くことがある。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 指摘1：認証待ちだけが5分残ると、知らせ1回・書き出し1回 | 済 | `AuthHoldTests` 4件、`AuthHoldAppTests` 2件（実 `app.py` の `refresh_bulk_rows` を模擬Tkで動かす） |
+| 指摘1：取り込み中の窓があれば何もしない／アプリを閉じる途中は書かない | 済 | 同上 `test_a_running_window_or_closing_app_does_not_export_early` |
+| 指摘1：残った窓があとで閉じると、その窓の分を1回書き出す | 済 | `StuckAuthWindowExportTests`（偽プロセスの6窓） |
+| 指摘2：夜・深夜0時台・2日前の窓が残っていると開かず案内 | 済 | `LeftoverWindowTests` 3件、`LeftoverWindowAppTests` 1件 |
+| 指摘2：3時5分は今までどおり前の営業日で補充、正午からは補充しない | 済 | `test_morning_after_3am_still_refills_the_running_business_day`、既存の3時またぎの試験（時刻を3:05に固定した） |
+| 指摘3：ほかの窓が取り込み中なら書かず、最後の窓が1回書く | 済 | `tests/test_site777_close_once.py` 7件 |
+| 指摘3：止まった窓（`navigation_blocked`・`user_stop`）は待たない／3分後の再開待ちは待つ | 済 | 同上 |
+| 指摘3：最後の窓が書かずに終わったら親画面が1回書く | 済 | 同上 `ParentSafetyNetTests` 2件（実 `app.py` の `open_site777_browser`） |
+| 関係する試験 | 済 | `discover -p "test_site777*.py"` 130件 OK、`-p "test_meruhen*.py"` 132件 OK |
+| PC全試験 | 済（1,351件 OK、約434秒。作業コピーにある指摘4の未コミットの試験も含む） | `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（UTCとの差 +09:00 を実測） |
+| 実サイト・実際の窓（WebView2）・iPhone | 未確認 | 対象サイトに接続していない。次の晩の取り込みで、ログ欄の知らせと `logs/site777-browser.log` の `backup_deferred`・`backup_after_close` の回数で確かめる |
+| 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |
+
+- 次の手順：①利用者が PC アプリを起動し直す ②サイトセブンを複数窓で使った晩に、`logs/site777-browser.log` で `backup_after_close` が1回、ほかは `backup_deferred` になっているか ③一括の窓が認証待ちで残った晩に、5分後の知らせと書き出しが出たか ④指摘4は、このコミットのあとに `app.py` を触る（指示文のとおり）。

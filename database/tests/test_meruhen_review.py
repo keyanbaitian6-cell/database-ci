@@ -2,6 +2,7 @@
 import ast
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 import json
 import os
 import sqlite3
@@ -37,6 +38,7 @@ class LauncherReviewTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.day = bi.recent_days()[1]
+        self.now = datetime.now()
         self.launcher = self.new_launcher()
 
     def popen(self, command):
@@ -46,7 +48,12 @@ class LauncherReviewTests(unittest.TestCase):
 
     def new_launcher(self):
         return meruhen_bulk.BulkLauncher(self.folder, lambda wid: ['python', 'browser', 'db', 'reports', wid],
-                                         self.popen, today=lambda: self.day)
+                                         self.popen, today=lambda: self.day, clock=lambda: self.now)
+
+    def at(self, day, hour, minute=0, next_day=False):
+        """押した時刻（営業日 day の hour:minute。next_day なら翌日の暦の時刻＝深夜0〜3時）を決める。"""
+        moment = datetime.fromisoformat(day).replace(hour=hour, minute=minute)
+        self.now = moment + timedelta(days=1) if next_day else moment
 
     def test_refill_after_parent_restart_links_real_ids_in_both_directions(self):
         original, _, _ = self.launcher.launch()
@@ -78,6 +85,7 @@ class LauncherReviewTests(unittest.TestCase):
     def test_after_3am_repress_and_refill_stay_with_the_running_business_day(self):
         original, _, _ = self.launcher.launch()
         self.day = bi.recent_days()[0]
+        self.at(self.day, 3, 5)  # 3時またぎの朝（2026-12-03 指摘2：補充を前の営業日にするのは翌日の正午まで）
         self.assertEqual(len(self.launcher.launch()[1]), 6)
         self.assertEqual(len(self.processes), 6)
         self.processes[4].code = 1
@@ -375,6 +383,203 @@ class BrowserReplyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '模擬失敗'):
             bi.evaluate_with_deadline(dispatch, lambda done: done(error=RuntimeError('模擬失敗')))
         self.assertEqual(bi.evaluate_with_deadline(dispatch, lambda done: done(True)), True)
+
+
+class LeftoverWindowTests(LauncherReviewTests):
+    """2026-12-03 レビュー指摘2：前の晩の窓が残ったまま次の晩に押すと、残りの5窓が前の晩の営業日で開いていた。"""
+
+    def leave_one_window(self, day):
+        """day の6窓を開き、長町南・上だけを残して5窓を閉じる。"""
+        self.day = day
+        self.launcher.launch()
+        for process in self.processes[1:]:
+            process.code = 0
+        for record in self.launcher.registry.entries()[1:]:
+            self.launcher.registry.finish(record.window_id)
+
+    def test_evening_press_with_the_previous_night_window_opens_nothing_and_explains(self):
+        today, yesterday = bi.recent_days()[:2]
+        self.leave_one_window(yesterday)
+        self.day = today
+        self.at(today, 23, 20)
+        with self.assertRaises(meruhen_bulk.LeftoverWindows) as caught:
+            self.launcher.launch()
+        self.assertEqual(len(self.processes), 6, '新しい窓は1つも開かない')
+        message = str(caught.exception)
+        self.assertIn(f'{yesterday[5:].replace("-", "/")}の取り込み窓が残っています（長町南・上）', message)
+        self.assertIn(f'{today[5:].replace("-", "/")}の分を開くには、その窓を閉じてからもう一度押してください', message)
+        self.assertFalse(self.launcher.registry.backup_state()[3], '起動の予約は残らない')
+
+    def test_after_midnight_of_the_next_night_is_also_refused(self):
+        # 営業日 today の深夜0:30（暦では翌日）。前の営業日の窓は、3時またぎの朝ではないので補充に使わない。
+        today, yesterday = bi.recent_days()[:2]
+        self.leave_one_window(yesterday)
+        self.day = today
+        self.at(today, 0, 30, next_day=True)
+        with self.assertRaises(meruhen_bulk.LeftoverWindows):
+            self.launcher.launch()
+        self.assertEqual(len(self.processes), 6)
+
+    def test_morning_after_3am_still_refills_the_running_business_day(self):
+        today, yesterday = bi.recent_days()[:2]
+        self.leave_one_window(yesterday)
+        self.day = today
+        self.at(today, 3, 5)
+        started, skipped, failed = self.launcher.launch()
+        self.assertEqual((len(started), len(skipped), failed), (5, 1, []))
+        self.assertEqual({window.day for window in started}, {yesterday})
+        self.at(today, 12, 0)
+        self.processes[-1].code = 1
+        with self.assertRaises(meruhen_bulk.LeftoverWindows):
+            self.launcher.launch()  # 正午からは補充しない
+
+    def test_a_window_from_two_days_ago_is_refused_even_in_the_morning(self):
+        today, _, two_days_ago = bi.recent_days()[:3]
+        self.leave_one_window(two_days_ago)
+        self.day = today
+        self.at(today, 3, 5)
+        with self.assertRaises(meruhen_bulk.LeftoverWindows):
+            self.launcher.launch()
+        self.assertEqual(len(self.processes), 6)
+
+    def test_same_day_window_left_open_still_refills_the_rest(self):
+        today = bi.recent_days()[0]
+        self.leave_one_window(today)
+        self.at(today, 23, 50)
+        started, skipped, failed = self.launcher.launch()
+        self.assertEqual((len(started), len(skipped), failed), (5, 1, []))
+        self.assertEqual({window.day for window in started}, {today})
+
+
+class LeftoverWindowAppTests(unittest.TestCase):
+    def test_parent_shows_the_leftover_message_and_returns_the_button(self):
+        message = '12/02の取り込み窓が残っています（長町南・上）。12/03の分を開くには、その窓を閉じてからもう一度押してください。'
+
+        def launch():
+            raise meruhen_bulk.LeftoverWindows(message)
+            yield  # noqa: unreachable - generator にするため
+
+        env, queue = AppLaunchReviewTests.namespace(None, [])
+        env['bulk_launcher'].launch_slots.side_effect = launch
+        env['open_meruhen_bulk']()
+        env['tell'].assert_called_once_with(message + '\n')
+        env['watch_bulk_window'].assert_not_called()
+        self.assertFalse(env['bulk_starting'])
+        env['bulk_button'].state.assert_called_with(['!disabled'])
+        self.assertEqual(queue, [])
+
+
+class AuthHoldTests(unittest.TestCase):
+    """2026-12-03 レビュー指摘1：1窓でも人間認証待ちで残ると、ほかの窓が閉じても書き出し・週表・日次学習が待っていた。"""
+
+    def setUp(self):
+        self.clock = [0.0]
+        self.hold = meruhen_bulk.AuthHold(clock=lambda: self.clock[0])
+
+    def tick(self, seconds, windows):
+        self.clock[0] = seconds
+        return self.hold.check(windows)
+
+    def test_tells_once_after_five_minutes_of_auth_only(self):
+        stuck = [('w1', '幸町・上', 'auth')]
+        self.assertIsNone(self.tick(0, stuck))
+        self.assertIsNone(self.tick(299, stuck))
+        self.assertEqual(self.tick(300, stuck), ['幸町・上'])
+        self.assertIsNone(self.tick(900, stuck), '同じ組には1回だけ')
+
+    def test_a_running_window_keeps_everything_waiting_as_before(self):
+        windows = [('w1', '幸町・上', 'auth'), ('w2', '幸町・下', 'running')]
+        for seconds in (0, 300, 1200):
+            self.assertIsNone(self.tick(seconds, windows))
+        self.assertIsNone(self.tick(1300, []), '開いている窓が無ければ何もしない')
+
+    def test_leaving_auth_and_returning_counts_again(self):
+        self.tick(0, [('w1', '幸町・上', 'auth')])
+        self.assertEqual(self.tick(300, [('w1', '幸町・上', 'auth')]), ['幸町・上'])
+        self.tick(310, [('w1', '幸町・上', 'running')])
+        self.assertIsNone(self.tick(320, [('w1', '幸町・上', 'auth')]))
+        self.assertIsNone(self.tick(619, [('w1', '幸町・上', 'auth')]))
+        self.assertEqual(self.tick(620, [('w1', '幸町・上', 'auth')]), ['幸町・上'])
+
+    def test_two_stuck_windows_are_named_together_after_the_later_one_reaches_five_minutes(self):
+        self.tick(0, [('w1', '長町南・上', 'auth'), ('w2', '幸町・上', 'running')])
+        windows = [('w1', '長町南・上', 'auth'), ('w2', '幸町・上', 'auth')]
+        self.assertIsNone(self.tick(100, windows))
+        self.assertIsNone(self.tick(399, windows))
+        self.assertEqual(self.tick(400, windows), ['長町南・上', '幸町・上'])
+
+
+class AuthHoldAppTests(unittest.TestCase):
+    """実app.pyの refresh_bulk_rows に、認証待ちの窓だけが残ったときの知らせと書き出しの予約がつながっているか。"""
+
+    def namespace(self, rows):
+        clock = [0.0]
+        launcher = mock.Mock()
+        launcher.recover.return_value = []
+        launcher.rows.side_effect = lambda: list(rows)
+        env = dict(bulk_timer=[None], bulk_labels=[], bulk_shown={}, bulk_rows=mock.Mock(), ttk=mock.Mock(),
+                   root=mock.Mock(), logbox=mock.Mock(), error_log=mock.Mock(), DATA_DIR=Path('unused'),
+                   sqlite3=sqlite3, bulk_launcher=launcher, watch_bulk_window=mock.Mock(), daily_closing=[False],
+                   schedule_outputs=mock.Mock(),
+                   bulk_auth_hold=meruhen_bulk.AuthHold(clock=lambda: clock[0]))
+        app_functions({'refresh_bulk_rows'}, env)
+        return env, clock
+
+    def window(self, window_id, label, state, closed=False):
+        return types.SimpleNamespace(window_id=window_id, label=label, day='2026-12-02', closed=closed,
+                                     text=lambda _: (state, f'{label}　{bi.BULK_STATE_LABELS[state]}'))
+
+    def written(self, env):
+        return [c.args[1] for c in env['logbox'].insert.call_args_list if '5分たちました' in c.args[1]]
+
+    def test_last_window_in_auth_for_five_minutes_tells_once_and_exports_saved_data_once(self):
+        rows = [self.window('w1', '長町南・上', 'done', closed=True), self.window('w2', '幸町・上', 'auth')]
+        env, clock = self.namespace(rows)
+        env['refresh_bulk_rows']()
+        clock[0] = 299
+        env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_not_called()
+        clock[0] = 300
+        env['refresh_bulk_rows']()
+        clock[0] = 900
+        env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_called_once_with(backup=True)
+        [line] = self.written(env)
+        self.assertTrue(line.startswith('幸町・上が人間認証待ちのまま5分たちました。'))
+        self.assertIn('週表・日次学習はこの窓が閉じるまで待ちます', line)
+
+    def test_a_running_window_or_closing_app_does_not_export_early(self):
+        rows = [self.window('w1', '長町南・上', 'running'), self.window('w2', '幸町・上', 'auth')]
+        env, clock = self.namespace(rows)
+        for clock[0] in (0, 300, 1200):
+            env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_not_called()
+        rows[:] = [self.window('w2', '幸町・上', 'auth')]
+        env['daily_closing'][0] = True
+        for clock[0] in (1300, 1600):
+            env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_not_called()
+        self.assertEqual(self.written(env), [])
+
+
+class StuckAuthWindowExportTests(LauncherReviewTests):
+    def test_parent_early_export_leaves_the_bulk_batch_so_the_stuck_window_still_exports_when_closed(self):
+        # 親画面の早めの書き出し（指摘1）は台帳の epoch・completed を変えない。残った窓があとで保存して閉じれば、
+        # その窓の分は今までどおり1回書き出す。
+        windows, _, _ = self.launcher.launch()
+        db_path = self.folder / 'database.sqlite3'
+        core.Store(db_path, recording=False).close()
+        with mock.patch.object(core, 'auto_backup', wraps=core.auto_backup) as output:
+            for window in windows[1:]:
+                window.process.code = 0
+                bi.backup_after_session([], db_path, bulk_window_id=window.window_id)
+            self.assertEqual(output.call_count, 0)
+            epoch, completed, pending, _ = self.launcher.registry.backup_state()
+            self.assertTrue(pending)
+            self.assertNotEqual(epoch, completed)
+            windows[0].process.code = 0
+            bi.backup_after_session([], db_path, bulk_window_id=windows[0].window_id)
+            self.assertEqual(output.call_count, 1)
 
 
 if __name__ == '__main__':
