@@ -6030,3 +6030,7 @@
 - 利用者「三つ目からもいらない」。`0fedb9a` の「3つ目から確かめる」をやめ、`open_site777_browser` の確認（`askyesno`）と `site777_needs_confirm` を消した。いくつ開いていても確かめずに開く（窓の数だけサイトへのアクセスは増える。1つの窓の間隔3〜5秒は変えていない）。
 - 試験：`test_site777_browser.py` の試験を `test_more_windows_open_without_asking`（`open_site777_browser` に `askyesno` が無い、「もう1つ開きますか」が無い）に替えた。直前の PC全試験 1,300件 OK のあとの小さな差分なので、決まりの例外どおり `tests.test_site777_browser`・`tests.test_app_startup` の22件だけ流し直して OK。
 - 実画面（PCアプリを起動し直したあと、2つ目・3つ目が確認なしで開く）は未確認。
+
+### 2026-12-03 指摘10(A)は「今のまま」に決定（Claude）
+
+- iPhone 15 幅（393）で機種の列を 124（今）・84・64 にした見本をチャットで見せ、利用者「今のままでいい」。`database_android/lib/machine_sections.dart` の `_machineWidth = 124` は変えない。レビュー `DATABASE_REVIEW_20261202.md` の11件は、これで全部片付いた（直した、または利用者が今のままと決めた）。
