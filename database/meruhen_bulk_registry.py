@@ -186,6 +186,18 @@ class BulkRegistry:
         with self._transaction() as db:
             return db.execute('SELECT 1 FROM windows LIMIT 1').fetchone() is not None
 
+    def has_active_capture(self):
+        """取り込みの起動予約または、保存を終える前の窓が実際に動いているか。"""
+        if not self.path.exists():
+            return False
+        with self._transaction() as db:
+            for pid, birth in db.execute('SELECT pid, birth FROM launchers'):
+                if birth is not None and process_birth(pid) == birth:
+                    return True
+            rows = db.execute('''SELECT w.* FROM windows w LEFT JOIN backup_ready b USING(window_id)
+                                 WHERE b.window_id IS NULL''')
+            return any(Registration(*row).poll() is None for row in rows)
+
     def finish(self, window_id):
         """終了を受け取れたかと、ほかに終了処理待ちの窓があるかを同じ取引で返す。"""
         with self._transaction() as db:

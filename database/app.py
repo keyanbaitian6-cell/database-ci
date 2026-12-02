@@ -1086,8 +1086,21 @@ def main():
         return capture_tracker.has_open(source) or (source in (None, 'meruhen') and bulk_capture_pending())
 
     def open_sources(*, exclude=None):
-        """起動予約・台帳の終了処理待ちも、取り込み中の原本として日次学習から外す。"""
-        return tuple(source for source in ('meruhen', 'pscube') if source != exclude and capture_open(source))
+        """日次学習では、今後も保存し得る原本だけを待つ。"""
+        sources = []
+        if exclude != 'meruhen':
+            active = bulk_starting or capture_tracker.has_open('meruhen', include_bulk=False)
+            if not active:
+                try:
+                    active = bulk_launcher.registry.has_active_capture()
+                except (OSError, sqlite3.Error) as error:
+                    error_log.record(DATA_DIR, 'meruhen.bulk.pending', error)
+                    active = True
+            if active:
+                sources.append('meruhen')
+        if exclude != 'pscube' and capture_open('pscube'):
+            sources.append('pscube')
+        return tuple(sources)
 
     def watch_capture_window(process, label, take_message, after_auto=None, take_stop=None, after_close=None,
                              poll_notice=None, bulk_window=None):
@@ -1174,18 +1187,20 @@ def main():
             if source == 'meruhen':
                 still_open = still_open or bulk_remaining or bulk_capture_pending()
             if not still_open:
-                if source == 'meruhen':
-                    auto_variety_weeks()
-                    remember_history_check(weeks=True)  # 2分後の定期確認で同じ処理をもう一度動かさない（レビュー指摘8）
-                    if bulk_window is not None:
-                        epoch, completed, _, _ = bulk_launcher.registry.backup_state()
-                        if epoch != completed:
-                            # 子が異常終了した場合の保険。通常は最後の子の出力済みなのでここでは要求しない。
-                            schedule_outputs(backup=True)
-                if source == 'pscube':
-                    deferred = forward_gate.flush()
-                    if deferred is not None:
-                        save_forward_after(*deferred)
+                try:
+                    if source == 'meruhen':
+                        auto_variety_weeks()
+                        remember_history_check(weeks=True)
+                        if bulk_window is not None:
+                            epoch, completed, _, _ = bulk_launcher.registry.backup_state()
+                            if epoch != completed:
+                                schedule_outputs(backup=True)
+                    if source == 'pscube':
+                        deferred = forward_gate.flush()
+                        if deferred is not None:
+                            save_forward_after(*deferred)
+                except Exception as error:  # noqa: BLE001 - 終了後の出力に失敗しても日次学習を起動する
+                    error_log.record(DATA_DIR, 'capture.after_close', error)
                 start_daily(skip_sources=open_sources(exclude=source))
             # 23:30〜23:59 に残した翌朝の印は、0:00〜8:59 に窓が閉じた直後にも確かめる（2026-11-24。0:01 にメルヘン窓を
             # 閉じてすぐPCアプリを閉じると、5分おきの定期確認が来る前で取りこぼした）。時刻・印・実行中は start_pending が見る。
@@ -2450,8 +2465,9 @@ def main():
         daily_tick_at[0] = now.strftime('%H:%M')
         drain_daily_results()
         reasons, problem = [], None
+        skip = open_sources()
         try:
-            due, daily_last[0] = run_due(DATA_DIR, now, daily_last[0], reasons=reasons)
+            due, daily_last[0] = run_due(DATA_DIR, now, daily_last[0], reasons=reasons, skip_sources=skip)
         except Exception as error:  # noqa: BLE001 - 確認に失敗しても次の5分で確かめ直す
             due = False
             reason = f'{type(error).__name__}: {error}'
@@ -2465,7 +2481,7 @@ def main():
             daily_tick_note[0] = note
             trace(DATA_DIR, note)
         if due:
-            daily_worker.start(quiet=QUIET_SECONDS)
+            daily_worker.start(quiet=QUIET_SECONDS, skip_sources=skip)
         elif not daily_worker.running and not sync_retry_running[0] and needs_sync_retry(DATA_DIR):
             sync_retry_running[0] = True
 
@@ -2494,7 +2510,7 @@ def main():
         try:
             if not capture_open('pscube'):
                 check_pending_forward()
-            if capture_open():
+            if open_sources():
                 root.after(60_000, daily_on_start)
                 return
             start_daily()

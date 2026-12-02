@@ -38,6 +38,7 @@ MACHINES = {'nagamachiminami': [f'A{i:02d}' for i in range(1, 13)], 'saiwaichou'
 RACKS = {('nagamachiminami', m): 101 + i for i, m in enumerate(MACHINES['nagamachiminami'])}
 RACKS.update({('saiwaichou', m): 201 + i for i, m in enumerate(MACHINES['saiwaichou'])})
 CATEGORY = {'nagamachiminami': '1000円46枚スロット', 'saiwaichou': 'ハイスロ'}
+NO_RACKS_MACHINE = MACHINES['saiwaichou'][5]
 
 
 def localize(base):
@@ -90,6 +91,18 @@ def window_child(args):
     def bridge(*a, **k):
         value = original(*a, **k)
         value._script_path = str(HERE)  # save subprocesses go through this script too (localized)
+        if os.environ.get('MERUHEN_SMOKE_STALLED') and bulk and slot == 3:
+            poll = value._poll_advance
+
+            def hold_after_save():
+                if value._signal_path.exists():
+                    # 保存子は本当に保存する。応答を失った画面だけを模擬し、次の移動通知は残す。
+                    (pids / 'saiwaichou-top-held').touch()
+                    value._overlay_ready.clear()
+                    return True
+                return poll()
+
+            value._poll_advance = hold_after_save
         return value
     bi._Bridge = bridge
     import core
@@ -149,6 +162,8 @@ class Site:
                 f'<td>1台</td></tr>' for m in self.machines[store]) + '</table>'
         day = query.get('target_date', [''])[0]
         if '/standlist_slot/' in url.path:
+            if os.environ.get('MERUHEN_SMOKE_STALLED') and store == 'saiwaichou' and machine == NO_RACKS_MACHINE:
+                return '<h2>該当する台情報が見つかりませんでした</h2>'
             rack = RACKS[(store, machine)]
             content = '<table><tr>' + ''.join('<th>' + h + '</th>' for h in
                 ['台番号', 'BB', 'RB', '総回転数', '合成確率', '前日最終スタート', '最大持玉'])
@@ -213,6 +228,10 @@ def copy_app(folder):
 
 def app_child(folder):
     peer_close = bool(os.environ.get('MERUHEN_SMOKE_PEER_CLOSE'))
+    stalled = bool(os.environ.get('MERUHEN_SMOKE_STALLED'))
+    expected = {store: set(names) for store, names in MACHINES.items()}
+    if stalled:
+        expected['saiwaichou'].remove(NO_RACKS_MACHINE)
     folder = Path(folder)
     copy = copy_app(folder)
     site = Site()
@@ -383,8 +402,8 @@ def app_child(folder):
         assert any(r.startswith(waiting + '　人間認証待ち') for r in app_rows(root)), app_rows(root)
         results['passed'].append('human check in the middle of ' + waiting + ' shown in the app; 幸町 kept saving')
         site.done(('table', 'nagamachiminami', remaining[0]))
-        yield from until(lambda: saved('nagamachiminami') == set(MACHINES['nagamachiminami'])
-                         and saved('saiwaichou') == set(MACHINES['saiwaichou']), 'all machines of both stores saved', timeout=240)
+        yield from until(lambda: all(saved(store) == names for store, names in expected.items()),
+                         'all available machines of both stores saved', timeout=240)
         expected_done = 6 if peer_close else 5
         yield from until(lambda: sum(1 for r in app_rows(root) if r.split('　')[1:2] == ['完了']) == expected_done,
                          f'{expected_done} windows 完了', timeout=120)
@@ -393,6 +412,10 @@ def app_child(folder):
             assert any(r.startswith('長町南・下　完了') for r in rows), rows
             assert '別窓で完了を確認しました' in by_label('長町南・下')[1].get('message', '')
             results['passed'].append('確認画面のままの長町南・下も別窓の完了で自動終了')
+        if stalled:
+            assert (folder / 'pids' / 'saiwaichou-top-held').is_file()
+            assert '2窓で台情報がない機種を確認' in by_label('幸町・上')[1].get('message', '')
+            results['passed'].append('幸町・上は保存後に画面が止まり、同店2窓の台情報なしの照合を受けて終了')
         else:
             assert any(r.startswith('長町南・下　中断') for r in rows), rows
         assert all(any(r.startswith(x + '　完了') for r in rows) for x in N + S), rows
@@ -403,7 +426,8 @@ def app_child(folder):
             for store in MACHINES:
                 for machine in MACHINES[store]:
                     rows_ = db.rows(day, machine, store)
-                    assert [int(r['rack']) for r in rows_] == [RACKS[(store, machine)]], (store, machine, rows_)
+                    racks = [RACKS[(store, machine)]] if machine in expected[store] else []
+                    assert [int(r['rack']) for r in rows_] == racks, (store, machine, rows_)
                 other = 'saiwaichou' if store == 'nagamachiminami' else 'nagamachiminami'
                 assert all(not db.rows(day, m, other) for m in MACHINES[store]), 'saved under the wrong store'
         finally:
@@ -697,7 +721,9 @@ if __name__ == '__main__':
     elif len(sys.argv) > 1 and sys.argv[1] == '--restart':
         restart_smoke()
     else:
-        if '--peer-close' in sys.argv:
+        if '--stalled' in sys.argv:
+            os.environ['MERUHEN_SMOKE_STALLED'] = '1'
+        if '--peer-close' in sys.argv or '--stalled' in sys.argv:
             os.environ['MERUHEN_SMOKE_PEER_CLOSE'] = '1'
         with tempfile.TemporaryDirectory(prefix='tmp-bulk-smoke-', ignore_cleanup_errors=True) as folder:
             subprocess.run([sys.executable, str(HERE), '--app', folder], timeout=600)

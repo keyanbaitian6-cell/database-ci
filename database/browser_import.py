@@ -14,7 +14,7 @@ This module is split in two halves:
 """
 from __future__ import annotations
 
-from capture_card import CARD_JS, wait_until_ready
+from capture_card import CARD_JS, ready_script, wait_until_ready
 
 import json
 import os
@@ -1232,7 +1232,7 @@ class BulkStart:
         # 人間認証待ちになったらタスクバーを点滅させ、抜けたら止める（run_session が窓の題名で設定する）
         self.flash = None
 
-    def report(self, state, message='', checked_cutoff=None):
+    def report(self, state, message='', checked_cutoff=None, checked_list=None):
         previous = self.state
         self.state = state
         if self.flash is not None and (state == 'auth') != (previous == 'auth'):
@@ -1240,18 +1240,19 @@ class BulkStart:
                 self.flash(state == 'auth')
             except Exception as error:  # noqa: BLE001 - 点滅は知らせだけ。失敗しても取り込みは続ける
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.flash', error)
-        if (state, message, checked_cutoff) == self._written_status:
+        written = (state, message, checked_cutoff, checked_list)
+        if written == self._written_status:
             return True
         try:
             with atomic_writer(self.status_path) as out:
                 json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
                            'store': self.store, 'direction': self.direction, 'day': self.day, 'pid': os.getpid(),
                            'at': datetime.now().astimezone().isoformat(timespec='seconds'),
-                           'checked_cutoff': checked_cutoff}, out, ensure_ascii=False)
+                           'checked_cutoff': checked_cutoff, 'checked_list': checked_list}, out, ensure_ascii=False)
         except OSError as error:
             error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
             return False
-        self._written_status = state, message, checked_cutoff
+        self._written_status = written
         return True
 
     def _wait_for_auth(self, message):
@@ -1290,13 +1291,32 @@ class BulkStart:
         own_id = self.status_path.stem
         registry = BulkRegistry(self.status_path.parent)
         peers = registry.peer_ids(own_id) if registry.path.exists() else self._peers
-        for peer_id in peers:
+        partial = {}
+        for peer_id in dict.fromkeys(peers):
             report = read_bulk_status(self.status_path.parent.parent, peer_id) or {}
             cutoff = report.get('checked_cutoff')
             if (report.get('state') == 'done' and report.get('store') == self.store and report.get('day') == self.day
                     and type(cutoff) in (int, float)):
                 message = report.get('message')
-                if isinstance(message, str) and message and bridge._accept_peer_completion(self.day, cutoff, message, self.started):
+                if not isinstance(message, str) or not message:
+                    continue
+                checked = report.get('checked_list')
+                if checked is not None:
+                    # 「台情報なし」は1窓の観測だけでは終了根拠にしない。同じ全一覧と除外の一致が必要。
+                    if not isinstance(checked, dict):
+                        continue
+                    machines, empty = checked.get('machines'), checked.get('without_racks')
+                    if not (isinstance(machines, list) and isinstance(empty, list) and empty
+                            and all(isinstance(name, str) and name for name in machines + empty)
+                            and set(empty) < set(machines)):
+                        continue
+                    key = (frozenset(machines), frozenset(empty))
+                    first = partial.setdefault(key, (peer_id, cutoff))
+                    if first[0] == peer_id:
+                        continue
+                    cutoff = min(cutoff, first[1])
+                    message += ' 2窓で台情報がない機種を確認しました。'
+                if bridge._accept_peer_completion(self.day, cutoff, message, self.started):
                     return True
         return False
 
@@ -1327,6 +1347,9 @@ class BulkStart:
         if kind == 'outside':
             return self._wait_for_auth('認証・確認の画面です。窓を選んで済ませてください（済んだら続けます）。')
         if not bridge._overlay_ready.is_set():
+            if self.state == 'running' and state['message'] == '保存処理中・完了待ち' and not any(
+                    child.poll() is None for child in bridge._children):
+                self.report('running', '保存処理は終了しました。画面の読み込み・操作準備を待っています。')
             return False  # 認証後や自動移動後の読み込み中も、直前の表示を保つ
 
         waiting = self._waiting_for_check(window)
@@ -1691,6 +1714,7 @@ class _Bridge:
         # この画面を開いている間だけ覚え、次の機種を探すときに飛ばす（開き直せばもう一度見る：
         # サイトが一時的に空を返しただけなら、次は取り込める）。
         self._no_racks = set()
+        self._no_racks_observed = {}
         # 自動取り込みが機種一覧で「未取り込みなし」になったときの文。窓はこれを見て閉じる（close_when_finished）。
         self._completed = None
         self._completion_coverage = None
@@ -1755,6 +1779,7 @@ class _Bridge:
                 self._fresh_since = datetime.now().astimezone()
                 self._completed = None
                 self._completion_coverage = None
+                self._no_racks_observed.clear()
                 self._saved_advances.clear()
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
@@ -2102,7 +2127,10 @@ class _Bridge:
         if store_path not in STORE_NAMES or not valid_day or not machine:
             return json.dumps({'url': None, 'message': '店舗・日付・機種名を特定できないため、飛ばせませんでした。'},
                               ensure_ascii=False)
-        self._no_racks.add((store_path, day, machine_key(machine)))
+        skipped = (store_path, day, machine_key(machine))
+        self._no_racks.add(skipped)
+        if self._auto.state()['enabled'] and self._target_day == day:
+            self._no_racks_observed[skipped] = datetime.now().astimezone().timestamp()
         # 手動のときは、戻った一覧で次の機種を探す（表を保存したあとと同じ）。
         self._manual_continuation = not self._auto.state()['enabled']
         # 入れ替えの日に後から確かめられるよう、飛ばした機種を残す（2026-10-11の「台情報なし」）。
@@ -2133,7 +2161,8 @@ class _Bridge:
                 if state['enabled'] and self._auto_session == session:
                     message = data.get('message') or '未取り込みの機種・グラフはありません。'
                     floor = data.get('capture_floor')
-                    coverage = ((request.get('store'), target_day, floor)
+                    checked_list = data.get('checked_list')
+                    coverage = ((request.get('store'), target_day, floor, checked_list)
                                 if target_day and floor is not None and not self._tables_only else None)
                     self._complete_capture(f'{message}（自動取り込みを停止しました）', state['seconds'], coverage)
         return result
@@ -2323,13 +2352,19 @@ class _Bridge:
                     message = '未取り込みの表はありません。'
                 # 数秒遅く起動した窓にも、実際の保存時刻がその窓の基準を満たす場合は完了を伝えられる。
                 names = {machine_key(machine['name']) for machine in machines}
-                # この窓で飛ばせる機種や、取得できないグラフがある場合は他窓の終了根拠にしない。
-                verified = not self._tables_only and all(
-                    (store_path, day, key) not in self._no_racks and key in last_capture
-                    and key in progress and progress[key][0] == progress[key][1] for key in names)
-                capture_floor = min(last_capture[key] for key in names) if verified else None
+                empty = {key for key in names if (store_path, day, key) in self._no_racks}
+                captured = names - empty
+                observed = [self._no_racks_observed.get((store_path, day, key)) for key in empty]
+                # リンクのないグラフ、時刻不明、以前の取り込みで飛ばしただけの機種は証明に含めない。
+                verified = not self._tables_only and captured and None not in observed and all(
+                    key in last_capture and key in progress and progress[key][0] == progress[key][1]
+                    for key in captured)
+                capture_floor = min([last_capture[key] for key in captured] + observed) if verified else None
+                checked_list = dict(machines=sorted(names), without_racks=sorted(empty)) if verified and empty else None
+                if checked_list:
+                    message = '取得できる機種・グラフの照合が済みました。台情報がない機種：' + '、'.join(sorted(empty)) + '。'
                 return json.dumps({'url': None, 'reason': 'all_done', 'message': message,
-                                   'capture_floor': capture_floor}, ensure_ascii=False)
+                                   'capture_floor': capture_floor, 'checked_list': checked_list}, ensure_ascii=False)
 
             def search(candidates, prefix=''):
                 # 一覧の並び（選んだ向き）の順に1回だけ見る：グラフが残る機種も、未取込・台数変更・
@@ -2790,8 +2825,8 @@ def close_when_finished(bridge, window, data_dir, window_id=None, starter=None) 
         if bridge._signal_path.exists():
             return False
         coverage = bridge._completion_coverage
-        cutoff = coverage[2] if coverage and coverage[:2] == (starter.store, starter.day) else None
-        if not starter.report('done', message, checked_cutoff=cutoff):
+        proof = coverage[2:] if coverage and coverage[:2] == (starter.store, starter.day) else ()
+        if not starter.report('done', message, *proof):
             return False
     write_notice(finished_path(data_dir, window_id), message)
     window.destroy()
@@ -2801,6 +2836,63 @@ def close_when_finished(bridge, window, data_dir, window_id=None, starter=None) 
 def take_finished_message(data_dir, window_id=None) -> str | None:
     """取り込み窓が閉じたあとに親画面が呼ぶ。自動で閉じたときの結果の文を返して知らせを消す（無ければ None）。"""
     return take_notice(finished_path(data_dir, window_id))
+
+
+def evaluate_with_deadline(dispatch, run, *, timeout=4.0):
+    """スクリプトが失敗・中断された場合も、結果を待つ監視を解放する。"""
+    finished = threading.Event()
+    result = []
+
+    def complete(value=None, *, error=None):
+        result.append((value, error))
+        finished.set()
+
+    def start():
+        if finished.is_set():
+            return  # UIに届く前に時間切れになった操作を後から実行しない。
+        try:
+            run(complete)
+        except Exception as error:
+            complete(error=error)
+
+    dispatch(start)
+    if not finished.wait(timeout):
+        finished.set()
+        raise TimeoutError('取り込み画面の操作への応答を待ちましたが、時間切れになりました。')
+    value, error = result[0]
+    if error is not None:
+        raise error
+    return value
+
+
+def install_bounded_webview2_evaluation(window):
+    """一括窓のWebView2だけ、失敗した結果も返し、監視を無期限に待たせない。"""
+    from System import Action, String
+    from System.Threading.Tasks import Task
+
+    browser = window.native.browser
+    control = window.native.webview
+
+    def evaluate(script, parse_json):
+        def run(complete):
+            def result(task):
+                try:
+                    value = json.loads(task.Result)
+                    if parse_json and isinstance(value, str):
+                        try:
+                            value = json.loads(value)
+                        except ValueError:
+                            pass
+                    complete(value)
+                except Exception as error:
+                    complete(error=RuntimeError(f'取り込み画面の操作に失敗しました：{error}'))
+
+            control.ExecuteScriptAsync(script).ContinueWith(
+                Action[Task[String]](result), browser.syncContextTaskScheduler)
+
+        return evaluate_with_deadline(lambda callback: control.BeginInvoke(Action(callback)), run)
+
+    browser.evaluate_js = evaluate
 
 
 def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, slot=0):
@@ -2828,9 +2920,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             return  # 起動元が台帳を確定できなかった窓はサイトを開かない
     take_finished_message(data_dir, window_id)  # 同じ窓IDの古い知らせが残っていれば消す（ほかの窓の分は消さない）
     starter = None
+    window_detail = ''
     if bulk is not None:
         starter = BulkStart(store, bulk['day'], bulk['direction'], bulk_status_path(data_dir, window_id),
                             peers=bulk.get('peers', ()))
+        window_detail = f'{bulk_label(store, bulk["direction"])}・{bulk["day"]}・窓 {window_id}'
         starter.report('preparing', '取り込み窓を開いています')
     layout = load_browser_layout(data_dir, _desktop_rect())
     bridge = _Bridge(db_path, reports_folder, str(Path(__file__).resolve()), layout=layout, start_url=start_url)
@@ -2854,9 +2948,35 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     window.events.before_load += bridge._loading
 
     load_serial = [0]  # 読み込み完了の知らせの通し番号（待っている間に別の文書へ替わったかを見る）
+    overlay_retry_at = [None]
+
+    def inject_overlay(serial):
+        if serial != load_serial[0]:
+            return
+        revision = bridge._connection.revision
+        overlay_retry_at[0] = None
+        try:
+            current = window.get_current_url() or ''
+            local_error_page = starter is None and current.startswith('data:')
+            if bridge._connection.showing_error or not (local_error_page or is_allowed_url(current)):
+                return
+            # 準備を読んだ直後に次のページへ移る場合も、同じスクリプトの中でAPIをもう一度確認する。
+            layout = json.dumps(bridge._layout['overlay'])
+            installed = window.evaluate_js('(() => {if (!' + ready_script('get_auto_capture')
+                                           + ') return false; window.__databaseLayout = ' + layout
+                                           + ';\n' + OVERLAY_JS + '\n'
+                                           + "return !!document.getElementById('database-overlay');})()")
+            if serial == load_serial[0] and revision == bridge._connection.revision and installed is True:
+                bridge._loaded()
+                return
+        except Exception as error:  # noqa: BLE001 - 画面準備の途中なら次の回で見直す
+            error_log.record(data_dir, 'meruhen.overlay', error, detail=window_detail)
+        if serial == load_serial[0]:
+            overlay_retry_at[0] = monotonic() + 1
 
     def install_overlay():
         load_serial[0] += 1
+        overlay_retry_at[0] = None
         serial = load_serial[0]
         try:
             current = window.get_current_url() or ''
@@ -2871,14 +2991,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             # 一括窓に表示された認証・確認ページを移動で上書きしない。カードも入れない。
             return
         # 重いときにページ・APIの準備より先に入れて失敗し、その画面で止まっていた（2026-11-30）。そろうまで待つ。
-        if wait_until_ready(window, 'get_auto_capture', lambda: load_serial[0] == serial) is None:
-            return
-        try:
-            window.evaluate_js('window.__databaseLayout = ' + json.dumps(bridge._layout['overlay'])
-                               + ';\n' + OVERLAY_JS)
-            bridge._loaded()
-        except Exception as error:  # noqa: BLE001 - 表示の失敗で取り込みは止めない。理由は残す
-            error_log.record(Path(db_path).parent, 'meruhen.overlay', error)
+        ready = wait_until_ready(window, 'get_auto_capture', lambda: load_serial[0] == serial)
+        if ready is True:
+            inject_overlay(serial)
+        elif ready is False:
+            overlay_retry_at[0] = monotonic() + 1
 
     stop = threading.Event()
     window.events.closed += stop.set
@@ -2898,12 +3015,12 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                 try:
                     may_capture = starter.step(bridge, window)
                 except Exception as error:  # noqa: BLE001 - 段取りの失敗は次の回に見直す
-                    error_log.record(data_dir, 'meruhen.bulk.step', error)
+                    error_log.record(data_dir, 'meruhen.bulk.step', error, detail=window_detail)
             try:
                 if may_capture and not bridge._poll_advance():
                     bridge._auto_tick()
             except Exception as exc:
-                error_log.record(Path(db_path).parent, 'meruhen.auto.tick', exc)
+                error_log.record(data_dir, 'meruhen.auto.tick', exc, detail=window_detail)
                 state = bridge.get_auto_capture()
                 if state['enabled']:
                     bridge._auto.pause('ON・待機：' + str(exc), state['revision'])
@@ -2912,6 +3029,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                     return
             except Exception as error:  # noqa: BLE001 - 閉じられなくても見張りは続ける
                 error_log.record(Path(db_path).parent, 'meruhen.auto.close', error)
+            if overlay_retry_at[0] is not None and monotonic() >= overlay_retry_at[0]:
+                inject_overlay(load_serial[0])
 
     native_handlers = []
 
@@ -2936,6 +3055,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         threading.Thread(target=show, name='meruhen-connection-error', daemon=True).start()
 
     def install_native():
+        if starter is not None:
+            install_bounded_webview2_evaluation(window)
         native_handlers.extend(install_webview2_handlers(
             window, bridge._connection, failed, bridge._overlay_ready.clear))
 

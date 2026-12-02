@@ -372,6 +372,50 @@ class BulkStartTests(unittest.TestCase):
                 self.assertEqual(answer['reason'], 'all_done')
                 self.assertIsNone(answer.get('capture_floor'))
 
+    def test_two_windows_must_agree_on_the_current_list_and_which_machine_has_no_racks(self):
+        folder = Path(self.tmp.name)
+        bridge = bi._Bridge(folder / 'db.sqlite3', folder, __file__)
+        bridge.set_auto_capture(True, 3.5, DAY, 'top')
+        starter = bi.BulkStart('saiwaichou', DAY, 'top', self.status, peers=('a', 'a', 'b'))
+        starter.started = True
+        first = bi.BulkStart('saiwaichou', DAY, 'bottom', self.status.with_name('a.json'))
+        second = bi.BulkStart('saiwaichou', DAY, 'tenth', self.status.with_name('b.json'))
+        cutoff = bi.stale_capture_cutoff(DAY, bridge._fresh_since)
+        page = FakeWindow('about:blank')
+        scope = dict(machines=['甲', '乙'], without_racks=['乙'])
+        first.report('done', '完了', cutoff, scope)
+        starter.step(bridge, page)
+        self.assertIsNone(bridge._completed)
+        second.report('done', '完了', cutoff, dict(machines=['甲', '乙', '丙'], without_racks=['乙']))
+        starter.step(bridge, page)
+        self.assertIsNone(bridge._completed)
+        second.report('done', '完了', cutoff - 1, scope)
+        starter.step(bridge, page)
+        self.assertIsNone(bridge._completed)
+        second.report('done', '完了', cutoff, scope)
+        self.assertFalse(starter.step(bridge, page))
+        self.assertIn('2窓で台情報がない機種を確認', bridge._completed)
+        self.assertEqual(page.loads, [])
+
+    def test_verified_list_can_include_an_explicit_no_racks_observation_from_this_run(self):
+        from core import Store
+        folder = Path(self.tmp.name)
+        db = Store(folder / 'db.sqlite3')
+        try:
+            db.save([dict(store='saiwaichou', kind_code=21, day=DAY, machine='甲', rack=1,
+                          games=500, bb=0, rb=0, max_hold=0, captured_at=datetime.now().astimezone().isoformat())])
+        finally:
+            db.close()
+        bridge = bi._Bridge(folder / 'db.sqlite3', folder, __file__)
+        bridge.set_auto_capture(True, 3.5, DAY, 'top')
+        bridge.skip_machine_without_racks(dict(store='saiwaichou', day=DAY, machine='乙'))
+        machines = [{'name': name, 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')}
+                    for name in ('甲', '乙')]
+        result = json.loads(bridge.next_unimported_machine(dict(store='saiwaichou', machines=machines, auto=True)))
+        self.assertEqual(result['reason'], 'all_done')
+        self.assertIsNotNone(result['capture_floor'])
+        self.assertEqual(result['checked_list'], dict(machines=['乙', '甲'], without_racks=['乙']))
+
     def test_missing_graph_without_link_is_local_completion_only(self):
         from core import Store
         db_path = Path(self.tmp.name) / 'db.sqlite3'

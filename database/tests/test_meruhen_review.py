@@ -4,6 +4,7 @@ import copy
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from unittest import mock
 
 import browser_import as bi
 import core
+import forward_validation
 import meruhen_bulk
 import meruhen_bulk_registry as registry_module
 from tests.test_meruhen_bulk import FakeProcess, FakeWindow
@@ -157,6 +159,19 @@ class LauncherReviewTests(unittest.TestCase):
             with mock.patch.object(registry_module, 'process_birth', return_value=None):
                 self.assertFalse(self.launcher.registry.backup_state()[3])
 
+    def test_daily_waits_for_actual_saves_even_when_window_records_remain(self):
+        windows, _, _ = self.launcher.launch()
+        registry = self.launcher.registry
+        for window in windows[:-1]:
+            window.process.code = 0
+        self.assertTrue(registry.has_pending())
+        self.assertTrue(registry.has_active_capture())
+        registry.mark_backup_ready(windows[-1].window_id)
+        self.assertTrue(registry.has_pending())
+        self.assertFalse(registry.has_active_capture())
+        with registry.launching():
+            self.assertTrue(registry.has_active_capture())
+
 
 class SavedContinuationTests(unittest.TestCase):
     def setUp(self):
@@ -270,10 +285,42 @@ class AppLaunchReviewTests(unittest.TestCase):
         self.assertNotIn(mock.call(['!disabled']), env['bulk_button'].state.call_args_list)
 
     def test_sources_include_starting_reservations_even_before_the_first_window_exists(self):
-        env = dict(capture_tracker=mock.Mock(has_open=lambda _: False), bulk_capture_pending=lambda: True)
+        env = dict(capture_tracker=forward_validation.CaptureWindowTracker(), bulk_starting=True,
+                   bulk_launcher=mock.Mock(), bulk_capture_pending=lambda: True)
         app_functions({'capture_open', 'open_sources'}, env)
         self.assertEqual(env['open_sources'](), ('meruhen',))
         self.assertEqual(env['open_sources'](exclude='pscube'), ('meruhen',))
+
+    def test_daily_does_not_wait_on_a_closed_bulk_window_in_the_parent(self):
+        tracker = forward_validation.CaptureWindowTracker()
+        tracker.add(mock.Mock(), 'メルヘン（長町南・上）', bulk=True)
+        env = dict(capture_tracker=tracker, bulk_starting=False, bulk_launcher=mock.Mock(),
+                   bulk_capture_pending=lambda: True, error_log=mock.Mock(), DATA_DIR=Path('unused'),
+                   sqlite3=sqlite3)
+        active = env['bulk_launcher'].registry.has_active_capture
+        active.side_effect = (True, False, sqlite3.OperationalError('模擬失敗'))
+        app_functions({'capture_open', 'open_sources'}, env)
+        self.assertEqual(env['open_sources'](), ('meruhen',))
+        self.assertEqual(env['open_sources'](), ())
+        self.assertEqual(env['open_sources'](), ('meruhen',))
+
+    def test_last_manual_close_requests_daily_even_if_backup_check_fails(self):
+        root = mock.Mock()
+        registry = mock.Mock()
+        registry.finish.return_value = (True, False)
+        registry.backup_state.side_effect = sqlite3.OperationalError('模擬失敗')
+        env = dict(capture_tracker=forward_validation.CaptureWindowTracker(), bulk_starting=False,
+                   bulk_launcher=types.SimpleNamespace(registry=registry), bulk_capture_pending=lambda: False,
+                   open_sources=mock.Mock(return_value=()), auto_variety_weeks=mock.Mock(),
+                   remember_history_check=mock.Mock(), check_pending_forward=mock.Mock(), start_daily=mock.Mock(),
+                   error_log=mock.Mock(), DATA_DIR=Path('unused'), sqlite3=sqlite3, root=root, logbox=mock.Mock())
+        app_functions({'watch_capture_window'}, env)
+        window = types.SimpleNamespace(alive=lambda: False, window_id='top', closed=False)
+        env['watch_capture_window'](mock.Mock(), 'メルヘン（幸町・上）', lambda: None, bulk_window=window)
+        root.after.call_args.args[1]()
+        env['start_daily'].assert_called_once_with(skip_sources=())
+        self.assertFalse(env['capture_tracker'].has_open())
+
 
     def test_close_confirmation_cancels_remaining_launches_and_skips_open_sources(self):
         env, queue = self.namespace([(types.SimpleNamespace(day='2026-12-01'), '最初', None),
@@ -310,6 +357,24 @@ class AppLaunchReviewTests(unittest.TestCase):
             env['start_daily']()
         self.assertEqual(due.call_args.kwargs['skip_sources'], ('meruhen',))
         env['daily_worker'].start.assert_called_once_with(skip_sources=('meruhen',))
+
+
+class BrowserReplyTests(unittest.TestCase):
+    def test_lost_browser_reply_times_out_and_late_dispatch_cannot_move(self):
+        queued = []
+        run = mock.Mock()
+        with self.assertRaises(TimeoutError):
+            bi.evaluate_with_deadline(queued.append, run, timeout=0)
+        queued[0]()
+        run.assert_not_called()
+        with self.assertRaises(TimeoutError):
+            bi.evaluate_with_deadline(lambda start: start(), lambda _: None, timeout=0)
+
+    def test_failed_browser_reply_releases_the_waiter_and_next_call_can_succeed(self):
+        dispatch = lambda start: start()
+        with self.assertRaisesRegex(RuntimeError, '模擬失敗'):
+            bi.evaluate_with_deadline(dispatch, lambda done: done(error=RuntimeError('模擬失敗')))
+        self.assertEqual(bi.evaluate_with_deadline(dispatch, lambda done: done(True)), True)
 
 
 if __name__ == '__main__':
