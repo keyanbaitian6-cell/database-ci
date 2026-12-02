@@ -288,6 +288,7 @@ class BulkStartTests(unittest.TestCase):
         self.assertEqual(self.read()['state'], 'auth')
         bridge._pending_advance = None
         self.assertFalse(starter.step(bridge, window))
+        self.assertTrue(bi.close_when_finished(bridge, mock.Mock(), self.tmp.name, 'w1', starter))
         self.assertEqual(self.read()['state'], 'done')
         self.assertIsNone(self.read()['checked_cutoff'])
         self.assertIn('別窓で完了を確認', bridge._completed)
@@ -309,7 +310,112 @@ class BulkStartTests(unittest.TestCase):
             bridge.next_unimported_machine({'auto': True, 'store': 'saiwaichou'})
         starter = self.starter()
         starter.step(bridge, FakeWindow(LIST['saiwaichou']))
+        self.assertTrue(bi.close_when_finished(bridge, mock.Mock(), self.tmp.name, 'w1', starter))
         self.assertEqual(self.read()['checked_cutoff'], 999)
+
+    def test_close_after_last_tick_publishes_completion_before_destroy(self):
+        bridge = bi._Bridge(Path(self.tmp.name) / 'db.sqlite3', Path(self.tmp.name), __file__)
+        starter = self.starter()
+        starter.report('running', '取り込み中')
+        # 監視のページ確認を終えた直後、次の監視を待たずに非同期の一覧照合が完了する。
+        bridge._complete_capture('取り込み完了', 3.5, ('saiwaichou', DAY, 123))
+        window = mock.Mock()
+        window.destroy.side_effect = lambda: self.assertEqual(self.read()['checked_cutoff'], 123)
+        # 状態ファイルが一時的に書けない場合は閉じる前に再試行する。
+        with mock.patch.object(bi, 'atomic_writer', side_effect=PermissionError('使用中')):
+            self.assertFalse(bi.close_when_finished(bridge, window, self.tmp.name, 'w1', starter))
+        window.destroy.assert_not_called()
+        self.assertTrue(bi.close_when_finished(bridge, window, self.tmp.name, 'w1', starter))
+        window.destroy.assert_called_once()
+        self.assertEqual(self.read()['state'], 'done')
+
+    def test_verified_peer_retires_only_finished_auto_save_navigation(self):
+        for in_memory in (False, True):
+            with self.subTest(in_memory=in_memory):
+                bridge = bi._Bridge(Path(self.tmp.name) / 'db.sqlite3', Path(self.tmp.name), __file__)
+                bridge._signal_path = Path(self.tmp.name) / 'signal.json'
+                bridge.set_auto_capture(True, 3.5, DAY, 'bottom')
+                cutoff = bi.stale_capture_cutoff(DAY, bridge._fresh_since)
+                revision = bridge.get_auto_capture()['revision']
+                payload = {'message': '保存しました', 'next_url': LIST['saiwaichou']}
+                if in_memory:
+                    bridge._pending_advance = (payload, revision, bridge._auto_session - 1, LIST['saiwaichou'])
+                    self.assertFalse(bridge._accept_peer_completion(DAY, cutoff, '完了', True))
+                    bridge._pending_advance = (payload, revision, bridge._auto_session, LIST['saiwaichou'])
+                else:
+                    bridge._signal_path.write_text(json.dumps(payload), encoding='utf-8')
+                    self.assertFalse(bridge._accept_peer_completion(DAY, cutoff, '完了', True))
+                    self.assertTrue(bridge._signal_path.exists(), '手動保存の通知は消さない')
+                    bridge._advance_generation, bridge._advance_session = revision, bridge._auto_session
+                child = mock.Mock()
+                bridge._children = [child]
+                child.poll.return_value = None
+                self.assertFalse(bridge._accept_peer_completion(DAY, cutoff, '完了', True))
+                child.poll.return_value = 0
+                self.assertFalse(bridge._accept_peer_completion(DAY, cutoff - 1, '完了', True))
+                self.assertTrue(bridge._accept_peer_completion(DAY, cutoff, '完了', True))
+                self.assertIsNone(bridge._pending_advance)
+                self.assertFalse(bridge._signal_path.exists())
+
+    def test_skips_and_unknown_capture_time_cannot_certify_peer_completion(self):
+        bridge = bi._Bridge(Path(self.tmp.name) / 'db.sqlite3', Path(self.tmp.name), __file__)
+        bridge.set_auto_capture(True, 3.5, DAY, 'top')
+        machine = {'name': '甲', 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')}
+        payload = {'store': 'saiwaichou', 'machines': [machine], 'auto': True}
+        for skipped in (True, False):
+            with self.subTest(skipped=skipped):
+                bridge._no_racks = {('saiwaichou', DAY, '甲')} if skipped else set()
+                times = {'甲': bridge._fresh_since.timestamp()} if skipped else {}
+                with mock.patch.object(bi, 'machine_progress', return_value={'甲': (1, 1)}), \
+                        mock.patch.object(bi, 'machine_last_capture', return_value=times):
+                    answer = json.loads(bridge._next_unimported_machine(payload))
+                self.assertEqual(answer['reason'], 'all_done')
+                self.assertIsNone(answer.get('capture_floor'))
+
+    def test_missing_graph_without_link_is_local_completion_only(self):
+        from core import Store
+        db_path = Path(self.tmp.name) / 'db.sqlite3'
+        db = Store(db_path)
+        try:
+            db.save([dict(store='saiwaichou', kind_code=21, day=DAY, machine='甲', rack=1,
+                          games=500, bb=3, rb=2, max_hold=100)])
+        finally:
+            db.close()
+        bridge = bi._Bridge(db_path, Path(self.tmp.name), __file__)
+        bridge.set_auto_capture(True, 3.5, DAY, 'top')
+        machine = {'name': '甲', 'count': 1, 'rack_scope': [1],
+                   'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')}
+        answer = json.loads(bridge.next_unimported_machine({'store': 'saiwaichou', 'machines': [machine], 'auto': True}))
+        self.assertEqual(answer['reason'], 'all_done')
+        self.assertIn('個別リンクがない1番台', answer['message'])
+        self.assertIsNone(bridge._completion_coverage)
+
+    def test_peer_proof_does_not_mix_counts_and_times_from_different_saves(self):
+        from core import Store
+        db_path = Path(self.tmp.name) / 'db.sqlite3'
+        writer = Store(db_path)
+        self.addCleanup(writer.close)
+        writer.db.execute('PRAGMA journal_mode=WAL')
+        row = dict(store='saiwaichou', kind_code=21, day=DAY, machine='甲', rack=1, games=20,
+                   bb=0, rb=0, max_hold=0, captured_at='2000-01-01T12:00:00+09:00')
+        writer.save([row], log_candidates=False)
+        bridge = bi._Bridge(db_path, Path(self.tmp.name), __file__)
+        bridge.set_auto_capture(True, 3.5, DAY, 'top')
+        original = bi.machine_progress
+
+        def save_after_counts(*args):
+            counts = original(*args)
+            self.assertEqual(counts['甲'], (1, 1))  # 古い表は当たり0回
+            writer.save([dict(row, games=500, bb=3, captured_at=bridge._fresh_since.isoformat())],
+                        log_candidates=False)
+            return counts
+
+        machine = {'name': '甲', 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')}
+        with mock.patch.object(bi, 'machine_progress', side_effect=save_after_counts):
+            answer = json.loads(bridge.next_unimported_machine({'store': 'saiwaichou', 'machines': [machine], 'auto': True}))
+        self.assertEqual(answer['reason'], 'table')
+        self.assertIsNone(bridge._completed)
+        self.assertEqual(original(writer, 'saiwaichou', DAY)['甲'], (0, 1))  # 新しい表はグラフが必要
 
     def test_challenge_while_running_waits_and_resumes_without_pressing_start_again(self):
         bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
@@ -337,16 +443,13 @@ class BulkStartTests(unittest.TestCase):
         self.assertEqual(window.loads, [])
         self.assertEqual(bridge.calls, [(True, 3.5, DAY, 'bottom')])
 
-    def test_running_window_reports_done_and_stopped(self):
+    def test_running_window_reports_manual_stop(self):
         bridge, window, starter = FakeBridge(), FakeWindow(LIST['saiwaichou']), self.starter()
         window.probe = {'kind': 'machines'}
         starter.step(bridge, window)
         bridge.auto['enabled'] = False  # 利用者が窓の停止ボタンを押した
         self.assertTrue(starter.step(bridge, window))  # 対象ページでの手動保存通知は止めない
         self.assertEqual(self.read()['state'], 'stopped')
-        bridge._completed = '11/27 長町南：未取り込みの機種はありません（自動取り込みを停止しました）'
-        starter.step(bridge, window)
-        self.assertEqual((self.read()['state'], self.read()['message']), ('done', bridge._completed))
 
     def test_connection_failure_before_start_is_stopped(self):
         bridge, window, starter = FakeBridge(), FakeWindow(bi.BROWSER_URLS['saiwaichou']), self.starter()

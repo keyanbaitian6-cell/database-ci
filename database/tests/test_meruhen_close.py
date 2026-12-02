@@ -145,7 +145,7 @@ class TwoWindowNoticeTests(unittest.TestCase):
         # 窓を開いたときに消すのは同じ窓IDの古い知らせだけ（2つ目の窓が1つ目の未読の知らせを消さない）
         self.assertIn('data_dir = Path(db_path).parent', session)
         self.assertIn('take_finished_message(data_dir, window_id)', session)
-        self.assertIn('close_when_finished(bridge, window, Path(db_path).parent, window_id)', session)
+        self.assertIn('close_when_finished(bridge, window, data_dir, window_id, starter)', session)
         self.assertIn('run_session(db_arg, reports_arg, positional[2] if len(positional) > 2 else None,', source)
 
 

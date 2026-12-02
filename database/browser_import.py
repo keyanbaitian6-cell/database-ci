@@ -1236,7 +1236,7 @@ class BulkStart:
             except Exception as error:  # noqa: BLE001 - 点滅は知らせだけ。失敗しても取り込みは続ける
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.flash', error)
         if (state, message, checked_cutoff) == self._written_status:
-            return
+            return True
         try:
             with atomic_writer(self.status_path) as out:
                 json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
@@ -1245,8 +1245,9 @@ class BulkStart:
                            'checked_cutoff': checked_cutoff}, out, ensure_ascii=False)
         except OSError as error:
             error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
-        else:
-            self._written_status = state, message, checked_cutoff
+            return False
+        self._written_status = state, message, checked_cutoff
+        return True
 
     def _wait_for_auth(self, message):
         self._may_open_list = False
@@ -1295,10 +1296,7 @@ class BulkStart:
         """自動取り込みの処理を進めてよいページであれば True。"""
         self._checked_at = self._clock()
         if bridge._completed:
-            coverage = getattr(bridge, '_completion_coverage', None)
-            cutoff = coverage[2] if coverage and coverage[:2] == (self.store, self.day) else None
-            self.report('done', bridge._completed, checked_cutoff=cutoff)
-            return bridge._pending_advance is not None  # 完了前に届いた保存通知があれば処理する
+            return bridge._pending_advance is not None or bridge._signal_path.exists()
         if bridge._connection.failure:
             self.report('stopped', bridge._connection.failure['message'])
             return False
@@ -1311,7 +1309,6 @@ class BulkStart:
                     and not self._waiting_for_check(window))
 
         if self.state == 'auth' and self._finish_from_peer(bridge):
-            self.report('done', bridge._completed)
             return False
 
         url = window.get_current_url()
@@ -2131,11 +2128,21 @@ class _Bridge:
         with self._auto._lock, self._submit_lock:
             state = self._auto.state()
             if (self._completed or self._retrying or self._connection.failure or state['enabled'] != started
-                    or (started and self._target_day != day)
-                    or self._pending_advance is not None or self._signal_path.exists()
+                    or (self._target_day != day and (started or self._target_day is not None))
                     or any(child.poll() is None for child in self._children)
                     or not cutoff >= stale_capture_cutoff(day, self._fresh_since)):
                 return False
+            # 保存した子が終了し、同店の全件が確認できたら、この自動取り込みの「次へ」だけは不要。
+            # 手動保存や別の自動取り込みで受けた通知は、通常の保存後処理に残す。
+            if self._pending_advance is not None:
+                _, generation, session, _ = self._pending_advance
+                if not started or generation is None or session != self._auto_session:
+                    return False
+            if self._signal_path.exists():
+                if not started or self._advance_generation is None or self._advance_session != self._auto_session:
+                    return False
+                self._signal_path.unlink(missing_ok=True)
+            self._pending_advance = None
             self._complete_capture(f'同じ店舗・営業日の別窓で完了を確認しました。{message}', state['seconds'])
             return True
 
@@ -2259,6 +2266,8 @@ class _Bridge:
 
         db = Store(self._db_path, timeout=MERUHEN_DB_WAIT)
         try:
+            # 別窓の保存をまたいで、古いグラフ件数と新しい取り込み時刻を組み合わせない。
+            db.db.execute('BEGIN')
             progress = machine_progress(db, store_path, day)
             last_capture = machine_last_capture(db, store_path, day)
             cutoff = stale_capture_cutoff(day, self._fresh_since)
@@ -2294,10 +2303,11 @@ class _Bridge:
                     message = '未取り込みの表はありません。'
                 # 数秒遅く起動した窓にも、実際の保存時刻がその窓の基準を満たす場合は完了を伝えられる。
                 names = {machine_key(machine['name']) for machine in machines}
-                checked_names = names - {key for location, checked_day, key in self._no_racks
-                                         if location == store_path and checked_day == day}
-                capture_floor = (min(last_capture[key] for key in checked_names)
-                                 if checked_names and checked_names <= last_capture.keys() else cutoff)
+                # この窓で飛ばせる機種や、取得できないグラフがある場合は他窓の終了根拠にしない。
+                verified = not self._tables_only and all(
+                    (store_path, day, key) not in self._no_racks and key in last_capture
+                    and key in progress and progress[key][0] == progress[key][1] for key in names)
+                capture_floor = min(last_capture[key] for key in names) if verified else None
                 return json.dumps({'url': None, 'reason': 'all_done', 'message': message,
                                    'capture_floor': capture_floor}, ensure_ascii=False)
 
@@ -2748,7 +2758,7 @@ def finished_path(data_dir, window_id=None) -> Path:
     return Path(data_dir) / name
 
 
-def close_when_finished(bridge, window, data_dir, window_id=None) -> bool:
+def close_when_finished(bridge, window, data_dir, window_id=None, starter=None) -> bool:
     """自動取り込みが機種一覧で「未取り込みなし」になり、保存の処理も終わっていれば、結果の文を親画面への知らせに
     残して窓を閉じる（2026-10-30 利用者「各取り込み終わったら停止してほしい」、PCのメルヘン）。閉じたあとの
     バックアップは、今までどおり run_session が保存の処理の終了を待ってから行う。手動の取り込みでは閉じない。"""
@@ -2756,6 +2766,13 @@ def close_when_finished(bridge, window, data_dir, window_id=None) -> bool:
     if (not message or bridge._submit_lock.locked() or bridge._pending_advance is not None
             or any(child.poll() is None for child in bridge._children)):
         return False
+    if starter is not None:
+        if bridge._signal_path.exists():
+            return False
+        coverage = bridge._completion_coverage
+        cutoff = coverage[2] if coverage and coverage[:2] == (starter.store, starter.day) else None
+        if not starter.report('done', message, checked_cutoff=cutoff):
+            return False
     write_notice(finished_path(data_dir, window_id), message)
     window.destroy()
     return True
@@ -2871,7 +2888,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                 if state['enabled']:
                     bridge._auto.pause('ON・待機：' + str(exc), state['revision'])
             try:
-                if close_when_finished(bridge, window, Path(db_path).parent, window_id):
+                if close_when_finished(bridge, window, data_dir, window_id, starter):
                     return
             except Exception as error:  # noqa: BLE001 - 閉じられなくても見張りは続ける
                 error_log.record(Path(db_path).parent, 'meruhen.auto.close', error)
