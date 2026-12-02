@@ -5958,3 +5958,4 @@
 | 閲覧ページの公開・配信確認 | 済 | `663c13a`、Pages成功、5ファイルのハッシュ一致・6パス404 |
 | GAS貼り替え・実Google同期・実iPhone | 未確認 | 利用者の作業・実機確認が残る |
 | この完了まとめのGitHub反映 | 未実施 | 手元保存・ローカルコミットのみ。追加pushなし |
+- 追記（Claude、12/2）：上の「P’s CUBE同期の初回失敗1件（原因未確定）」は、Claudeの手元でも同じ試験（`全期間バックアップは既存PCで読み込み可能で…`）が同じ形で落ちた。`test_pscube_cloud_sync.mjs:590` は環境変数 `PYTHON` が無いと `python` を呼び、このPCの `python` はMicrosoft Storeの入口（終了コード9009）なので失敗する。`PYTHON=database/.venv/Scripts/python.exe` を指定すると50件すべて成功した。試験の環境の問題で、Geminiの修正による失敗ではない。全体ゲートは `PYTHON` を渡すので落ちない。正本CI [46878982634](https://github.com/imakurudev-eng/database/actions/runs/46878982634) は21時台の確認時点で `pc (ubuntu-latest, UTC)` 成功、`pc (windows-latest, UTC)`・`full` は実行中。
