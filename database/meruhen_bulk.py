@@ -16,6 +16,8 @@ from pathlib import Path
 import browser_import as bi
 from meruhen_bulk_registry import BulkRegistry
 
+LAUNCH_INTERVAL_MS = 2000
+
 
 class BulkWindow:
     def __init__(self, store, day, direction, window_id, process):
@@ -77,12 +79,36 @@ class BulkLauncher:
         return added
 
     def launch(self):
-        """足りない窓だけを順に開く。戻り値：(開いた窓, 開いていたので飛ばした窓の名前, 開けなかった (名前, 例外))。"""
-        day = self.today()  # 全窓で共有する営業日。ここで1回だけ決める
+        """全枠を同期的に処理し、起動・省略・失敗の一覧を返す。"""
         started, skipped, failed = [], [], []
+        for window, label, error in self.launch_slots():
+            if window is not None:
+                started.append(window)
+            elif error is not None:
+                failed.append((label, error))
+            else:
+                skipped.append(label)
+        return started, skipped, failed
+
+    def launch_slots(self):
+        """呼び出し側が次の枠を要求するたびに、その場で台帳を調べて1窓だけ起動する。"""
+        day = self.today()
+        # 押した時に動いていた窓は、順番待ちの数秒で完了しても開き直さない。
+        already_open = set()
+        for record in self.registry.entries():
+            if record.day == day:
+                try:
+                    if record.poll() is None:
+                        already_open.add((record.store, record.direction))
+                except OSError:
+                    pass  # 自分の順番で台帳がもう一度調べ、確認できなければその枠の失敗を返す。
         window_ids = {pair: uuid.uuid4().hex[:12] for pair in bi.BULK_ORDER}
         for slot, ((store, direction), window_id) in enumerate(window_ids.items()):
             key = (store, day, direction)
+            label = bi.bulk_label(store, direction)
+            if (store, direction) in already_open:
+                yield None, label, None
+                continue
             peers = [wid for (peer_store, _), wid in window_ids.items() if peer_store == store and wid != window_id]
 
             def spawn():
@@ -94,15 +120,14 @@ class BulkLauncher:
             try:
                 process = self.registry.launch(key, window_id, spawn)
             except (OSError, sqlite3.Error) as error:
-                failed.append((bi.bulk_label(store, direction), error))
+                yield None, label, error
                 continue
             if process is None:
-                skipped.append(bi.bulk_label(store, direction))
+                yield None, label, None
                 continue
             window = BulkWindow(store, day, direction, window_id, process)
             self.windows[window_id] = window
-            started.append(window)
-        return started, skipped, failed
+            yield window, label, None
 
     def rows(self):
         """稼働中の窓をすべて出す。店・向きごとに、終了した窓だけなら最新の一窓を出す。"""

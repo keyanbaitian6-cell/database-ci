@@ -591,6 +591,17 @@ class BulkLauncherTests(unittest.TestCase):
             self.assertEqual(set(bulk['peers']), {peer.window_id for peer in started
                                                   if peer.store == window.store and peer is not window})
 
+    def test_waiting_between_launches_never_starts_the_next_slot_early(self):
+        slots = self.launcher.launch_slots()
+        first, _, _ = next(slots)
+        self.assertEqual(len(self.processes), 1)
+        self.launcher.today = lambda: self.fail('予約済みの窓は日付を取り直さない')
+        second, _, _ = next(slots)
+        self.assertEqual(len(self.processes), 2)
+        self.assertEqual(second.day, first.day)
+        slots.close()  # 親画面を終了しても起動前の4窓は開かない
+        self.assertEqual(len(self.launcher.registry.entries()), 2)
+
     def test_pressing_again_does_not_open_running_windows_twice(self):
         self.days = iter(['2026-11-27'] * 3)
         self.launcher.today = lambda: next(self.days)
@@ -603,6 +614,17 @@ class BulkLauncherTests(unittest.TestCase):
         started, skipped, _ = self.launcher.launch()
         self.assertEqual([w.label for w in started], ['幸町・下'])
         self.assertEqual(len(skipped), 5)
+        self.assertEqual(len(self.processes), 7)
+
+    def test_window_running_at_press_is_not_reopened_if_it_finishes_during_the_delay(self):
+        self.launcher.today = lambda: '2026-11-27'
+        self.launcher.launch()
+        self.processes[0].code = 0
+        slots = self.launcher.launch_slots()
+        window, _, _ = next(slots)
+        self.assertEqual(window.label, '長町南・上')
+        self.processes[-2].code = 0  # 開始時には動いていた幸町・10機種目が完了
+        self.assertTrue(all(window is None and error is None for window, _, error in slots))
         self.assertEqual(len(self.processes), 7)
 
     def test_one_failed_launch_does_not_stop_the_others(self):

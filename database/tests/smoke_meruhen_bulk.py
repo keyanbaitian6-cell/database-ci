@@ -221,9 +221,11 @@ def app_child(folder):
     Store(app.DATA_DIR / 'database.sqlite3').close()
     import browser_import as bi
     launched = []
+    launch_times = []
 
     def command(window_id):
         launched.append(window_id)
+        launch_times.append(time.monotonic())
         return [sys.executable, str(HERE), '--window', str(app.DATA_DIR / 'database.sqlite3'),
                 str(app.ROOT / 'reports'), window_id]
     app.meruhen_browser_command = command
@@ -298,7 +300,14 @@ def app_child(folder):
         button = next(w for w in widgets(root) if w.winfo_class() == 'TButton' and '一括取り込み' in str(w.cget('text')))
         button.invoke()
         button.invoke()  # 連打
+        assert len(launched) == 1 and button.instate(['disabled']), launched
+        between = []
+        root.after_idle(lambda: between.append(len(launched)))
         yield from until(lambda: len(statuses()) == 6, 'six status files')
+        assert between == [1] and not button.instate(['disabled']), (between, launched)
+        gaps = [b - a for a, b in zip(launch_times, launch_times[1:])]
+        assert len(gaps) == 5 and min(gaps) >= 1.95, gaps
+        results['passed'].append('起動の間も親画面が応答し、6窓の起動間隔は ' + '、'.join(f'{g:.2f}秒' for g in gaps))
         yield 2000
         assert len(launched) == 6, launched
         order = [(statuses()[w]['store'], statuses()[w]['direction']) for w in launched]
@@ -563,7 +572,7 @@ def restart_app_child(folder, phase):
         current = {r.window_id: r.pid for r in registry.entries() if r.poll() is None}
         assert current == previous, (current, previous)
         button.invoke()
-        assert not launches and '同じ店・日・向きの窓が動いている' in log(), launches
+        assert not launches and '同じ店・日・向きの窓が起動済み' in log(), launches
         def row_widgets():
             return [str(w) for w in widgets(root) if w.winfo_class() == 'TLabel'
                     and str(w.cget('text')).startswith(labels)]

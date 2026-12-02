@@ -887,9 +887,9 @@ def main():
                command=lambda: open_anaslo_converter()).grid(row=1, column=1, sticky='ew', ipadx=22, ipady=9,
                                                              padx=(14, 0), pady=(9, 0))
     # メルヘン2店舗の一括取り込み（2026-11-28）。上の「メルヘンワールドを取り込む」は1窓ずつの操作用に残す。
-    ttk.Button(imports, text='メルヘン2店舗を一括取り込み（長町南・幸町 × 上・下・10機種目からの6窓）',
-               command=lambda: open_meruhen_bulk()).grid(row=2, column=0, columnspan=2, sticky='ew',
-                                                         ipadx=22, ipady=9, pady=(9, 0))
+    bulk_button = ttk.Button(imports, text='メルヘン2店舗を一括取り込み（長町南・幸町 × 上・下・10機種目からの6窓）',
+                             command=lambda: open_meruhen_bulk())
+    bulk_button.grid(row=2, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(9, 0))
     bulk_rows = ttk.Frame(tab_home)
     bulk_rows.pack(anchor='w', fill='x', pady=(6, 0))
     # よく使うボタン（まとめ・記録・取り消し・パチンコ）を取り込みのすぐ下に。窓が小さいときに見切れても困らない
@@ -1114,6 +1114,10 @@ def main():
                 return
             bulk_remaining = False
             if bulk_window is not None:
+                if bulk_starting:
+                    # 後続の窓がまだ台帳にない間に、先に閉じた窓を最終窓として処理しない。
+                    root.after(2000, check)
+                    return
                 try:
                     finished = bulk_launcher.registry.finish(bulk_window.window_id)
                 except (OSError, sqlite3.Error) as error:
@@ -1369,14 +1373,18 @@ def main():
     # 窓の中の段取り（機種一覧→上から／下から取り込む、人間認証での待機と再開）は browser_import.BulkStart。
     # 窓ごとの終了後の処理は個別の取り込みと同じ watch_capture_window に任せる。バックアップは子窓自身が行う。
     import meruhen_bulk
+    from browser_import import BULK_ORDER
     bulk_launcher = meruhen_bulk.BulkLauncher(
         DATA_DIR, lambda window_id: meruhen_browser_command(window_id),
         lambda command: subprocess.Popen(command, cwd=str(ROOT)))
     bulk_shown = {}
     bulk_labels = []  # 表示順に保持し、状態が変わった行だけを書き換える
     bulk_timer = [None]  # 状態表示の更新の予約（1つだけ）
+    bulk_starting = False
 
     def bulk_capture_pending():
+        if bulk_starting:
+            return True
         try:
             return bulk_launcher.registry.has_pending()
         except (OSError, sqlite3.Error) as error:
@@ -1391,22 +1399,41 @@ def main():
         watch_capture_window(window.process, f'メルヘン（{window.label}）', take, bulk_window=window)
 
     def open_meruhen_bulk():
-        try:
-            started, skipped, failed = bulk_launcher.launch()
-        except OSError as exc:
-            messagebox.showerror('起動できません', f'一括取り込みを開始できません：{exc}', parent=root)
+        nonlocal bulk_starting
+        if bulk_starting or daily_closing[0]:
             return
-        for window in started:
-            watch_bulk_window(window)
-        if started:
-            logbox.insert('end', f'メルヘン2店舗の一括取り込みを始めました（{started[0].day}・'
-                          + '、'.join(w.label for w in started) + '）。窓ごとの状態はボタンの下に出ます。\n')
-        if skipped:
-            logbox.insert('end', '同じ店・日・向きの窓が動いているので開きませんでした：' + '、'.join(skipped) + '\n')
-        for label, error in failed:
-            logbox.insert('end', f'{label}の窓を開けませんでした：{error}\n')
-        logbox.see('end')
-        refresh_bulk_rows()
+        bulk_starting = True
+        bulk_button.state(['disabled'])
+        slots = enumerate(bulk_launcher.launch_slots(), 1)
+
+        def open_next():
+            nonlocal bulk_starting
+            scheduled = False
+            try:
+                if daily_closing[0]:
+                    return
+                for number, (window, label, error) in slots:
+                    if window is not None:
+                        watch_bulk_window(window)
+                        tell(f'メルヘン（{label}）の取り込み窓を開きました（{window.day}）。\n')
+                        refresh_bulk_rows()
+                    elif error is not None:
+                        tell(f'{label}の窓を開けませんでした：{error}\n')
+                    else:
+                        tell(f'同じ店・日・向きの窓が起動済みのため省略しました：{label}\n')
+                        continue
+                    if number < len(BULK_ORDER):
+                        root.after(meruhen_bulk.LAUNCH_INTERVAL_MS, open_next)
+                        scheduled = True
+                        return
+            except (OSError, sqlite3.Error) as exc:
+                tell(f'一括取り込みの起動を続けられませんでした：{exc}\n')
+            finally:
+                if not scheduled:
+                    bulk_starting = False
+                    bulk_button.state(['!disabled'])
+
+        open_next()
 
     def refresh_bulk_rows():
         if bulk_timer[0] is not None:
