@@ -6009,3 +6009,18 @@
 - 変更は `database/app.py`、`database/browser_import.py`、`database/meruhen_bulk_registry.py` と、`database/tests/` の `smoke_meruhen_bulk.py`、`test_meruhen_bulk.py`、`test_meruhen_review.py`、`test_daily_status.py`、`test_saiwaichou_history.py`。
 - 日本時間（UTC+09:00）でPC全試験 `python -m unittest discover -s tests` を実行。初回1,298件では変更に合わせる必要があった試験3件と、それを内包するTk試験1件が失敗。試験の接続を更新し、定期確認の回帰1件を追加。関連34件を再実行し、単独実行で試験用のモジュール探索パスが必要だった1件も `PYTHONPATH=tests` を指定して成功。最終の異なるPC試験1,299件の成功を確認した。
 - 一時DB・localhostの実WebView2試験は `smoke_meruhen_bulk.py --stalled` 13項目、`--peer-close` 12項目、`--restart` 4項目、`smoke_auto_capture.py` 7項目が成功。認証待ちの長町南の窓と、保存後の次への通知を保留した幸町・上を含めて6窓が閉じた。終了後の日次学習の呼び出しと通常1窓の収集も確認。対象サイトへの接続・実運用での再確認、GitHubへの送信は未実施。
+
+### 2026-12-03 指摘11-2（サイトセブン2つ目の窓の確認をなくす）・10(A)の見本・Codex `8f2c2ff` までの確認と送信（Claude）
+
+- 依頼：利用者「いちいち二つ目の許可いらないや」（レビュー `DATABASE_REVIEW_20261202.md` 指摘11-2）。10(A)は「機種を細くするとどうなるか案をみせて。そこからきめる」。
+- 変更：`database/app.py` に `site777_needs_confirm(open_count)`（開いている窓が2つ以上＝3つ目を開くときだけ True）を足し、`open_site777_browser` の確認をそれに替えた。確認の文は「Nつの窓で同時に取り込むと約N倍」と、上から・下から・10機種目から・20機種目からを分ける案内に更新。1つの窓の取り込み間隔（3〜5秒）は変えていない。
+- 試験：`database/tests/test_site777_browser.py` に `test_the_second_window_opens_without_asking_and_the_third_asks`（0・1つ→確かめない、2・3つ→確かめる、古い条件がソースに無い）。`TZ=JST-9` で PC全試験 `unittest discover -s tests` 1,300件 OK（Codex の `c1d2aa9`・`8d48474` を含む作業コピーで実行）。
+- 10(A)：コードは変えていない。チャットで iPhone 15 幅（393）の見本を3つ（今の124・案1 84・案2 64）見せ、利用者の決定待ち。
+- 送信：Codex の `c1d2aa9`・`8d48474`・`8f2c2ff`（未送信だった）と、この変更をまとめて `tools/push_ci.py` で正本へ1回送る。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 2つ目の窓は確かめずに開く | 済 | `site777_needs_confirm(1) == False`、上の試験 |
+| 3つ目からは確かめる | 済 | `site777_needs_confirm(2) == True`、上の試験 |
+| ほかを壊していない | 済 | PC全試験 1,300件 OK |
+| 実画面で2つ目が確認なしで開く | 未確認 | 利用者が次に2つ目を開いたとき |

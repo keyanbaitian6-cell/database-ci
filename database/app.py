@@ -140,6 +140,11 @@ def site777_browser_command(window_id=None):
     return command, here
 
 
+def site777_needs_confirm(open_count):
+    """サイトセブンの窓をもう1つ開く前に確かめるか。2つ目までは確かめず、3つ目から確かめる（2026-12-03 指摘11-2）。"""
+    return open_count >= 2
+
+
 def decode_machine_token(token):
     if not token:
         return None
@@ -1545,16 +1550,16 @@ def main():
     site777_process = []
 
     def open_site777_browser():
-        # 基本は1つの窓で取り込む。開いているときは確かめてから、もう1つ開ける（2026-11-10 利用者「基本は一つでしか
-        # 取り込まないけど多重起動許してほしい。下から取り込みを入れた意味がないので」）。2つの窓で同時に取り込むと
-        # サイトへのアクセスが約2倍になる（1つの窓は3〜5秒に1ページ）。済んだ機種は機種一覧に戻ったときに飛ばす。
+        # 2つ目の窓までは確かめずに開き、3つ目からは確かめる（2026-12-03 利用者「いちいち二つ目の許可いらないや」。
+        # 11/10 に多重起動を許し、11/15 に「2つ同時でも問題ない」と決めた。レビュー指摘11-2）。1つの窓は3〜5秒に
+        # 1ページなので、窓の数だけサイトへのアクセスが増える。済んだ機種は機種一覧に戻ったときに飛ばす。
         site777_process[:] = [p for p in site777_process if p.poll() is None]
-        if site777_process and not messagebox.askyesno(
+        if site777_needs_confirm(len(site777_process)) and not messagebox.askyesno(
                 'もう1つ開きますか',
                 f'サイトセブンの窓は{len(site777_process)}つ開いています。もう1つ開きますか？\n\n'
-                '2つの窓で同時に取り込むと、サイトへのアクセスが約2倍になります。同じ日を取るときは、'
-                '片方を「上から取り込む」、もう片方を「下から取り込む」にしてください'
-                '（もう片方が済ませた機種は、機種一覧に戻ったときに飛ばします）。', parent=root):
+                f'{len(site777_process) + 1}つの窓で同時に取り込むと、サイトへのアクセスが約{len(site777_process) + 1}倍になります。'
+                '同じ日を取るときは、窓ごとに「上から」「下から」「10機種目から」「20機種目から」を分けてください'
+                '（ほかの窓が済ませた機種は、機種一覧に戻ったときに飛ばします）。', parent=root):
             return
         import uuid
         window_id = uuid.uuid4().hex[:12]
