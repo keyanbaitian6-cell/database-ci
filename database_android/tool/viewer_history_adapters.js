@@ -104,7 +104,11 @@ function vhGroup(doc, site) {
     if (!grouped.has(r.day)) grouped.set(r.day, []); grouped.get(r.day).push(r);
   }
   // イベントだけのバックアップも日付単位で処理する。
-  for (const e of doc.date_events || []) if (!grouped.has(e.day)) grouped.set(e.day, []);
+  // ただしメルヘンは date_events を一覧の見出し（mergeHeader）だけで統合し、日別原本には持たない。
+  // records・record_deletions がどちらも空の日を日別処理すると空の日別原本・history_day_inputs が残るため省く（2026-12-02）。
+  if (site !== 'meruhen') {
+    for (const e of doc.date_events || []) if (!grouped.has(e.day)) grouped.set(e.day, []);
+  }
   if (site === 'meruhen') for (const m of vhDeletions(doc)) if (!grouped.has(m.day)) grouped.set(m.day, []);
   const captures = new Set(doc.rack_captures || []);
   return new Map([...grouped].map(([day, records]) => [day, {...doc, site, day, records,

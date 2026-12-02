@@ -566,7 +566,7 @@ function meruhenWrite(folder, file, name, text) {
   throw new MeruhenCloudStop('output', name + ' の更新に失敗しました（' + last + '）。次の自動実行でやり直します。');
 }
 // BEGIN GENERATED VIEWER PARTS
-const SCRIPT_RELEASE = '722eadb1a018';
+const SCRIPT_RELEASE = '1f34387b136e';
 // 日別の不変ファイルと、最後に確定する一覧。Google・ブラウザで同じ検査を使う。
 const VP_FORMAT = 'database-viewer-parts';
 const VP_MAX_BYTES = 48 * 1024 * 1024;
@@ -849,7 +849,7 @@ function vpMaintain(folder, site, props, startedAt = Date.now()) {
   catch (error) { console.log('古い閲覧用キャッシュの整理は次回再試行します：' + String(error.message || error)); }
 }
 
-const APPLICATION_RELEASE = '722eadb1a018';
+const APPLICATION_RELEASE = '1f34387b136e';
 // 取得診断には固定の理由と数値だけを残す。認証値・HTML・自由文の応答は保存しない。
 const NET_PROBE_MAX = 64 * 1024;
 const NET_PROBE_BUDGET = 3 * 1024 * 1024;
@@ -1190,6 +1190,7 @@ function vhSync(folder, base, props, adapter, startedAt) {
   };
   const needsInput = i => (m.history_inputs[i.id] !== i.version || (i.baseline && m.history_baselines[i.id] !== i.baseline)) && failures.versions[i.id] !== i.version;
   const pending = inputs.filter(needsInput);
+  const touchedMarks = [];
   for (const input of pending.slice(0, 10)) {
     if (readBytes && (Date.now() - startedAt > 150000 || readBytes + input.size > 64 * 1024 * 1024)) break;
     let incoming;
@@ -1216,13 +1217,18 @@ function vhSync(folder, base, props, adapter, startedAt) {
       const mark = marks ? adapter.dayFingerprint(fresh, input) : null;
       const seen = mark ? marks[day] : null;
       // 前回と同じ中身で、日別原本もそのとき出来たまま（ほかの入力で変わっていない）なら、統合しても同じ原本になる。
-      if (seen && seen.in === mark && days.has(day) && days.get(day).hash === seen.out) continue;
+      if (seen && seen.in === mark && days.has(day) && days.get(day).hash === seen.out) {
+        touchedMarks.push([input.id, day]);
+        continue;
+      }
       const prior = loadDay(day);
       const value = adapter.merge(prior, fresh, input);
       if (value.day !== day || value.site !== site) throw new Error('統合後の日付が不正です。');
       saveDay(day,value);
-      if (mark && days.has(day)) marks[day] = {in: mark, out: days.get(day).hash};
-      else if (marks) delete marks[day];
+      if (mark && days.has(day)) {
+        marks[day] = {in: mark, out: days.get(day).hash};
+        touchedMarks.push([input.id, day]);
+      } else if (marks) delete marks[day];
     }
     if (marks) {
       // 入力から外れた日（60日より前になった日など）の目印は残さない。
@@ -1239,6 +1245,12 @@ function vhSync(folder, base, props, adapter, startedAt) {
     }
     m.header = adapter.mergeHeader(m.header, incoming, input);
     if (next < allDays.length) break;
+  }
+  // 同じ同期回で後続の入力（3ファイル分割の2店目など）が日別原本を更新した場合、
+  // 先に扱った入力の out も最終ハッシュへそろえる（2026-12-02）。
+  for (const [id, day] of touchedMarks) {
+    const entry = m.history_day_inputs[id] && m.history_day_inputs[id][day];
+    if (entry && days.has(day)) entry.out = days.get(day).hash;
   }
   if (site==='pscube') for (const [day,ref] of days) {
     if (changedDays>=24 || Date.now()-startedAt>150000) break;
@@ -1424,7 +1436,11 @@ function vhGroup(doc, site) {
     if (!grouped.has(r.day)) grouped.set(r.day, []); grouped.get(r.day).push(r);
   }
   // イベントだけのバックアップも日付単位で処理する。
-  for (const e of doc.date_events || []) if (!grouped.has(e.day)) grouped.set(e.day, []);
+  // ただしメルヘンは date_events を一覧の見出し（mergeHeader）だけで統合し、日別原本には持たない。
+  // records・record_deletions がどちらも空の日を日別処理すると空の日別原本・history_day_inputs が残るため省く（2026-12-02）。
+  if (site !== 'meruhen') {
+    for (const e of doc.date_events || []) if (!grouped.has(e.day)) grouped.set(e.day, []);
+  }
   if (site === 'meruhen') for (const m of vhDeletions(doc)) if (!grouped.has(m.day)) grouped.set(m.day, []);
   const captures = new Set(doc.rack_captures || []);
   return new Map([...grouped].map(([day, records]) => [day, {...doc, site, day, records,

@@ -936,7 +936,8 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
           : null,
       body: ListView(
         controller: _scroll,
-        padding: const EdgeInsets.all(12),
+        // 閲覧ページの「いちばん上へ」ボタン（FAB）が最下部の右下セルに重ならないよう下余白を確保する（2026-12-02）。
+        padding: EdgeInsets.fromLTRB(12, 12, 12, widget.browserLayout ? 72 : 12),
         children: [
           DropdownButtonFormField<String>(
             key: ValueKey(_type),

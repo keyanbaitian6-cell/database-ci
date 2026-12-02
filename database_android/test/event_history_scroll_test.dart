@@ -107,4 +107,17 @@ void main() {
     expect(position(tester).pixels, 0);
     expect(top, findsNothing);
   });
+
+  testWidgets('いちばん下までスクロールしても最下行のセルに「いちばん上へ」ボタンが重ならない', (tester) async {
+    await pumpHistory(tester);
+    position(tester).jumpTo(position(tester).maxScrollExtent);
+    await tester.pumpAndSettle();
+    final top = find.byKey(const ValueKey('history-top'));
+    expect(top, findsOneWidget);
+    final lastCell = find.byKey(ValueKey('history-day:$monday:${names.last}:0'));
+    expect(lastCell, findsOneWidget);
+    final cellRect = tester.getRect(lastCell);
+    final fabRect = tester.getRect(top);
+    expect(cellRect.bottom, lessThanOrEqualTo(fabRect.top));
+  });
 }

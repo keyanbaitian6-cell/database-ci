@@ -316,11 +316,11 @@ test('段階B4の翌日候補・★の照合：別に止め・控え、画面に
   assert.equal(nextDayHold({storage, now: at('2026-12-02T08:00:04Z')}), null);
   recordNextDay({status: 'match', days: 121, records: 90358, store: 'saiwaichou', targets: ['2026-11-16', '2026-11-30'], candidates: 120, focus: 4, mismatched: 0, examples: [], extra: 1}, {storage});
   assert.equal(JSON.parse(storage.getItem(DIAG_KEY)).nextday.extra, undefined);
-  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算：一致（幸町・11/16・11/30の2日・候補120台・★4台）')), lines().join(' | '));
+  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算（窓内の比較）：一致（幸町・11/16・11/30の2日・候補120台・★4台）')), lines().join(' | '));
   assert.ok(lines().some(l => l.startsWith('翌日候補の日別計算と照合：最後まで終わった1回・前回3秒・最長3秒・途中で終わった1回')), lines().join(' | '));
   recordNextDay({status: 'mismatch', store: 'nagamachiminami', targets: ['2026-11-30'], candidates: 80, focus: 2, mismatched: 1,
     examples: [{store: 'nagamachiminami', day: '2026-11-30', what: '日の画面の候補 3番目', old: 'ジャグラー 7番・★', next: 'ジャグラー 7番'}]}, {storage});
-  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算：一致しない 1件（長町南・11/30の1日。例：nagamachiminami 11/30 日の画面の候補 3番目 今の計算［ジャグラー 7番・★］・日別［ジャグラー 7番］）')), lines().join(' | '));
+  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算（窓内の比較）：一致しない 1件（長町南・11/30の1日。例：nagamachiminami 11/30 日の画面の候補 3番目 今の計算［ジャグラー 7番・★］・日別［ジャグラー 7番］）')), lines().join(' | '));
   recordNextDay({status: 'no-cache'}, {storage});
-  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算：日別キャッシュが無いので照合していません')), lines().join(' | '));
+  assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算（窓内の比較）：日別キャッシュが無いので照合していません')), lines().join(' | '));
 });

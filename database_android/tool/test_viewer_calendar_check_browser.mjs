@@ -175,7 +175,7 @@ const helpers = () => {
   assert.equal(log.nextday.mismatched, 0);
   assert.equal(log.phases.nextday.count, 1); assert.equal(log.phases.nextday.unfinished, 0);
   const lines4 = await page.evaluate(async () => JSON.parse(await window.databaseViewer.storageReport()));
-  assert.ok(lines4.some(l => l.startsWith('翌日候補・★の日別計算：一致（長町南・11/09・11/10の2日・候補0台・★0台）')), lines4.join('\n'));
+  assert.ok(lines4.some(l => l.startsWith('翌日候補・★の日別計算（窓内の比較）：一致（長町南・11/09・11/10の2日・候補0台・★0台）')), lines4.join('\n'));
   assert.ok(lines4.some(l => /^翌日候補の日別計算と照合：最後まで終わった1回/.test(l)), lines4.join('\n'));
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b4-store')), '1', '次の更新では幸町');
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b4-day:nagamachiminami')), '2026-11-09');

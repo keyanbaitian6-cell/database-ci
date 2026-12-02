@@ -856,6 +856,72 @@ test('店ごとの書き出し：同期の状態の「PCの書き出し」に両
     [['nagamachiminami', '2026-10-04', 1], ['saiwaichou', '2026-10-04', 1]]);
 });
 
+// 2026-12-02：3ファイル分割（見出し→長町南→幸町）で後続の店が同じ日の日別原本を更新しても、
+// 同期回の最後に全入力の out ハッシュをそろえ、同じ中身の2回目再出力で日別原本を読み直さない。
+test('メルヘン履歴：3ファイル分割の2回目再出力で日別原本を読み直さず、片店変更の次回も省略する（2026-12-02）', () => {
+  const days = ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05'];
+  const nagaRows = days.map(day => naga(101, {day}));
+  const saiwaiRows = (patch = {}) => days.map(day => record(537, day, patch[day] || {}));
+  const headerDoc = () => ({
+    ...pcHeader(),
+    date_events: [{store: 'nagamachiminami', day: '2026-10-02', name: '通常イベント', updated_at: '2026-10-02T09:00:00+09:00'}],
+  });
+  const d = drive({history: true}), base = d.files[0];
+  d.replace(base, headerDoc());
+  const fNaga = d.add('database-viewer-nagamachiminami.json', pcStore('nagamachiminami', nagaRows));
+  const fSaiwai = d.add('database-viewer-saiwaichou.json', pcStore('saiwaichou', saiwaiRows()));
+  d.setup();
+  const rawReads = () => d.files.filter(f => f.name.startsWith('database-history-day-meruhen-')).reduce((n, f) => n + f.reads, 0);
+  const get = () => plain(d.context.vpGet(base, 'meruhen', {}));
+  assert.equal(get().records.length, 10);
+  // 2回目：中身がまったく同じ3ファイルを再書き出し → 日別原本の読み直しは0回。
+  let before = rawReads();
+  d.replace(base, headerDoc());
+  d.replace(fNaga, pcStore('nagamachiminami', nagaRows));
+  d.replace(fSaiwai, pcStore('saiwaichou', saiwaiRows()));
+  assert.equal(d.sync().pending, 0);
+  assert.equal(rawReads() - before, 0, '3ファイル分割でも中身同一の2回目は日別原本を1つも読まない');
+  // 3回目：長町南は変更なし・幸町の10/03だけ更新 → 読み直すのは10/03の1日だけ。
+  before = rawReads();
+  d.replace(base, headerDoc());
+  d.replace(fNaga, pcStore('nagamachiminami', nagaRows));
+  d.replace(fSaiwai, pcStore('saiwaichou', saiwaiRows({'2026-10-03': {games: 4321}})));
+  assert.equal(d.sync().pending, 0);
+  assert.equal(rawReads() - before, 1, '変わった幸町の10/03だけを読み直す');
+  assert.equal(get().records.find(r => r.store === 'saiwaichou' && r.day === '2026-10-03').games, 4321);
+  // 4回目：再び中身同一で3ファイル再出力 → 長町南側の10/03も最終ハッシュへそろっているため読み直し0回。
+  before = rawReads();
+  d.replace(base, headerDoc());
+  d.replace(fNaga, pcStore('nagamachiminami', nagaRows));
+  d.replace(fSaiwai, pcStore('saiwaichou', saiwaiRows({'2026-10-03': {games: 4321}})));
+  assert.equal(d.sync().pending, 0);
+  assert.equal(rawReads() - before, 0, '片店更新のあとの同一再出力でも0回');
+});
+
+// 2026-12-02：メルヘンは date_events を見出しだけで統合する。records・record_deletions が空の
+// イベントだけの過去・未来の日を日別処理せず、空の日別原本や history_day_inputs に残さない。
+test('メルヘン履歴：イベントだけの過去・未来の日は空の日別原本やhistory_day_inputsに残さず見出しへ反映する（2026-12-02）', () => {
+  const d = drive({history: true}), base = d.files[0];
+  const events = [
+    {store: 'nagamachiminami', day: '2025-05-05', name: '過去イベ', updated_at: '2025-05-05T09:00:00+09:00'},
+    {store: 'nagamachiminami', day: '2026-10-02', name: '当日イベ', updated_at: '2026-10-02T09:00:00+09:00'},
+    {store: 'saiwaichou', day: '2026-12-25', name: '未来イベ', updated_at: '2026-12-01T09:00:00+09:00'},
+  ];
+  d.replace(base, {...pcHeader(), date_events: events});
+  d.add('database-viewer-nagamachiminami.json', pcStore('nagamachiminami', [naga(101, {day: '2026-10-02'})]));
+  d.setup();
+  const manifest = d.doc('database-viewer-parts-meruhen.json');
+  const got = plain(d.context.vpGet(base, 'meruhen', {}));
+  assert.deepEqual(got.date_events.map(e => `${e.day}:${e.name}`).sort(),
+    ['2025-05-05:過去イベ', '2026-10-02:当日イベ', '2026-12-25:未来イベ']);
+  assert.deepEqual(manifest.days, ['2026-10-02'], 'イベントだけの過去・未来の日を日別一覧へ作らない');
+  assert.deepEqual(manifest.cloud_days.map(x => x.day), ['2026-10-02']);
+  assert.equal(d.files.some(f => f.name.includes('2025-05-05') || f.name.includes('2026-12-25')), false);
+  const allMarkedDays = Object.values(manifest.history_day_inputs || {}).flatMap(x => Object.keys(x));
+  assert.deepEqual(allMarkedDays, ['2026-10-02']);
+  assert.equal(manifest.history_day_inputs['pc:' + base.id], undefined, '見出しファイル分の空目印を残さない');
+});
+
 test('履歴方式のイベント統合：小数秒6桁で同ミリ秒内の削除復活を防ぎ、受信順反転・時差表記違い・旧形式を仕様どおり扱う', () => {
   const d = drive({history: true}); d.setup();
   const base = d.files[0];

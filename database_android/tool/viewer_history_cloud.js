@@ -126,6 +126,7 @@ function vhSync(folder, base, props, adapter, startedAt) {
   };
   const needsInput = i => (m.history_inputs[i.id] !== i.version || (i.baseline && m.history_baselines[i.id] !== i.baseline)) && failures.versions[i.id] !== i.version;
   const pending = inputs.filter(needsInput);
+  const touchedMarks = [];
   for (const input of pending.slice(0, 10)) {
     if (readBytes && (Date.now() - startedAt > 150000 || readBytes + input.size > 64 * 1024 * 1024)) break;
     let incoming;
@@ -152,13 +153,18 @@ function vhSync(folder, base, props, adapter, startedAt) {
       const mark = marks ? adapter.dayFingerprint(fresh, input) : null;
       const seen = mark ? marks[day] : null;
       // 前回と同じ中身で、日別原本もそのとき出来たまま（ほかの入力で変わっていない）なら、統合しても同じ原本になる。
-      if (seen && seen.in === mark && days.has(day) && days.get(day).hash === seen.out) continue;
+      if (seen && seen.in === mark && days.has(day) && days.get(day).hash === seen.out) {
+        touchedMarks.push([input.id, day]);
+        continue;
+      }
       const prior = loadDay(day);
       const value = adapter.merge(prior, fresh, input);
       if (value.day !== day || value.site !== site) throw new Error('統合後の日付が不正です。');
       saveDay(day,value);
-      if (mark && days.has(day)) marks[day] = {in: mark, out: days.get(day).hash};
-      else if (marks) delete marks[day];
+      if (mark && days.has(day)) {
+        marks[day] = {in: mark, out: days.get(day).hash};
+        touchedMarks.push([input.id, day]);
+      } else if (marks) delete marks[day];
     }
     if (marks) {
       // 入力から外れた日（60日より前になった日など）の目印は残さない。
@@ -175,6 +181,12 @@ function vhSync(folder, base, props, adapter, startedAt) {
     }
     m.header = adapter.mergeHeader(m.header, incoming, input);
     if (next < allDays.length) break;
+  }
+  // 同じ同期回で後続の入力（3ファイル分割の2店目など）が日別原本を更新した場合、
+  // 先に扱った入力の out も最終ハッシュへそろえる（2026-12-02）。
+  for (const [id, day] of touchedMarks) {
+    const entry = m.history_day_inputs[id] && m.history_day_inputs[id][day];
+    if (entry && days.has(day)) entry.out = days.get(day).hash;
   }
   if (site==='pscube') for (const [day,ref] of days) {
     if (changedDays>=24 || Date.now()-startedAt>150000) break;

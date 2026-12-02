@@ -5888,3 +5888,28 @@
 | 親画面の再起動・復元と補充の実WebView2確認 | 済 | `tests/smoke_meruhen_bulk.py --restart` 4項目成功。`../outputs/review-fixes-20261202/restart.log` |
 | Geminiの確定コミットを含む全体ゲート・正本へ1回送信 | 未 | 統合完了後に実施し、この末尾に結果を追記する |
 | 対象サイト・実運用での認証頻度・実iPhone | 未確認 | 対象サイトには接続せず、模擬試験のみ |
+
+## 2026-12-02 Gemini（Antigravity）：直近更新レビューの担当7・10(B)・10(C)を修正
+
+- 依頼：利用者が決めた3AIの担当表（上の節）と `DATABASE_REVIEW_20261202.md`（`13697e2`）に従い、このPCの作業コピー（`main`、基準コミット `10111ab`〔着手時 `c136236` に Claude `35c7fb4`・`13697e2` と Codex `c56fc01`・`10111ab` が反映済み〕）で Gemini 担当分を修正・コミット（GitHub 送信はせず Codex へ引き継ぎ）。既存の未コミット文書7件の差分は保持し、この節だけ末尾に追記。指摘10(A)は利用者決定待ちのため未着手。
+- 指摘7（Googleの同期省略 `b1d1726` の修正）：
+  - `database_android/tool/viewer_history_cloud.js`：`vhSync` で今回の同期回に扱った `(input.id, day)`（スキップ・統合の双方）を控え、全入力の処理後に各日の最終ハッシュ `days.get(day).hash` へ `m.history_day_inputs[id][day].out` をそろえるようにした（3ファイル分割の2店目更新で1店目の `out` が古くなるのを解消）。
+  - `database_android/tool/viewer_history_adapters.js`：`vhGroup` でメルヘン（`site === 'meruhen'`）は `date_events` だけの日を日別展開から外した（イベントは `mergeHeader` で統合され、日別原本には持たないため、`records`・`record_deletions` が空の過去・未来イベント日による空日別原本・`history_day_inputs` 残留を解消）。
+  - 照合用の版：`database_android/tool/build_release_info.py` → `node database_android/tool/build_viewer_parts.mjs` を `c56fc01` 反映後の状態で再実行し、`SCRIPT_RELEASE`／`APPLICATION_RELEASE` を `1f34387b136e` へ更新して配布スクリプト4本・共通部品へ反映（Google Apps Script への貼り替えは利用者）。
+  - `database_android/tool/test_meruhen_cloud_sync.mjs`：3ファイル分割の2回目再出力および片店更新後の再出力で `rawReads == 0` となる試験、イベントのみの過去・未来日が空日別原本・`history_day_inputs` に残らず見出しへ反映される試験の2件を追加。
+- 指摘10(B)（履歴一覧の下部余白とFAB重なり解消）：
+  - `database_android/lib/event_history.dart`：`ListView` の下部 `padding` を閲覧ページ（`widget.browserLayout`）時に `72` へ広げ、最下部スクロール時に右下セルへ「いちばん上へ」ボタン（FAB）が重ならないようにした（Android アプリ側の `12` は維持）。
+  - `database_android/test/event_history_scroll_test.dart`：最下部スクロール後に最終行セルの下端が `history-top` FAB の上端以下であることを検証する試験を追加。
+- 指摘10(C)（段階B4の窓内比較を診断表示へ明記）：
+  - `database_android/web/storage_report.mjs`：`nextDayLine` の表示を「`翌日候補・★の日別計算（窓内の比較）：…`」へ更新し、本番の負荷軽減のため比較元も30／60日窓で切っていることが診断から分かるようにした（計算負荷増のない小さい方を選択）。
+  - `database_android/tool/test_viewer_storage_report.mjs`・`database_android/tool/test_viewer_calendar_check_browser.mjs`：期待文字列を合わせて更新。
+- 変更ファイル：`database_android/tool/viewer_history_cloud.js`・`viewer_history_adapters.js`・`viewer_parts_core.js`・`meruhen_cloud_sync.gs`・`pscube_cloud_sync.gs`・`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`・`test_meruhen_cloud_sync.mjs`・`test_viewer_storage_report.mjs`・`test_viewer_calendar_check_browser.mjs`、`database_android/lib/event_history.dart`・`release_info.dart`、`database_android/test/event_history_scroll_test.dart`、`database_android/web/storage_report.mjs`・`capture_health.mjs`・`viewer_parts.mjs`、`share_viewer/capture_health.mjs`・`viewer_parts.mjs`、`database/release_info.py`、`AI_COLLABORATION.md`（この節のみ）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| メルヘン同期（3ファイル分割2回目 `rawReads == 0`・イベント専用日除外・Apps Script構文・版一致） | 済 | `TZ=JST-9` で `node database_android/tool/test_meruhen_cloud_sync.mjs` 49件成功（新規2件含む）。あわせて `test_pscube_cloud_sync.mjs`・`test_viewer_parts.mjs`・`test_release_info.mjs` 計119件成功（版 `1f34387b136e`） |
+| B4 診断の「窓内の比較」表記（非ブラウザ単体） | 済 | `node --test --test-name-pattern="段階B4|読み込みの途中で|壊れた記録|確認できない項目" database_android/tool/test_viewer_storage_report.mjs` 5件成功 |
+| Dart 静的解析・Flutter 全試験（FAB非重複試験含む） | 済 | `flutter analyze --no-pub --no-fatal-infos` エラー・警告0件（既存info 34件）、`flutter test --no-pub` 939件すべて成功（関連2ファイル12件も単独成功） |
+| 閲覧ページのWebビルドと `stage_viewer.py` 記録除外検査 | 済（実公開は未） | 版 `1f34387b136e` で `flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` 成功、`python tool/stage_viewer.py <隔離一時先>` で記録文字列90種・該当なしを確認 |
+| Playwright ブラウザ試験（`test_viewer_calendar_check_browser.mjs` 等）・全体ゲート・GitHub送信 | 未確認／未実施 | この環境では `playwright` 未解決のためブラウザ試験未実行。全体ゲート（`check_before_build.sh`）と1回まとめ送信（`push_ci.py`）は決まりどおり Codex へ引き継ぎ |
+| 閲覧ページ（`database-viewer`）の実公開・GAS貼り替え・iPhone実機確認 | 未実施／未確認 | 実公開は全体ゲート ALL PASSED・送信後に `database-viewer` クローンへ `stage_viewer.py` を適用する手順。GAS（版 `1f34387b136e`）の貼り替えは利用者作業 |
