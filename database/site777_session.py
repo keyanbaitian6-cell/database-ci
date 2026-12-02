@@ -70,57 +70,6 @@ MAX_GRAPHLESS = 1
 def graphless_limit(racks):
     """1機種でグラフなしにしてよい台数。[racks] はその機種の表の台数。"""
     return max(MAX_GRAPHLESS, int(racks) // 2)
-
-
-def _window_alive(state):
-    from meruhen_bulk_registry import process_birth
-    try:
-        pid, birth = int(state['pid']), state['birth']
-    except (KeyError, TypeError, ValueError):
-        return False
-    try:
-        return birth is not None and process_birth(pid) == birth
-    except OSError:
-        return True  # 照会の失敗は終了扱いにしない（メルヘンの一括の台帳と同じ）
-
-
-def open_windows(data_dir, exclude=None):
-    """開いているサイトセブンの窓の {窓の名前: 状態}。プロセスが終わった窓のファイルは消す（強制終了で残った分）。"""
-    found = {}
-    folder = Path(data_dir) / WINDOWS_FOLDER
-    try:
-        paths = list(folder.glob('*.json'))
-    except OSError:
-        return found
-    for path in paths:
-        if path.stem == exclude:
-            continue
-        try:
-            state = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            continue  # 書きかけ・読めないファイルは数えない
-        if not isinstance(state, dict):
-            continue
-        if _window_alive(state):
-            found[path.stem] = state
-        else:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
-    return found
-
-
-def backup_left_due(data_dir):
-    """書き出しの印が残っていて、開いている窓が1つも無いか（親画面の保険。最後の窓が書かずに終わったとき）。"""
-    return (Path(data_dir) / BACKUP_DUE_NAME).is_file() and not open_windows(data_dir)
-
-
-def clear_backup_due(data_dir):
-    try:
-        (Path(data_dir) / BACKUP_DUE_NAME).unlink(missing_ok=True)
-    except OSError:
-        pass
 # 同じDB（pscube.sqlite3）へほかの窓・PC本体が書いている間、待つ秒数（既定の5秒から延ばした。2026-11-13）。
 DB_WAIT = 30.0
 _low_thread_lock = threading.Lock()
@@ -175,6 +124,128 @@ def _job_file_lock(folder, timeout=DB_WAIT):
     """2窓間で機種ごとの途中記録と保存資料の読み書きを直列化する鍵。"""
     with _file_lock(folder, 'site777-job.lock', _job_thread_lock, timeout=timeout):
         yield
+
+
+# 窓を閉じたあとの書き出しを窓どうしで1回にまとめる（2026-12-03 レビュー指摘3）。
+# ・書き出しの順番の鍵：同時に閉じた窓が同時に書かない。待ちきれなければ鍵なしで書く（2回書くだけで、書き漏らさない）。
+# ・保存の通し番号：保存のたびに1つ進める。書き出す窓は書き始める前の番号を「書き出し済みの番号」として残し、
+#   ほかの窓は自分の最後の保存の番号がそれ以下なら、もう書かない（時計の調整に左右されない）。
+# ・譲った印：閉じた窓が、取り込み中のほかの窓に書き出しを譲ったときに残す。譲られた窓が、閉じずに止まった
+#   （停止ボタン・対象外への移動など）ときに、その場で引き受けて書く。
+BACKUP_LOCK_NAME = 'site777-backup.lock'
+BACKUP_LOCK_WAIT = 300.0
+SAVE_SERIAL_NAME = 'site777-save-serial.json'
+BACKUP_DONE_NAME = 'site777-backup-done.json'
+BACKUP_HANDOVER_NAME = 'site777-backup-handover.json'
+_backup_thread_lock = threading.Lock()
+_serial_thread_lock = threading.Lock()
+
+
+def _read_serial(path):
+    try:
+        value = json.loads(Path(path).read_text(encoding='utf-8')).get('serial')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if type(value) is int and value >= 0 else None
+
+
+def _write_json(path, value):
+    with atomic_writer(path) as out:
+        out.write(json.dumps(value, ensure_ascii=False))
+
+
+def next_save_serial(data_dir):
+    """保存したときに呼び、進めた通し番号を返す（プロセスをまたぐ）。読み書きできなければ None。"""
+    folder = Path(data_dir)
+    try:
+        with _file_lock(folder, 'site777-serial.lock', _serial_thread_lock):
+            # 番号のファイルが消えても、書き出し済みの番号より小さい番号に戻らないようにする。
+            number = max(_read_serial(folder / SAVE_SERIAL_NAME) or 0, _read_serial(folder / BACKUP_DONE_NAME) or 0) + 1
+            _write_json(folder / SAVE_SERIAL_NAME, {'serial': number})
+            return number
+    except OSError:
+        return None
+
+
+def current_save_serial(data_dir):
+    """書き始める前に呼ぶ。ここまでの保存は、このあと開くDBに入っている。"""
+    folder = Path(data_dir)
+    try:
+        with _file_lock(folder, 'site777-serial.lock', _serial_thread_lock):
+            return _read_serial(folder / SAVE_SERIAL_NAME) or 0
+    except OSError:
+        return None
+
+
+def backup_done_serial(data_dir):
+    return _read_serial(Path(data_dir) / BACKUP_DONE_NAME)
+
+
+def finish_backup(data_dir, serial):
+    """書き出しに成功した。書き始める前の通し番号を残し、書き出しの印と譲った印を消す。"""
+    folder = Path(data_dir)
+    if serial is not None:
+        try:
+            with _file_lock(folder, 'site777-serial.lock', _serial_thread_lock):
+                done = _read_serial(folder / BACKUP_DONE_NAME)
+                if done is None or serial > done:
+                    _write_json(folder / BACKUP_DONE_NAME, {'serial': serial})
+        except OSError:
+            pass  # 残せなければ、ほかの窓がもう一度書くだけ
+    for name in (BACKUP_DUE_NAME, BACKUP_HANDOVER_NAME):
+        try:
+            (folder / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _window_alive(state):
+    from meruhen_bulk_registry import process_birth
+    try:
+        pid, birth = int(state['pid']), state['birth']
+    except (KeyError, TypeError, ValueError):
+        return False
+    try:
+        return birth is not None and process_birth(pid) == birth
+    except OSError:
+        return True  # 照会の失敗は終了扱いにしない（メルヘンの一括の台帳と同じ）
+
+
+def open_windows(data_dir, exclude=None):
+    """開いているサイトセブンの窓の {窓の名前: 状態}。プロセスが終わった窓のファイルは消す（強制終了で残った分）。"""
+    found = {}
+    folder = Path(data_dir) / WINDOWS_FOLDER
+    try:
+        paths = list(folder.glob('*.json'))
+    except OSError:
+        return found
+    for path in paths:
+        if path.stem == exclude:
+            continue
+        try:
+            state = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue  # 書きかけ・読めないファイルは数えない
+        if not isinstance(state, dict):
+            continue
+        if _window_alive(state):
+            found[path.stem] = state
+        else:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return found
+
+
+def capturing_windows(data_dir, exclude=None):
+    """取り込み中（自動取り込みON、または3分後の自動の再開待ち）の開いている窓の名前。"""
+    return sorted(name for name, state in open_windows(data_dir, exclude).items() if state.get('capturing'))
+
+
+def backup_left_due(data_dir):
+    """書き出しの印が残っていて、取り込み中の窓が1つも無いか（親画面の保険。書くはずの窓が書かずに終わったとき）。"""
+    return (Path(data_dir) / BACKUP_DUE_NAME).is_file() and not capturing_windows(data_dir)
 
 RESUMABLE = frozenset({'not_moved', 'navigation_timeout', 'navigation_failed', 'capture_error',
                        'graph_retry_limit', 'graph_retry_storage', 'card_error', 'overlay_failed',
@@ -264,6 +335,8 @@ class Session(Bridge):
         self._backup_due = self._backup_due_path().is_file()
         # 窓の状態のファイル（WINDOWS_FOLDER）に最後に書いた「取り込み中か」。None はまだ書いていない・閉じた。
         self._published = None
+        # この窓が最後に保存したときの保存の通し番号（保存していなければ None）。
+        self._last_save = None
         self._closing = False
         self._window_file_lock = threading.Lock()
         # 自動の再開（RESUME_DELAY 秒後）。_resume_at は monotonic の時刻、_resume_plan は再開する日・範囲・向き・理由、
@@ -310,20 +383,37 @@ class Session(Bridge):
         return bool(self._enabled or self._resume_at is not None)
 
     def _publish_window(self):
-        """この窓の状態のファイルを、変わったときだけ書く（site777_browser.run の見張りが0.5秒ごとに呼ぶ）。"""
+        """この窓の状態のファイルを、変わったときだけ書く（site777_browser.run の見張りが0.5秒ごとに呼ぶ）。
+        取り込み中から止まった（自動で再開しない止まり方）ときは True を返す（譲られた書き出しを引き受けるため）。"""
         from meruhen_bulk_registry import process_birth
         with self._window_file_lock:
             capturing = self._capturing()
             if self._closing or capturing == self._published:
-                return
+                return False
             try:
                 path = self._window_state_path()
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self._write(path, {'pid': os.getpid(), 'birth': process_birth(os.getpid()), 'capturing': capturing,
                                    'at': self._now().isoformat(timespec='seconds')})
             except OSError:
-                return  # 次の見張りで書き直す
+                return False  # 次の見張りで書き直す
+            stopped = self._published is True and not capturing
             self._published = capturing
+            return stopped
+
+    def _mark_saved(self):
+        """1機種をDBへ保存した。閉じたあとに書き出す分がある印と、保存の通し番号を残す。"""
+        self._set_backup_due(True)
+        serial = next_save_serial(self._folder)
+        # 番号を残せなかったときは、どの書き出しに入ったか分からないので、この窓が必ず書く。
+        self._last_save = serial if serial is not None else float('inf')
+
+    def _saves_written(self):
+        """この窓の保存が、どれかの窓（または親画面）の書き出しにすでに入っているか。"""
+        if self._last_save is None:
+            return True
+        done = backup_done_serial(self._folder)
+        return done is not None and done >= self._last_save
 
     def _leave_windows(self):
         """窓を閉じた。ほかの窓から「開いている窓」に数えられないよう、状態のファイルを消す（以後は書かない）。"""
@@ -1318,16 +1408,45 @@ class Session(Bridge):
         戻り値：失敗したときの文（親画面のログ欄に出す）。成功・書き出す分が無いときは None。
         ほかの窓がまだ取り込み中なら書かずに印だけ残し、最後に閉じる窓が1回だけ書く（2026-12-03 指摘3。窓を3〜4つ
         使うと、閉じるたびに約54MBの書き出しを窓の数だけ繰り返し、最後の窓が閉じてから41〜56秒かかっていた）。
-        その窓が書かずに終わったとき（強制終了など）は、親画面が印を見て書く（app.py の site777_backup_note）。"""
-        with self._work_lock:
-            self._leave_windows()
-            if not self._backup_due and not self._backup_due_path().is_file():
+        その窓が書かずに終わったとき（強制終了など）は、親画面が印を見て書く（app.py の site777_backup_note）。
+        同時に閉じた窓は順番の鍵で1つずつ判断し、先の窓の書き出しに入った保存は、あとの窓がもう書かない。"""
+        self._leave_windows()
+        return self._write_backup('close')
+
+    def _backup_if_handed_over(self):
+        """取り込み中だったこの窓が、閉じずに止まった（停止ボタン・対象外への移動など、自動で再開しない止まり方）。
+        閉じたほかの窓がこの窓に書き出しを譲っていれば、ここで引き受けて書く（2026-12-03。譲られた窓が止まったまま
+        開いていると、その窓を閉じるまで書き出しが遅れていた）。譲られていなければ何もしない（1窓だけのときは今までどおり
+        閉じたときに1回）。自動取り込みが最後まで済んだ窓は、このあと自分で閉じて書くので何もしない。"""
+        if self._completed or not (self._folder / BACKUP_HANDOVER_NAME).is_file():
+            return None
+        return self._write_backup('idle')
+
+    def _write_backup(self, reason):
+        """reason：'close'（窓を閉じた）・'idle'（譲られた書き出しを止まった窓が引き受ける）。"""
+        from contextlib import ExitStack
+        with self._work_lock, ExitStack() as turn:
+            try:
+                turn.enter_context(_file_lock(self._folder, BACKUP_LOCK_NAME, _backup_thread_lock,
+                                              timeout=BACKUP_LOCK_WAIT))
+            except OSError:
+                self._log.write('backup_lock_timeout', reason=reason)  # 待ちきれなければ書く（書き漏らさない方を取る）
+            if reason == 'idle' and not (self._folder / BACKUP_HANDOVER_NAME).is_file():
+                return None  # 待っている間にほかの窓が書いた
+            if not self._backup_due_path().is_file() and self._saves_written():
+                self._backup_due = False
                 return None
-            others = sorted(name for name, state in open_windows(self._folder).items() if state.get('capturing'))
+            others = capturing_windows(self._folder, exclude=self._window_state_path().stem)
             if others:
-                self._set_backup_due(True)
-                self._log.write('backup_deferred', windows=len(others))
+                if reason == 'close':
+                    self._set_backup_due(True)
+                    try:
+                        self._write(self._folder / BACKUP_HANDOVER_NAME, {'handover': True})
+                    except OSError:
+                        pass  # 譲った印が無くても、取り込み中の窓は閉じたときに書く
+                    self._log.write('backup_deferred', windows=len(others))
                 return None
+            serial = current_save_serial(self._folder)
             try:
                 store = self._store_factory(self._db_path)
                 try:
@@ -1338,8 +1457,10 @@ class Session(Bridge):
                 written = f'バックアップに失敗（取り込みは保存済み）：{type(error).__name__}'
             # 成功は「バックアップ済み」で始まる文（「バックアップ済み（より新しい時点の書き出しが先に済んでいます）」も成功）。
             ok = written.startswith(BACKUP_OK)
+            if ok:
+                finish_backup(self._folder, serial)
             self._set_backup_due(not ok)
-        self._log.write('backup_after_close', ok=ok, result=written[:200])
+        self._log.write('backup_after_close' if reason == 'close' else 'backup_handed_over', ok=ok, result=written[:200])
         return None if ok else written
 
     def _table_time(self, job):
@@ -1370,7 +1491,7 @@ class Session(Bridge):
         # バックアップ・閲覧用ファイル（DB全体。約40MBを同期フォルダーなど数か所へ）は、ここでは書かず、窓を閉じたあとに
         # 1回だけ書く（_backup_after_close。メルヘンの backup_after_session と同じ。2026-11-21 利用者「まとめて」）。
         # 1機種ごとに書いていたので、1日約55機種で約55回の全体書き出しになり、取り込みが重かった。
-        self._set_backup_due(True)
+        self._mark_saved()
         if summary['added'] > 0:
             self._own_saves += 1
         self._done.add(model)

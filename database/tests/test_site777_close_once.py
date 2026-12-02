@@ -1,13 +1,17 @@
 """2026-12-03 レビュー指摘3：サイトセブンの窓を3〜4つ使うと、閉じるたびにバックアップと Google への書き出しを
 窓の数だけ繰り返していた（12/1〜12/3 の3晩、1晩41〜56秒）。ほかの窓がまだ取り込み中なら書かずに印だけ残し、
 最後に閉じる窓が1回だけ書く。自動で再開しない止まり方（対象外への移動・停止ボタン）の窓は待たない。
+譲られた窓が閉じずに止まったら、その場で引き受けて書く。同時に閉じた窓は順番の鍵と保存の通し番号で1回にする。
 実サイト・実データは使わない（一時フォルダと試験用のDBだけ）。"""
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -16,12 +20,12 @@ import site777_browser
 import site777_session
 from pscube_import import PscubeStore
 from site777_browser import DiagnosticLog
-from site777_session import BACKUP_DUE_NAME, Session
+from site777_session import BACKUP_DUE_NAME, BACKUP_HANDOVER_NAME, Session
 
 NOW = datetime.fromisoformat('2026-11-07T10:00:00+09:00')  # test_site777_session と同じ時刻（11/6 は確定済み）
 
 
-class CloseOnceTests(unittest.TestCase):
+class Site777WindowsBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -36,6 +40,9 @@ class CloseOnceTests(unittest.TestCase):
     def due(self):
         return (self.root / BACKUP_DUE_NAME).is_file()
 
+    def handed_over(self):
+        return (self.root / BACKUP_HANDOVER_NAME).is_file()
+
     def log(self, kind):
         path = self.root / 'logs' / 'site777-browser.log'
         rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
@@ -45,59 +52,117 @@ class CloseOnceTests(unittest.TestCase):
         window.configure(True, '2026-11-06')
         window._publish_window()
 
+    @contextmanager
+    def backups(self, delay=0.0):
+        def write(store, path):
+            time.sleep(delay)
+            return 'バックアップ済み'
+        with patch('site777_session.auto_backup', side_effect=write) as backup:
+            yield backup
+
+
+class CloseOnceTests(Site777WindowsBase):
     def test_first_window_defers_while_another_captures_and_the_last_writes_once(self):
         first, second = self.session('win1'), self.session('win2')
-        first._set_backup_due(True)  # 1機種保存した（_finish と同じ印）
+        first._mark_saved()  # 1機種保存した（_finish と同じ）
         self.capturing(second)
-        with patch('site777_session.auto_backup', return_value='バックアップ済み') as backup:
+        with self.backups() as backup:
             self.assertIsNone(first._backup_after_close())
             self.assertEqual(backup.call_count, 0, 'ほかの窓が取り込み中なら書かない')
             self.assertTrue(self.due(), '最後の窓（または親画面）が書くよう印を残す')
+            self.assertTrue(self.handed_over())
             self.assertFalse(first._window_state_path().exists(), '閉じた窓は開いている窓に数えない')
             self.assertEqual(self.log('backup_deferred')[-1]['windows'], 1)
             self.assertIsNone(second._backup_after_close())
             self.assertEqual(backup.call_count, 1, '最後に閉じる窓が1回だけ書く')
         self.assertFalse(self.due())
+        self.assertFalse(self.handed_over())
         self.assertEqual(site777_session.open_windows(self.root), {})
 
     def test_a_window_stopped_without_auto_resume_does_not_hold_the_write(self):
         for reason in ('navigation_blocked', 'user_stop'):
             with self.subTest(reason=reason):
                 first, second = self.session(f'a-{reason}'), self.session(f'b-{reason}')
-                first._set_backup_due(True)
+                first._mark_saved()
                 self.capturing(second)
                 second.pause('止めた', reason)
                 second._publish_window()
                 self.assertFalse(second._capturing())
-                with patch('site777_session.auto_backup', return_value='バックアップ済み') as backup:
+                with self.backups() as backup:
                     self.assertIsNone(first._backup_after_close())
                     self.assertEqual(backup.call_count, 1)
                 second._leave_windows()
 
     def test_a_window_waiting_for_the_three_minute_resume_still_counts_as_capturing(self):
         first, second = self.session('win1'), self.session('win2')
-        first._set_backup_due(True)
+        first._mark_saved()
         self.capturing(second)
         second.pause('移動できない', 'navigation_failed')  # 3分後に自動で再開する止まり方
-        second._publish_window()
+        self.assertFalse(second._publish_window(), '再開待ちは「止まった」に数えない')
         self.assertIsNotNone(second._resume_at)
-        with patch('site777_session.auto_backup', return_value='バックアップ済み') as backup:
+        with self.backups() as backup:
             self.assertIsNone(first._backup_after_close())
             self.assertEqual(backup.call_count, 0)
         self.assertTrue(self.due())
 
-    def test_an_idle_open_window_does_not_hold_the_write_but_blocks_the_parent_safety_net(self):
-        first, idle = self.session('win1'), self.session('win2')
-        first._set_backup_due(True)
-        with patch('site777_session.auto_backup', return_value='バックアップ済み') as backup:
-            self.assertIsNone(first._backup_after_close())
-            self.assertEqual(backup.call_count, 1, '取り込みを始めていない窓は待たない')
-        first._set_backup_due(True)
-        self.assertFalse(site777_session.backup_left_due(self.root), '開いている窓が閉じるときに書く')
-        idle._leave_windows()
-        self.assertTrue(site777_session.backup_left_due(self.root))
-        site777_session.clear_backup_due(self.root)
-        self.assertFalse(site777_session.backup_left_due(self.root))
+    def test_two_windows_closing_at_the_same_moment_write_once(self):
+        # 2窓がまったく同時に閉じても、順番の鍵で1つずつ判断し、先の窓の書き出しに入った保存はあとの窓が書かない。
+        windows = [self.session('win1'), self.session('win2')]
+        for window in windows:
+            window._mark_saved()
+        gate = threading.Barrier(2)
+        results = []
+
+        def close(window):
+            gate.wait(timeout=5)
+            results.append(window._backup_after_close())
+
+        with self.backups(delay=0.3) as backup:
+            threads = [threading.Thread(target=close, args=(window,)) for window in windows]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            self.assertEqual(backup.call_count, 1)
+        self.assertEqual(results, [None, None])
+        self.assertFalse(self.due())
+
+    def test_a_save_made_while_another_window_was_writing_is_still_written(self):
+        writer, saver = self.session('win1'), self.session('win2')
+        writer._mark_saved()
+        before = site777_session.current_save_serial(self.root)
+        saver._mark_saved()  # 書き出しの写しを取ったあとの保存
+        site777_session.finish_backup(self.root, before)  # 先の窓の書き出しが終わり、印を消した
+        self.assertFalse(self.due())
+        with self.backups() as backup:
+            self.assertIsNone(saver._backup_after_close())
+            self.assertEqual(backup.call_count, 1, '印が消えていても、自分の保存が入っていなければ書く')
+            self.assertIsNone(writer._backup_after_close())
+            self.assertEqual(backup.call_count, 1, '自分の保存がもう入っていれば書かない')
+
+    def test_save_serial_never_falls_back_below_the_written_serial(self):
+        for _ in range(3):
+            site777_session.next_save_serial(self.root)
+        site777_session.finish_backup(self.root, 3)
+        (self.root / site777_session.SAVE_SERIAL_NAME).unlink()
+        self.assertEqual(site777_session.next_save_serial(self.root), 4)
+
+    def test_waiting_too_long_for_the_turn_still_writes(self):
+        window = self.session('win1')
+        window._mark_saved()
+        real_lock = site777_session._file_lock
+
+        @contextmanager
+        def busy(folder, name, thread_lock, timeout=site777_session.DB_WAIT):
+            if name == site777_session.BACKUP_LOCK_NAME:
+                raise OSError('順番待ちの模擬')
+            with real_lock(folder, name, thread_lock, timeout=timeout):
+                yield
+
+        with patch('site777_session._file_lock', busy), self.backups() as backup:
+            self.assertIsNone(window._backup_after_close())
+            self.assertEqual(backup.call_count, 1, '書き漏らさない方を取る')
+        self.assertEqual(len(self.log('backup_lock_timeout')), 1)
 
     def test_a_killed_window_left_as_capturing_is_ignored_and_its_file_removed(self):
         folder = self.root / site777_session.WINDOWS_FOLDER
@@ -106,8 +171,8 @@ class CloseOnceTests(unittest.TestCase):
                                             encoding='utf-8')
         (folder / 'broken.json').write_text('{', encoding='utf-8')
         first = self.session('win1')
-        first._set_backup_due(True)
-        with patch('site777_session.auto_backup', return_value='バックアップ済み') as backup:
+        first._mark_saved()
+        with self.backups() as backup:
             self.assertIsNone(first._backup_after_close())
             self.assertEqual(backup.call_count, 1)
         self.assertFalse((folder / 'killed.json').exists())
@@ -124,6 +189,9 @@ class CloseOnceTests(unittest.TestCase):
             window._publish_window()
             self.assertEqual(len(state_writes()), 1)
         self.assertTrue(json.loads(path.read_text(encoding='utf-8'))['capturing'])
+        window.pause('止めた', 'user_stop')
+        self.assertTrue(window._publish_window(), '取り込み中から止まったことを知らせる')
+        self.assertFalse(window._publish_window())
         window._leave_windows()
         window._publish_window()
         self.assertFalse(path.exists(), '閉じたあとの見張りの1回で書き直さない')
@@ -139,13 +207,78 @@ class CloseOnceTests(unittest.TestCase):
         self.assertFalse(window._window_state_path().exists())
 
 
-class ParentSafetyNetTests(unittest.TestCase):
-    """最後の窓が書かずに終わった（強制終了など）とき、親画面が印を見て1回書く（app.py の site777_backup_note）。"""
+class HandoverTests(Site777WindowsBase):
+    """譲られた窓が閉じずに止まったまま開いていると、その窓を閉じるまで書き出しが遅れていた。"""
 
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+    def test_window_that_stops_after_being_handed_the_write_writes_at_once_and_not_again_at_close(self):
+        first, second = self.session('win1'), self.session('win2')
+        first._mark_saved()
+        self.capturing(second)
+        second._mark_saved()
+        with self.backups() as backup:
+            first._backup_after_close()
+            self.assertEqual(backup.call_count, 0)
+            second.pause('止めた', 'user_stop')
+            self.assertTrue(second._publish_window())
+            self.assertIsNone(second._backup_if_handed_over())
+            self.assertEqual(backup.call_count, 1, '止まった窓が譲られた書き出しを引き受ける')
+            self.assertFalse(self.due())
+            self.assertFalse(self.handed_over())
+            self.assertEqual(self.log('backup_handed_over')[-1]['ok'], True)
+            self.assertIsNone(second._backup_after_close())
+            self.assertEqual(backup.call_count, 1, '保存が増えていなければ閉じたときに書き直さない')
+
+    def test_a_single_window_stopped_by_the_user_still_writes_only_when_closed(self):
+        window = self.session('win1')
+        self.capturing(window)
+        window._mark_saved()
+        with self.backups() as backup:
+            window.pause('止めた', 'user_stop')
+            self.assertTrue(window._publish_window())
+            self.assertIsNone(window._backup_if_handed_over())
+            self.assertEqual(backup.call_count, 0, '譲られていなければ、今までどおり閉じたときに1回')
+            window._backup_after_close()
+            self.assertEqual(backup.call_count, 1)
+
+    def test_stopped_window_does_not_write_while_a_third_window_still_captures(self):
+        first, second, third = self.session('win1'), self.session('win2'), self.session('win3')
+        first._mark_saved()
+        self.capturing(second)
+        self.capturing(third)
+        with self.backups() as backup:
+            first._backup_after_close()
+            second.pause('止めた', 'user_stop')
+            second._publish_window()
+            self.assertIsNone(second._backup_if_handed_over())
+            self.assertEqual(backup.call_count, 0, 'まだ取り込み中の窓が書く')
+            third._backup_after_close()
+            self.assertEqual(backup.call_count, 1)
+
+    def test_a_window_that_finished_its_run_leaves_the_write_to_its_own_close(self):
+        first, second = self.session('win1'), self.session('win2')
+        first._mark_saved()
+        self.capturing(second)
+        with self.backups() as backup:
+            first._backup_after_close()
+            second.configure(False)
+            second._completed = '全件完了'  # 最後の日まで済んだ（このあと close_when_finished が窓を閉じる）
+            self.assertTrue(second._publish_window())
+            self.assertIsNone(second._backup_if_handed_over())
+            self.assertEqual(backup.call_count, 0)
+            second._backup_after_close()
+            self.assertEqual(backup.call_count, 1)
+
+    def test_window_loop_calls_the_handover_only_when_capturing_stops(self):
+        source = Path(site777_browser.__file__).read_text(encoding='utf-8')
+        start = source.index('    def publish():')
+        publish = source[start:source.index('\n    publish()\n', start)]
+        self.assertIn('stopped = session._publish_window()', publish)
+        self.assertIn('if stopped:', publish)
+        self.assertIn('session._backup_if_handed_over()', publish)
+
+
+class ParentSafetyNetTests(Site777WindowsBase):
+    """書くはずの窓が書かずに終わった（強制終了など）とき、親画面が印を見て1回書く（app.py の site777_backup_note）。"""
 
     def open_window(self):
         from tests.test_meruhen_review import app_functions
@@ -157,23 +290,30 @@ class ParentSafetyNetTests(unittest.TestCase):
         env['open_site777_browser']()
         return env, env['watch_capture_window'].call_args.kwargs['after_close']
 
-    def test_due_mark_with_no_open_window_is_written_by_the_parent_once(self):
+    def test_due_mark_with_no_capturing_window_is_written_by_the_parent_once(self):
         env, after_close = self.open_window()
-        site777_session.Session._write(self.root / BACKUP_DUE_NAME, {'due': True})
+        saver = self.session('killed')
+        saver._mark_saved()
+        saver._leave_windows()  # 書かずに終わった窓
+        idle = self.session('idle')  # 取り込みを始めていない窓は開いていてよい
         after_close()
         env['schedule_outputs'].assert_called_once()
         kwargs = env['schedule_outputs'].call_args.kwargs
         self.assertTrue(kwargs['pscube'])
         kwargs['done'](types.SimpleNamespace(error=None, value={'notices': ['同期フォルダ未設定（本体の「バックアップ・同期」で指定）']}))
-        self.assertTrue((self.root / BACKUP_DUE_NAME).is_file(), '同期先まで書けていなければ印を残す')
+        self.assertTrue(self.due(), '同期先まで書けていなければ印を残す')
         kwargs['done'](types.SimpleNamespace(error=None, value={'notices': []}))
-        self.assertFalse((self.root / BACKUP_DUE_NAME).is_file())
+        self.assertFalse(self.due())
+        self.assertTrue(saver._saves_written(), '親画面の書き出しに入った保存は、窓がもう書かない')
+        with self.backups() as backup:
+            self.assertIsNone(idle._backup_after_close())
+            self.assertEqual(backup.call_count, 0)
 
-    def test_parent_does_not_write_while_a_window_is_open_or_after_a_reported_failure(self):
+    def test_parent_does_not_write_while_a_window_captures_or_after_a_reported_failure(self):
         env, after_close = self.open_window()
         site777_session.Session._write(self.root / BACKUP_DUE_NAME, {'due': True})
-        window = Session(self.root, DiagnosticLog(self.root), now=lambda: NOW, window_id='open1')
-        window._publish_window()
+        window = self.session('open1')
+        self.capturing(window)
         after_close()
         env['schedule_outputs'].assert_not_called()
         window._leave_windows()

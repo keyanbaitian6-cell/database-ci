@@ -463,9 +463,16 @@ def run(data_dir, start_url=START_URL, window_id=None):
     def publish():
         # ほかの窓が閉じるときに「まだ取り込み中の窓があるか」を見られるよう、この窓の状態を残す（2026-12-03 指摘3）。
         try:
-            session._publish_window()
+            stopped = session._publish_window()
         except Exception as error:  # noqa: BLE001 - 状態を残せなくても取り込みは続ける
             log.write('window_state_failed', error=type(error).__name__)
+            return
+        if stopped:
+            # 取り込み中だったこの窓が閉じずに止まった。閉じたほかの窓が書き出しを譲っていれば、ここで書く。
+            try:
+                session._backup_if_handed_over()
+            except Exception as error:  # noqa: BLE001 - 書けなくても印が残り、閉じたときに書く
+                log.write('backup_handed_over_failed', error=type(error).__name__)
 
     publish()
     threading.Thread(target=watch_finished, daemon=True).start()

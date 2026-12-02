@@ -33,37 +33,57 @@ class AuthHold:
     """一括の窓のうち、開いている窓がすべて人間認証待ちのまま AUTH_HOLD_SECONDS たったかを見張る
     （2026-12-03 レビュー指摘1）。1窓でも認証待ちで残ると、ほかの窓が保存を終えて閉じても、バックアップ
     （Google への書き出し）・週表・日次学習がすべて待っていた。11/29〜12/2 の4晩とも、自動で終わらない窓があった。
-    同じ組の窓には1回だけ知らせる。どれかが認証待ちを抜けたら・閉じたら、その組はまた知らせてよい。"""
+    同じ組の窓には1回だけ知らせる。どれかが認証待ちを抜けたら・閉じたら、その組はまた知らせてよい。
+    初めて見た認証待ちの窓は、窓が状態のファイルに書いた「認証待ちになった時刻」から数える（PCアプリを起動し直しても
+    5分を数え直さない。12/2 は窓が残ったまま利用者がPCアプリを起動し直した）。"""
 
-    def __init__(self, hold=AUTH_HOLD_SECONDS, clock=time.monotonic):
-        self.hold, self.clock = hold, clock
+    def __init__(self, hold=AUTH_HOLD_SECONDS, clock=time.monotonic, wall=time.time):
+        self.hold, self.clock, self.wall = hold, clock, wall
         self._since = {}
         self._told = set()
 
     def check(self, windows):
-        """windows は開いている窓の (窓ID, 名前, 状態) の並び。すべて認証待ちで hold 秒たち、
-        まだ知らせていない組なら、その窓の名前の並びを返す。それ以外は None。"""
+        """windows は開いている窓の (窓ID, 名前, 状態, 認証待ちになった時刻〔UNIX秒。分からなければ None〕) の並び。
+        すべて認証待ちで hold 秒たち、まだ知らせていない組なら、その窓の名前の並びを返す。それ以外は None。"""
         now = self.clock()
-        open_ids = {window_id for window_id, _, _ in windows}
-        for window_id, _, state in windows:
-            if state == 'auth':
-                self._since.setdefault(window_id, now)
-            else:
+        open_ids = {window_id for window_id, _, _, _ in windows}
+        for window_id, _, state, entered in windows:
+            if state != 'auth':
                 self._since.pop(window_id, None)
+            elif window_id not in self._since:
+                waited = self.wall() - entered if entered is not None else 0.0
+                self._since[window_id] = now - min(max(waited, 0.0), self.hold)  # 時計が狂っていても hold まで
         for window_id in list(self._since):
             if window_id not in open_ids:
                 del self._since[window_id]
         # 認証待ちを抜けた・閉じた窓を含む組は、次に同じ組で止まったときにもう一度知らせる。
         self._told = {group for group in self._told if group <= set(self._since)}
-        if not windows or any(state != 'auth' for _, _, state in windows):
+        if not windows or any(state != 'auth' for _, _, state, _ in windows):
             return None
-        if any(now - self._since[window_id] < self.hold for window_id, _, _ in windows):
+        if any(now - self._since[window_id] < self.hold for window_id, _, _, _ in windows):
             return None
         group = frozenset(open_ids)
         if group in self._told:
             return None
         self._told.add(group)
-        return [label for _, label, _ in windows]
+        return [label for _, label, _, _ in windows]
+
+
+# 前回の書き出しが終わる前のこの秒数のうちに本体DBが変わっていたら、まだ書き出していない保存があるとみる
+# （書き出しは写しを取ってから終わるまで十数秒〜1分。その間の保存を取りこぼさないよう、長めに取る）。
+UNEXPORTED_MARGIN_SECONDS = 300
+
+
+def has_unexported_saves(data_dir, db_path, margin=UNEXPORTED_MARGIN_SECONDS):
+    """前回の書き出しの成功のあとに、本体DB（メルヘン）が変わったか。分からないときは True（書き出す方を取る）。
+    全窓が初めから人間認証待ちで何も保存していないときに、同じ中身を Google へ書き直さないため（2026-12-03）。"""
+    from backup_status import read_status
+    try:
+        changed = Path(db_path).stat().st_mtime
+        done = datetime.fromisoformat(read_status(data_dir, 'meruhen')['last_success_at']).timestamp()
+    except (OSError, KeyError, TypeError, ValueError):
+        return True
+    return changed > done - margin
 
 
 class BulkWindow:
@@ -95,6 +115,16 @@ class BulkWindow:
         if report.get('state') not in bi.BULK_STATE_LABELS:
             return 'preparing', '取り込み窓を開いています'
         return report['state'], report.get('message') or ''
+
+    def auth_entered(self, data_dir):
+        """窓が状態のファイルに書いた、人間認証待ちになった時刻（UNIX秒）。認証待ちでない・分からないときは None。"""
+        report = bi.read_bulk_status(data_dir, self.window_id) or {}
+        if report.get('state') != 'auth':
+            return None
+        try:
+            return datetime.fromisoformat(report['at']).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def text(self, data_dir):
         state, message = self.status(data_dir)

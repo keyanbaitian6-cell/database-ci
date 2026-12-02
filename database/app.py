@@ -1529,18 +1529,29 @@ def main():
                 logbox.see('end')
             bulk_shown[window.window_id] = state
             if not window.closed:
-                waiting.append((window.window_id, window.label, state))
+                try:
+                    entered = window.auth_entered(DATA_DIR) if state == 'auth' else None
+                except OSError:
+                    entered = None
+                waiting.append((window.window_id, window.label, state, entered))
         # 残った窓がすべて人間認証待ちのまま5分たったら、1回だけ知らせて、保存済みの分を先に書き出す（2026-12-03 指摘1。
         # 11/29〜12/2 の4晩とも、認証待ちの窓が1つ残っただけで Google への書き出し・週表・日次学習がすべて待っていた）。
         # 一括の台帳の epoch・completed は変えないので、残った窓があとで閉じたときも、その窓の分は今までどおり書き出す。
         # 週表・日次学習は、残った窓がまだ保存し得るので、今までどおり窓が閉じるまで待つ。
+        # 前回の書き出しのあとに保存が無ければ（全窓が初めから認証待ち など）、同じ中身を書き直さない。
         stuck = bulk_auth_hold.check(waiting)
         if stuck and not daily_closing[0]:
-            logbox.insert('end', f'{"、".join(stuck)}が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・'
-                          'Googleへ書き出します。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を済ませるか、'
-                          '窓を閉じてください。\n')
+            names = '、'.join(stuck)
+            if meruhen_bulk.has_unexported_saves(DATA_DIR, DATA_DIR / 'database.sqlite3'):
+                logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・'
+                              'Googleへ書き出します。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を済ませるか、'
+                              '窓を閉じてください。\n')
+                schedule_outputs(backup=True)
+            else:
+                logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。前回の書き出しのあとに保存した分は'
+                              '無いため、書き出しはしません。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を'
+                              '済ませるか、窓を閉じてください。\n')
             logbox.see('end')
-            schedule_outputs(backup=True)
         if active:
             bulk_timer[0] = root.after(1000, refresh_bulk_rows)
 
@@ -1590,20 +1601,23 @@ def main():
                 logbox.insert('end', f'サイトセブン：{note}。\n')
                 logbox.see('end')
                 return
-            # 窓が複数のときは最後に閉じる窓だけが書く（2026-12-03 指摘3）。その窓が書かずに終わった（強制終了など）とき、
-            # 書き出しの印が残り、開いている窓も無ければ、ここで1回書く。
+            # 窓が複数のときは最後に閉じる窓だけが書く（2026-12-03 指摘3）。書くはずの窓が書かずに終わった（強制終了など）とき、
+            # 書き出しの印が残り、取り込み中の窓も無ければ、ここで1回書く。
             try:
                 import site777_session
                 left = site777_session.backup_left_due(DATA_DIR)
+                serial = site777_session.current_save_serial(DATA_DIR) if left else None
             except Exception as error:  # noqa: BLE001 - 確かめられなくても日次学習の起動は止めない
                 error_log.record(DATA_DIR, 'site777.backup_left', error)
                 return
             if left:
                 def written(result):
-                    # 窓と同じく、同期先まで書けたときだけ印を消す（失敗・同期フォルダ未設定なら次に閉じたときにまた書く）。
+                    # 窓と同じく、同期先まで書けたときだけ印を消し、ここまでの保存を書き出し済みにする
+                    # （失敗・同期フォルダ未設定なら印を残し、次に閉じた窓がまた書く）。
                     if not result.error and not any('未設定' in n for n in result.value.get('notices', [])):
-                        site777_session.clear_backup_due(DATA_DIR)
-                logbox.insert('end', 'サイトセブン：窓が書き出さずに閉じたため、PC本体でバックアップ・閲覧用ファイルを書き出します。\n')
+                        site777_session.finish_backup(DATA_DIR, serial)
+                logbox.insert('end', 'サイトセブン：まだ書き出していない保存があり、取り込み中の窓も無いため、'
+                              'PC本体でバックアップ・閲覧用ファイルを書き出します。\n')
                 logbox.see('end')
                 schedule_outputs(pscube=True, done=written)
         watch_capture_window(process, 'サイトセブン', lambda: site777_browser.take_finished_message(DATA_DIR, window_id),

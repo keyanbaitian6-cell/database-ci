@@ -474,11 +474,13 @@ class AuthHoldTests(unittest.TestCase):
 
     def setUp(self):
         self.clock = [0.0]
-        self.hold = meruhen_bulk.AuthHold(clock=lambda: self.clock[0])
+        self.wall = [1_800_000_000.0]
+        self.hold = meruhen_bulk.AuthHold(clock=lambda: self.clock[0], wall=lambda: self.wall[0])
 
     def tick(self, seconds, windows):
         self.clock[0] = seconds
-        return self.hold.check(windows)
+        self.wall[0] = 1_800_000_000.0 + seconds
+        return self.hold.check([window if len(window) == 4 else (*window, None) for window in windows])
 
     def test_tells_once_after_five_minutes_of_auth_only(self):
         stuck = [('w1', '幸町・上', 'auth')]
@@ -508,26 +510,73 @@ class AuthHoldTests(unittest.TestCase):
         self.assertIsNone(self.tick(399, windows))
         self.assertEqual(self.tick(400, windows), ['長町南・上', '幸町・上'])
 
+    def test_after_the_app_restarts_it_counts_from_when_the_window_entered_auth(self):
+        # 12/2：窓が残ったまま利用者がPCアプリを起動し直した。窓が書いた「認証待ちになった時刻」から数える。
+        entered = 1_800_000_000.0 - 600  # 10分前から認証待ち
+        self.assertEqual(self.tick(0, [('w1', '幸町・上', 'auth', entered)]), ['幸町・上'])
+        recent = 1_800_000_000.0 + 1000 - 120  # 2分前から（別の窓）
+        self.assertIsNone(self.tick(1000, [('w2', '長町南・上', 'auth', recent)]))
+        self.assertIsNone(self.tick(1179, [('w2', '長町南・上', 'auth', recent)]))
+        self.assertEqual(self.tick(1180, [('w2', '長町南・上', 'auth', recent)]), ['長町南・上'])
+
+    def test_a_future_or_broken_entry_time_never_shortens_below_zero(self):
+        self.assertIsNone(self.tick(0, [('w1', '幸町・上', 'auth', 1_800_000_000.0 + 9999)]))
+        self.assertIsNone(self.tick(299, [('w1', '幸町・上', 'auth', None)]))
+        self.assertEqual(self.tick(300, [('w1', '幸町・上', 'auth', None)]), ['幸町・上'])
+
+
+class UnexportedSavesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+        self.db = self.folder / 'database.sqlite3'
+        self.db.write_bytes(b'')
+
+    def finished_at(self, stamp):
+        status = dict(version=1, source='meruhen', products={}, stores=[], state='success',
+                      last_success_at=datetime.fromtimestamp(stamp).astimezone().isoformat())
+        (self.folder / 'backup-output-meruhen.json').write_text(json.dumps(status), encoding='utf-8')
+
+    def test_db_unchanged_since_the_last_export_is_not_written_again(self):
+        self.finished_at(2_000_000)
+        os.utime(self.db, (1_000_000, 1_000_000))
+        self.assertFalse(meruhen_bulk.has_unexported_saves(self.folder, self.db))
+
+    def test_saves_after_or_shortly_before_the_last_export_finished_are_written(self):
+        self.finished_at(2_000_000)
+        for changed in (2_000_100, 2_000_000 - 200):  # 書き出しの後／書き出し中（写しを取ったあと）の保存
+            with self.subTest(changed=changed):
+                os.utime(self.db, (changed, changed))
+                self.assertTrue(meruhen_bulk.has_unexported_saves(self.folder, self.db))
+
+    def test_unknown_status_or_missing_db_writes(self):
+        self.assertTrue(meruhen_bulk.has_unexported_saves(self.folder, self.db), '書き出しの記録が無い')
+        self.finished_at(2_000_000)
+        self.assertTrue(meruhen_bulk.has_unexported_saves(self.folder, self.folder / 'missing.sqlite3'))
+
 
 class AuthHoldAppTests(unittest.TestCase):
     """実app.pyの refresh_bulk_rows に、認証待ちの窓だけが残ったときの知らせと書き出しの予約がつながっているか。"""
 
-    def namespace(self, rows):
+    def namespace(self, rows, unexported=True):
         clock = [0.0]
         launcher = mock.Mock()
         launcher.recover.return_value = []
         launcher.rows.side_effect = lambda: list(rows)
+        bulk = types.SimpleNamespace(has_unexported_saves=mock.Mock(return_value=unexported))
         env = dict(bulk_timer=[None], bulk_labels=[], bulk_shown={}, bulk_rows=mock.Mock(), ttk=mock.Mock(),
                    root=mock.Mock(), logbox=mock.Mock(), error_log=mock.Mock(), DATA_DIR=Path('unused'),
                    sqlite3=sqlite3, bulk_launcher=launcher, watch_bulk_window=mock.Mock(), daily_closing=[False],
-                   schedule_outputs=mock.Mock(),
+                   schedule_outputs=mock.Mock(), meruhen_bulk=bulk,
                    bulk_auth_hold=meruhen_bulk.AuthHold(clock=lambda: clock[0]))
         app_functions({'refresh_bulk_rows'}, env)
         return env, clock
 
     def window(self, window_id, label, state, closed=False):
         return types.SimpleNamespace(window_id=window_id, label=label, day='2026-12-02', closed=closed,
-                                     text=lambda _: (state, f'{label}　{bi.BULK_STATE_LABELS[state]}'))
+                                     text=lambda _: (state, f'{label}　{bi.BULK_STATE_LABELS[state]}'),
+                                     auth_entered=lambda _: None)
 
     def written(self, env):
         return [c.args[1] for c in env['logbox'].insert.call_args_list if '5分たちました' in c.args[1]]
@@ -545,8 +594,17 @@ class AuthHoldAppTests(unittest.TestCase):
         env['refresh_bulk_rows']()
         env['schedule_outputs'].assert_called_once_with(backup=True)
         [line] = self.written(env)
-        self.assertTrue(line.startswith('幸町・上が人間認証待ちのまま5分たちました。'))
+        self.assertTrue(line.startswith('幸町・上が人間認証待ちのまま5分たちました。保存済みの分を先に'))
         self.assertIn('週表・日次学習はこの窓が閉じるまで待ちます', line)
+
+    def test_nothing_saved_since_the_last_export_tells_without_writing(self):
+        env, clock = self.namespace([self.window('w2', '幸町・上', 'auth')], unexported=False)
+        for clock[0] in (0, 300):
+            env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_not_called()
+        [line] = self.written(env)
+        self.assertIn('前回の書き出しのあとに保存した分は無いため、書き出しはしません', line)
+        env['meruhen_bulk'].has_unexported_saves.assert_called_once_with(Path('unused'), Path('unused') / 'database.sqlite3')
 
     def test_a_running_window_or_closing_app_does_not_export_early(self):
         rows = [self.window('w1', '長町南・上', 'running'), self.window('w2', '幸町・上', 'auth')]
@@ -560,6 +618,18 @@ class AuthHoldAppTests(unittest.TestCase):
             env['refresh_bulk_rows']()
         env['schedule_outputs'].assert_not_called()
         self.assertEqual(self.written(env), [])
+
+
+class BulkWindowAuthEnteredTests(LauncherReviewTests):
+    def test_entry_time_is_read_only_while_the_window_reports_auth(self):
+        [window, *_], _, _ = self.launcher.launch()
+        starter = bi.BulkStart(window.store, window.day, window.direction, bi.bulk_status_path(self.folder, window.window_id))
+        starter.report('running', '読み込み待ち')
+        self.assertIsNone(window.auth_entered(self.folder))
+        starter.report('auth', '人間認証の確認を待っています')
+        entered = window.auth_entered(self.folder)
+        self.assertIsNotNone(entered)
+        self.assertLess(abs(entered - __import__('time').time()), 5)
 
 
 class StuckAuthWindowExportTests(LauncherReviewTests):

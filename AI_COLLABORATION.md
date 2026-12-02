@@ -588,3 +588,31 @@
 | 実際の同期フォルダの一時ファイルが消えたか | 未確認（次の起動のあと） | 今回の試験は一時フォルダを使用した。この修正は `database/start.cmd` でPCアプリを起動し直してから効く。 |
 
 - 対象サイトへの接続、本体DB・Cookie・実際の設定への変更、実際の一時ファイルの削除、日次学習の保護対象の閲覧、EXE・APK作成、GitHubへの送信は行っていない。並行作業の差分を含めず、この節と `app.py` の自分の差分だけを部分ステージした。
+
+### 2026-12-03 Claude：改善点1〜3の弱点の直し（送る前に）
+
+- 依頼：利用者「とりあえず送る前に弱点と思われるところは直して」。上の節「2026-12-03 Claude：改善点1〜3の修正」（`876d96e`）で「残る弱点」と書いた2点と、見直しで見つけた指摘1の2点を直した。基準は手元・正本とも `8f96401`（ほかのAIの `eec8ce4`・`8f96401` を含む。`876d96e` はその送信と一緒に正本へ入った。Claude は送っていない。正本のCI [46995514415](https://github.com/imakurudev-eng/database/actions/runs/46995514415) は確かめた 08:3x の時点で実行中）。対象サイトに接続していない。本体DB・`journal.sqlite3` は開いていない。
+- **PCアプリを `start.cmd` で起動し直してから効く。**
+
+1. **サイトセブン：2窓がまったく同時に閉じると2回書く** → 書き出しの順番の鍵（`site777-backup.lock`）で、閉じた窓が1つずつ「書くか」を決める。保存のたびに保存の通し番号（`site777-save-serial.json`）を1つ進め、書く窓は書き始める前の番号を「書き出し済みの番号」（`site777-backup-done.json`）として残す。あとの窓は、自分の最後の保存の番号がそれ以下なら書かない（時計の調整に左右されない）。書き出し中に別の窓が保存した分は番号が大きいので、その窓が閉じたときに書く（書き漏らさない）。順番を5分（`BACKUP_LOCK_WAIT`）待ちきれなければ鍵なしで書く（2回書くだけで、書き漏らさない方を取る。記録 `backup_lock_timeout`）。番号のファイルが消えても、書き出し済みの番号より小さい番号には戻らない。
+2. **サイトセブン：書き出しを譲られた窓が、閉じずに止まったまま開いていると、閉じるまで書き出しが遅れる** → 閉じた窓が書き出しを譲ったとき、譲った印（`site777-backup-handover.json`）を残す。譲られた窓が取り込み中から止まった（停止ボタン・対象外への移動など、自動で再開しない止まり方）とき、ほかに取り込み中の窓が無ければ、その場で引き受けて1回書く（記録 `backup_handed_over`）。そのあと保存が増えていなければ、閉じたときには書かない。
+   - 譲られていないとき（1窓だけで止めたとき）は、今までどおり閉じたときに1回だけ書く（2026-11-21 利用者「まとめて」を変えない）。自動取り込みが最後まで済んで自分で閉じる窓は、閉じたときに書く。3分後の自動の再開待ちは「取り込み中」のまま。
+   - 親画面の保険（`site777_backup_note`）は「開いている窓が無い」から「取り込み中の窓が無い」に広げた。取り込み中だった窓が強制終了し、止まった窓だけが開いているときも書く。親画面の書き出しも、始める前の通し番号を書き出し済みとして残すので、開いている窓が閉じたときに同じ分を書き直さない。
+   - メモリ上の印（`_backup_due`）だけでは書かなくなった（自分の保存は通し番号で数える）。既存の試験 `test_a_backup_already_written_by_a_newer_export_counts_as_success` は、近道の `_backup_due=True` を本当の保存と同じ `_mark_saved()` に替えた（試験の意図は同じ）。
+3. **指摘1：全窓が初めから人間認証待ちで何も保存していないのに書き出す** → `meruhen_bulk.has_unexported_saves`：本体DB（`data/database.sqlite3`）の更新時刻が、前回の書き出しの成功（`backup-output-meruhen.json` の `last_success_at`）の5分前より後のときだけ書き出す。そうでなければ「前回の書き出しのあとに保存した分は無いため、書き出しはしません」と知らせだけ出す。書き出しの最中の保存を取りこぼさないよう5分の幅を取った。記録が無い・読めないときは書き出す。
+4. **指摘1：PCアプリを起動し直すと5分を数え直す** → 窓が状態ファイルに書いた、認証待ちになった時刻（`at`）から数える（`BulkWindow.auth_entered`）。未来の時刻・読めない時刻は「今から」として数える。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 同時に閉じた2窓で書き出し1回 | 済 | `test_two_windows_closing_at_the_same_moment_write_once`（2スレッド・書き出しに0.3秒） |
+| 書き出し中の別の窓の保存も書く | 済 | `test_a_save_made_while_another_window_was_writing_is_still_written` |
+| 順番を待ちきれなくても書く／番号が戻らない | 済 | `test_waiting_too_long_for_the_turn_still_writes`、`test_save_serial_never_falls_back_below_the_written_serial` |
+| 譲られた窓が止まったら1回書き、閉じたときは書かない | 済 | `HandoverTests` 5件（1窓だけで止めたときは閉じたときだけ／3窓目が取り込み中なら待つ／最後まで済んだ窓は閉じたときに書く） |
+| 親画面の保険（取り込み中の窓が無ければ書き、同じ分を窓が書き直さない） | 済 | `ParentSafetyNetTests` 2件（実 `app.py` の `open_site777_browser`） |
+| 指摘1：保存が無ければ書き出さない／起動し直しても数え直さない | 済 | `UnexportedSavesTests` 3件、`AuthHoldTests` 6件、`AuthHoldAppTests` 3件、`BulkWindowAuthEnteredTests` 1件 |
+| 関係する試験 | 済 | `discover -p "test_site777*.py"` 138件 OK、`-p "test_meruhen*.py"` 148件 OK |
+| PC全試験 | 済（1,375件 OK、約349秒） | `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（UTCとの差 +09:00 を実測） |
+| 実サイト・実際の窓（WebView2） | 未確認 | 次の晩の取り込みで、`logs/site777-browser.log` の `backup_after_close`・`backup_deferred`・`backup_handed_over` の回数と、ログ欄の知らせで確かめる |
+| 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |
+
+- 気づき（直していない）：正本の前の送信 `ceb919b` のCI [46975857869](https://github.com/imakurudev-eng/database/actions/runs/46975857869) は `full` だけ失敗。原因は閲覧ページの画面試験 `test_viewer_event_history_browser` の時間切れ（`TimeoutError`）で、PCの2ジョブは成功していた。この作業とは別件で、再実行はしていない。

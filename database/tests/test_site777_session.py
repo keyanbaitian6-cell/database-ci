@@ -932,7 +932,7 @@ class SessionTest(unittest.TestCase):
     def test_a_backup_already_written_by_a_newer_export_counts_as_success(self):
         # 2026-11-08：auto_backup は「バックアップ済み（より新しい時点の書き出しが先に済んでいます）」も返す。成功として扱う。
         from unittest.mock import patch
-        self.session._backup_due=True
+        self.session._mark_saved()  # 1機種保存した（2026-12-03 から保存は通し番号で数える。メモリ上の印だけでは書かない）
         with patch('site777_session.auto_backup',return_value='バックアップ済み（より新しい時点の書き出しが先に済んでいます）'):
             self.assertIsNone(self.session._backup_after_close())
         self.assertTrue(self.log('backup_after_close')[-1]['ok'])
