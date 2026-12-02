@@ -13,6 +13,7 @@ import textwrap
 import threading
 import tkinter as tk
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import daily_learning_runtime as runtime  # noqa: E402
@@ -175,6 +176,7 @@ def tick_functions(data_dir, *, check_pending_forward):
         'closing': [False], 'root': FakeRoot(), 'error_log': FakeErrors(), 'DATA_DIR': Path(data_dir),
         'daily_worker': FakeWorker(), 'daily_last': [None], 'sync_retry_running': [False],
         'told': [], 'daily_status': FakeLabel(), 'check_pending_forward': check_pending_forward,
+        'open_sources': lambda: (),
     })
     env['tell'] = env['told'].append
     exec(code, env)  # noqa: S102 - 試験用にアプリの関数を取り出すだけ
@@ -215,6 +217,19 @@ class DailyTickTest(Folder):
         env['closing'][0] = True
         env['daily_tick']()
         self.assertEqual(env['root'].after_calls, [])
+
+    def test_periodic_check_does_not_mark_a_busy_source_and_retries_when_it_is_idle(self):
+        env = tick_functions(self.root, check_pending_forward=lambda: None)
+        active = [('meruhen',)]
+        env['open_sources'] = lambda: active[0]
+        with patch.object(runtime, 'unsaved_stores', return_value=[runtime.STORES[0], runtime.STORES[1]]), \
+                patch.object(runtime, '_source_stamp', return_value=('印', None)):
+            env['daily_tick']()
+            self.assertIsNone(env['daily_last'][0])
+            self.assertEqual(env['daily_worker'].starts, [])
+            active[0] = ()
+            env['daily_tick']()
+        self.assertEqual(env['daily_worker'].starts, [{'quiet': runtime.QUIET_SECONDS, 'skip_sources': ()}])
 
     def test_finished_results_reach_the_screen_within_the_short_poll(self):
         env = tick_functions(self.root, check_pending_forward=lambda: None)

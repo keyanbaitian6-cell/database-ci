@@ -159,8 +159,8 @@ class SaiwaichouHistoryTests(unittest.TestCase):
 
     def test_the_app_creates_variety_weeks_when_the_last_meruhen_window_closes(self):
         app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
-        hook = app.index("if source == 'meruhen':\n                    auto_variety_weeks()")
-        self.assertLess(app.rindex('if not still_open:', 0, hook), hook)
+        close_hook = app[app.index('if not still_open:'):app.index('reported_variety_holds = set()')]
+        self.assertRegex(close_hook, r"if source == 'meruhen':\s+auto_variety_weeks\(\)")
         self.assertIn('child.reload_history()', app)
 
     def test_grade_boundaries_and_missing_values(self):
