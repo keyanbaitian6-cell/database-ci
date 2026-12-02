@@ -620,22 +620,27 @@ OVERLAY_JS = (
     "    catch (e) { return false; }\n"
     "  };\n"
     "  const progress = document.createElement('span');\n"
+    "  let progressSerial = 0, machineSerial = 0;\n"
     "  progress.style.cssText = 'font-size:11px;opacity:.85;white-space:normal;word-break:break-word';\n"
     "  const refreshProgress = async () => {\n"
+    "    const serial = ++progressSerial;\n"
     "    try {\n"
     "      const id = pageIdentity();\n"
     "      const raw = await window.pywebview.api.progress(JSON.stringify({store: id.store, day: id.day}));\n"
+    "      if (serial !== progressSerial) return;\n"
     "      progress.textContent = (JSON.parse(raw).text || '');\n"
     "    } catch (e) {}\n"
     "  };\n"
     "  window.__databaseRefreshProgress = refreshProgress;\n"
     "  const markMachines = async () => {\n"
+    "    const serial = ++machineSerial;\n"
     "    if (!/rack_info_kt/.test(location.pathname)) return;\n"
     "    try {\n"
     "      const id = pageIdentity();\n"
     "      const links = machineLinks();\n"
     "      const names = links.map(item => item.name);\n"
     "      const raw = await window.pywebview.api.machine_status(JSON.stringify({store: id.store, day: id.day, machines: names}));\n"
+    "      if (serial !== machineSerial) return;\n"
     "      const data = JSON.parse(raw);\n"
     "      links.forEach((item, i) => {\n"
     "        const a = item.element;\n"
@@ -1282,7 +1287,10 @@ class BulkStart:
 
     def _finish_from_peer(self, bridge):
         """同じ一括起動の同じ店で、表・グラフの完了を実際に確認した窓の知らせを使う。"""
-        for peer_id in self._peers:
+        own_id = self.status_path.stem
+        registry = BulkRegistry(self.status_path.parent)
+        peers = registry.peer_ids(own_id) if registry.path.exists() else self._peers
+        for peer_id in peers:
             report = read_bulk_status(self.status_path.parent.parent, peer_id) or {}
             cutoff = report.get('checked_cutoff')
             if (report.get('state') == 'done' and report.get('store') == self.store and report.get('day') == self.day
@@ -1308,7 +1316,8 @@ class BulkStart:
                     and page_kind(window.get_current_url(), self.store) in ('list', 'capture')
                     and not self._waiting_for_check(window))
 
-        if self.state == 'auth' and self._finish_from_peer(bridge):
+        # ページの読み込みが止まっていても、保存を伴わない完了通知は受け取れる。
+        if self._finish_from_peer(bridge):
             return False
 
         url = window.get_current_url()
@@ -1689,6 +1698,8 @@ class _Bridge:
         self._auto_session = 0
         self._advance_session = None
         self._advance_url = None
+        self._advance_key = None
+        self._saved_advances = {}
         self._pending_advance = None
         import tempfile
         import uuid
@@ -1744,6 +1755,7 @@ class _Bridge:
                 self._fresh_since = datetime.now().astimezone()
                 self._completed = None
                 self._completion_coverage = None
+                self._saved_advances.clear()
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
             self._manual_continuation = False
@@ -1792,6 +1804,10 @@ class _Bridge:
             return False
         payload, generation, session, source_url = self._pending_advance
         message, url = payload.get('message'), payload.get('next_url')
+        if (generation is not None and session == self._auto_session and self._advance_key is not None
+                and isinstance(url, str) and is_allowed_url(url)):
+            # 保存が済んだ同じ内容のページへ戻されたら、保存を重ねず確定した「次へ」を再開する。
+            self._saved_advances[self._advance_key] = (url, source_url)
         rack_scope = _clean_rack_scope(payload.get('rack_scope'))
         scope_identity = payload.get('rack_scope_identity')
         if rack_scope is not None and isinstance(scope_identity, dict):
@@ -1830,7 +1846,7 @@ class _Bridge:
         if not self._overlay_ready.is_set():
             return None
         current_url = self._window.get_current_url() or ''
-        if current_url.split('#')[0] != (source_url or '').split('#')[0]:
+        if not same_page_url(current_url.split('#')[0], (source_url or '').split('#')[0]):
             waiting = self._window.evaluate_js('window.__databaseAutoWaitReason && window.__databaseAutoWaitReason()')
             if not isinstance(waiting, dict) or not any(
                     text in waiting.get('error', '') for text in ('確認画面', '読み込み')):
@@ -1871,7 +1887,7 @@ class _Bridge:
                     if not isinstance(probe, dict) or probe.get('error'):
                         reason = probe.get('error') if isinstance(probe, dict) else 'ページの準備待ち'
                         self._auto.pause('ON・待機：' + str(reason), generation)
-                    elif not same_page_url(probe.get('url'), current) or current != self._window.get_current_url():
+                    elif not same_page_url(probe.get('url'), current) or not same_page_url(current, self._window.get_current_url()):
                         self._auto.pause('ON・ページ切り替え待ち', generation)
                     elif probe.get('kind') == 'machines':
                         # JS serializes asynchronous selection; admission is checked
@@ -1898,7 +1914,11 @@ class _Bridge:
                             day = resolve_day(payload)
                             key = (probe['kind'], current.split('#')[0], day,
                                    json.dumps(payload, sort_keys=True, ensure_ascii=False))
-                            self._auto.submit(generation, key, lambda: self._spawn(probe['kind'], raw))
+                            if key in self._saved_advances:
+                                url, source = self._saved_advances[key]
+                                self._advance_after_save(url, generation, self._auto_session, source)
+                            elif self._auto.submit(generation, key, lambda: self._spawn(probe['kind'], raw)):
+                                self._advance_key = key
                     else:
                         self._auto.pause('ON・対象ページ待ち', generation)
             except Exception as exc:
@@ -2397,7 +2417,7 @@ class _Bridge:
             payload = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError):
             return json.dumps({'text': ''})
-        day, store_path = payload.get('day'), payload.get('store')
+        day, store_path = self._target_day or payload.get('day'), payload.get('store')
         db = Store(self._db_path, timeout=MERUHEN_DB_WAIT)
         try:
             guessed = not day and bool(store_path)
@@ -2419,7 +2439,7 @@ class _Bridge:
             payload = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError):
             return json.dumps({'status': []})
-        store_path, day = payload.get('store'), payload.get('day')
+        store_path, day = payload.get('store'), self._target_day or payload.get('day')
         names = [str(n or '') for n in payload.get('machines') or []]
         if store_path not in STORE_NAMES:
             return json.dumps({'status': [None] * len(names)})
@@ -2926,7 +2946,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                   private_mode=False, storage_path=str(webview_storage(db_path)))
     if bridge._layout['window'].get('x') is not None:
         save_browser_layout(Path(db_path).parent, bridge._layout)
-    backup_after_session(bridge._children, db_path)
+    backup_after_session(bridge._children, db_path, bulk_window_id=window_id if bulk is not None else None)
 
 
 def webview_storage(db_path):
@@ -2936,7 +2956,7 @@ def webview_storage(db_path):
     return folder
 
 
-def backup_after_session(children, db_path):
+def backup_after_session(children, db_path, *, bulk_window_id=None):
     """Take the automatic backup once, after the browser window has closed.
 
     A review window that is still open finishes (and saves) first, so the
@@ -2949,7 +2969,7 @@ def backup_after_session(children, db_path):
         except Exception:  # noqa: BLE001 - a vanished child has nothing to wait for
             pass
     # 同じ時点の写しから書く（書き出し中に別の処理が台を消しても、台も削除印も無いファイルにしない。2026-11-01）。
-    return backup_from_snapshot(db_path, Path(db_path).parent)
+    return backup_from_snapshot(db_path, Path(db_path).parent, bulk_window_id=bulk_window_id)
 
 
 if __name__ == '__main__':

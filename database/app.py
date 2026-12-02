@@ -1085,6 +1085,10 @@ def main():
         """取り込み窓が開いているか（起動時確認は実プロセスの生存、終了判定は未処理窓の有無）。"""
         return capture_tracker.has_open(source) or (source in (None, 'meruhen') and bulk_capture_pending())
 
+    def open_sources(*, exclude=None):
+        """起動予約・台帳の終了処理待ちも、取り込み中の原本として日次学習から外す。"""
+        return tuple(source for source in ('meruhen', 'pscube') if source != exclude and capture_open(source))
+
     def watch_capture_window(process, label, take_message, after_auto=None, take_stop=None, after_close=None,
                              poll_notice=None, bulk_window=None):
         """自動取り込みが全部終わると取り込み窓は自分で閉じる（2026-10-30、サイトへの接続を止めるため）。
@@ -1173,11 +1177,16 @@ def main():
                 if source == 'meruhen':
                     auto_variety_weeks()
                     remember_history_check(weeks=True)  # 2分後の定期確認で同じ処理をもう一度動かさない（レビュー指摘8）
+                    if bulk_window is not None:
+                        epoch, completed, _, _ = bulk_launcher.registry.backup_state()
+                        if epoch != completed:
+                            # 子が異常終了した場合の保険。通常は最後の子の出力済みなのでここでは要求しない。
+                            schedule_outputs(backup=True)
                 if source == 'pscube':
                     deferred = forward_gate.flush()
                     if deferred is not None:
                         save_forward_after(*deferred)
-                start_daily(skip_sources=capture_tracker.open_sources(exclude=source))
+                start_daily(skip_sources=open_sources(exclude=source))
             # 23:30〜23:59 に残した翌朝の印は、0:00〜8:59 に窓が閉じた直後にも確かめる（2026-11-24。0:01 にメルヘン窓を
             # 閉じてすぐPCアプリを閉じると、5分おきの定期確認が来る前で取りこぼした）。時刻・印・実行中は start_pending が見る。
             if not capture_tracker.has_open('pscube'):
@@ -1387,7 +1396,7 @@ def main():
 
     # メルヘン2店舗の一括取り込み（2026-11-28 利用者）。窓（1店舗3窓）の起動・二重起動の防止は meruhen_bulk.BulkLauncher、
     # 窓の中の段取り（機種一覧→上から／下から取り込む、人間認証での待機と再開）は browser_import.BulkStart。
-    # 窓ごとの終了後の処理は個別の取り込みと同じ watch_capture_window に任せる。バックアップは子窓自身が行う。
+    # 窓ごとの終了監視は個別の取り込みと共通。バックアップは全保存の終了後に最後の子が一度だけ行う。
     import meruhen_bulk
     from browser_import import BULK_ORDER
     bulk_launcher = meruhen_bulk.BulkLauncher(
@@ -1397,6 +1406,8 @@ def main():
     bulk_labels = []  # 表示順に保持し、状態が変わった行だけを書き換える
     bulk_timer = [None]  # 状態表示の更新の予約（1つだけ）
     bulk_starting = False
+    bulk_launch_timer = [None]
+    bulk_slots = [None]
 
     def bulk_capture_pending():
         if bulk_starting:
@@ -1420,13 +1431,16 @@ def main():
             return
         bulk_starting = True
         bulk_button.state(['disabled'])
-        slots = enumerate(bulk_launcher.launch_slots(), 1)
+        bulk_slots[0] = bulk_launcher.launch_slots()
+        slots = enumerate(bulk_slots[0], 1)
 
         def open_next():
             nonlocal bulk_starting
+            bulk_launch_timer[0] = None
             scheduled = False
             try:
                 if daily_closing[0]:
+                    tell('本体を閉じるため、一括取り込みの残りの起動を中止しました。\n')
                     return
                 for number, (window, label, error) in slots:
                     if window is not None:
@@ -1435,19 +1449,25 @@ def main():
                         refresh_bulk_rows()
                     elif error is not None:
                         tell(f'{label}の窓を開けませんでした：{error}\n')
+                        refresh_bulk_rows()
+                        continue  # 起動できなかった枠の後には待ち時間を足さない
                     else:
                         tell(f'同じ店・日・向きの窓が起動済みのため省略しました：{label}\n')
                         continue
                     if number < len(BULK_ORDER):
-                        root.after(meruhen_bulk.LAUNCH_INTERVAL_MS, open_next)
+                        bulk_launch_timer[0] = root.after(meruhen_bulk.LAUNCH_INTERVAL_MS, open_next)
                         scheduled = True
                         return
             except (OSError, sqlite3.Error) as exc:
                 tell(f'一括取り込みの起動を続けられませんでした：{exc}\n')
             finally:
                 if not scheduled:
+                    if bulk_slots[0] is not None:
+                        bulk_slots[0].close()
+                        bulk_slots[0] = None
                     bulk_starting = False
-                    bulk_button.state(['!disabled'])
+                    if not daily_closing[0]:
+                        bulk_button.state(['!disabled'])
 
         open_next()
 
@@ -2330,7 +2350,7 @@ def main():
         """日次学習を動かし、そのときの原本の印を覚える（5分ごとの確認が同じ原本で動き直さないように）。"""
         from daily_learning import JST
         from daily_learning_runtime import run_due
-        skip = tuple(skip_sources or ())
+        skip = tuple(sorted(set(skip_sources or ()) | set(open_sources())))
         try:
             due, mark = run_due(DATA_DIR, datetime.now(JST), None, on_close=True, skip_sources=skip)
             if due:
@@ -2511,8 +2531,22 @@ def main():
     daily_closing = [False]
 
     def close_app():
+        nonlocal bulk_starting
         if closing[0]:
             return
+        if bulk_starting:
+            if not messagebox.askyesno('一括取り込みの起動中',
+                    'まだ開いていない取り込み窓があります。残りの起動を中止して本体を閉じますか？\n'
+                    '開いた窓の取り込みは続きます。', parent=root):
+                return
+            if bulk_launch_timer[0] is not None:
+                root.after_cancel(bulk_launch_timer[0])
+                bulk_launch_timer[0] = None
+            if bulk_slots[0] is not None:
+                bulk_slots[0].close()
+                bulk_slots[0] = None
+            bulk_starting = False
+            tell('一括取り込みの残りの起動を中止しました。開いた窓の取り込みは続きます。\n')
         # 閉じるとき、まだ保存していない店があれば、日次学習を済ませてから閉じる（2026-11-25に8時締切を完全撤廃。
         # 2026-11-14 利用者「2つとも進める」。11/12・11/13の夜は、取り込みのあとPC本体を閉じて予測が保存されなかった）。
         # すでに動いている前向き検証（forward_validation）も途中で切らずに同じ枠で待つ。
@@ -2523,15 +2557,17 @@ def main():
             daily_closing[0] = True
             from daily_learning import JST
             from daily_learning_runtime import run_due
+            skip = open_sources()
             try:
-                due, mark = run_due(DATA_DIR, datetime.now(JST), daily_last[0], on_close=True)
+                due, mark = run_due(DATA_DIR, datetime.now(JST), daily_last[0], on_close=True, skip_sources=skip)
             except Exception:  # noqa: BLE001 - 確かめられなければ、いつもどおり閉じる
                 due = False
-            check_pending_forward()
+            if not capture_open('pscube'):
+                check_pending_forward()
             if due or daily_worker.running or forward_validation.is_running():
                 if due:
                     daily_last[0] = mark
-                    daily_worker.start()
+                    daily_worker.start(skip_sources=skip)
                 if forward_validation.is_running() and not (due or daily_worker.running):
                     tell('前向き検証の自動保存が終わってから閉じます（待たずに閉じるときは、もう一度×を押してください）。\n')
                 else:

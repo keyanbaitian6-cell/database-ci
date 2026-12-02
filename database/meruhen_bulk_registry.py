@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import sqlite3
+import uuid
 
 
 if os.name == 'nt':
@@ -86,12 +87,52 @@ class BulkRegistry:
                 window_id TEXT PRIMARY KEY, store TEXT NOT NULL, day TEXT NOT NULL,
                 direction TEXT NOT NULL, pid INTEGER NOT NULL, birth TEXT NOT NULL,
                 entered INTEGER NOT NULL DEFAULT 0)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS peers (
+                window_id TEXT NOT NULL, peer_id TEXT NOT NULL,
+                PRIMARY KEY (window_id, peer_id))''')
+            db.execute('CREATE TABLE IF NOT EXISTS backup_ready (window_id TEXT PRIMARY KEY)')
+            db.execute('CREATE TABLE IF NOT EXISTS launchers (token TEXT PRIMARY KEY, pid INTEGER, birth TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS backup_batch (id INTEGER PRIMARY KEY, epoch INTEGER, completed INTEGER)')
+            db.execute('INSERT OR IGNORE INTO backup_batch VALUES (1, 0, 0)')
             yield db
+
+    @contextmanager
+    def launching(self):
+        """未起動の枠がある間は、先に終了した子をバックアップの最終窓にしない。"""
+        token, pid = uuid.uuid4().hex, os.getpid()
+        with self._transaction() as db:
+            db.execute('INSERT INTO launchers VALUES (?, ?, ?)', (token, pid, process_birth(pid)))
+        try:
+            yield
+        finally:
+            with self._transaction() as db:
+                db.execute('DELETE FROM launchers WHERE token=?', (token,))
+
+    def mark_backup_ready(self, window_id):
+        with self._transaction() as db:
+            db.execute('INSERT OR IGNORE INTO backup_ready VALUES (?)', (window_id,))
+
+    def backup_state(self):
+        """保存子が全て終わったか。親が先に終了した場合もOSの生存確認で予約を解放する。"""
+        with self._transaction() as db:
+            for token, pid, birth in db.execute('SELECT * FROM launchers').fetchall():
+                if process_birth(pid) != birth:
+                    db.execute('DELETE FROM launchers WHERE token=?', (token,))
+            launching = db.execute('SELECT 1 FROM launchers LIMIT 1').fetchone() is not None
+            pending = db.execute('''SELECT 1 FROM windows w LEFT JOIN backup_ready b USING(window_id)
+                WHERE b.window_id IS NULL LIMIT 1''').fetchone() is not None
+            epoch, completed = db.execute('SELECT epoch, completed FROM backup_batch WHERE id=1').fetchone()
+            return epoch, completed, pending, launching
+
+    def backup_done(self, epoch):
+        with self._transaction() as db:
+            db.execute('UPDATE backup_batch SET completed=MAX(completed, ?) WHERE id=1', (epoch,))
 
     def launch(self, key, window_id, spawn):
         """空いた枠だけを起動。起動が確定するまで、他の親と起動された子は同じ鍵を待つ。"""
         with self._transaction() as db:
-            rows = db.execute('SELECT * FROM windows WHERE store=? AND day=? AND direction=?', key)
+            # 2つの親が3時の直前・直後に同時予約しても、同じ枠は営業日をまたいで1窓だけ。
+            rows = db.execute('SELECT * FROM windows WHERE store=? AND direction=?', (key[0], key[2]))
             if any(Registration(*row).poll() is None for row in rows):
                 return None
             process = spawn()
@@ -101,7 +142,21 @@ class BulkRegistry:
                 raise OSError('取り込み窓が起動直後に終了しました。')
             db.execute('INSERT INTO windows (window_id, store, day, direction, pid, birth) VALUES (?, ?, ?, ?, ?, ?)',
                        (window_id, *key, process.pid, birth))
+            db.execute('UPDATE backup_batch SET epoch=epoch+1 WHERE id=1')
+            # 補充した窓と既存窓の両方向へ実在するIDを記録する。終了監視でwindowsから外れた後も
+            # 完了通知の関係は保持する（以前の窓のコマンド引数は変更できない）。
+            for (peer_id,) in db.execute('SELECT window_id FROM windows WHERE store=? AND day=? AND window_id<>?',
+                                         (key[0], key[1], window_id)).fetchall():
+                db.executemany('INSERT OR IGNORE INTO peers VALUES (?, ?)',
+                               ((window_id, peer_id), (peer_id, window_id)))
             return process
+
+    def peer_ids(self, window_id):
+        """同じ店舗・営業日で実際に起動した関連窓。補充後のIDも既存窓から参照できる。"""
+        if not self.path.exists():
+            return ()
+        with self._transaction() as db:
+            return tuple(row[0] for row in db.execute('SELECT peer_id FROM peers WHERE window_id=?', (window_id,)))
 
     def admits(self, key, window_id):
         """親が記録を確定できなかった子は、ブラウザーを開く前に終了する。"""

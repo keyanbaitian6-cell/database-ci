@@ -92,6 +92,15 @@ def window_child(args):
         value._script_path = str(HERE)  # save subprocesses go through this script too (localized)
         return value
     bi._Bridge = bridge
+    import core
+    real_backup = core._auto_backup
+
+    def counted_backup(*args, **kwargs):
+        with (Path(os.environ['DATABASE_TEST_FOLDER']) / 'full-backups.log').open('a', encoding='utf-8') as out:
+            out.write(positional[2] + '\n')
+        return real_backup(*args, **kwargs)
+
+    core._auto_backup = counted_backup
     bi.run_session(Path(positional[0]), Path(positional[1]), positional[2], store=store, bulk=bulk, slot=slot)
 
 
@@ -407,6 +416,12 @@ def app_child(folder):
             expected_indexes = (0, 9) if peer_close and store == 'nagamachiminami' else (0, -1, 9)
             assert set(firsts[:len(expected_indexes)]) == {MACHINES[store][i] for i in expected_indexes}, (store, firsts)
         results['passed'].append('saved rows match store/day for all machines; the first tables per store were the top, bottom and 10th machines')
+        from meruhen_bulk_registry import BulkRegistry
+        registry = BulkRegistry(app.DATA_DIR / bi.BULK_FOLDER)
+        yield from until(lambda: not registry.has_pending(), '全窓の保存・バックアップと終了監視の完了')
+        backups = (folder / 'full-backups.log').read_text(encoding='utf-8').splitlines()
+        assert len(backups) == 1, backups
+        results['passed'].append('6窓を閉じた後のフルバックアップは1回だけ')
         assert 'メルヘン（長町南・上）' in log_text(root) or '長町南・上' in log_text(root)
         # 個別の「メルヘンワールドを取り込む」もこれまでどおり開く
         before = len(launched)

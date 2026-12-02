@@ -1526,8 +1526,28 @@ def snapshot_store(path, order=None):
     return opened()
 
 
-def backup_from_snapshot(db_path, data_dir, *, notices=None):
+def backup_from_snapshot(db_path, data_dir, *, notices=None, bulk_window_id=None):
     """共有編集は本体へ取り込み、バックアップは同じ時点の写しから書く（自動出力 output_worker と同じ順番）。"""
+    if bulk_window_id is not None:
+        from backup_status import output_lock, read_status
+        from meruhen_bulk_registry import BulkRegistry
+        import time
+        registry = BulkRegistry(Path(data_dir) / 'meruhen-bulk')
+        registry.mark_backup_ready(bulk_window_id)
+        while True:
+            # 通常の出力順の鍵とは別の鍵。複数の子が同時に最後の保存を終えても一度だけ写して出力する。
+            with output_lock(Path(data_dir) / 'meruhen-bulk' / 'backup', 'meruhen'):
+                epoch, completed, pending, launching = registry.backup_state()
+                if pending or epoch == completed:
+                    return None
+                if not launching:
+                    result = backup_from_snapshot(db_path, data_dir, notices=notices)
+                    status = read_status(data_dir, 'meruhen')
+                    if status.get('state') == 'success' or (status.get('state') == 'unavailable'
+                                                          and 'snapshot' in status.get('completed', ())):
+                        registry.backup_done(epoch)
+                    return result
+            time.sleep(0.1)  # 全窓の起動予約が終わるまで。親が終了すれば次の確認で予約を解放する。
     from contextlib import closing
     try:
         with closing(Store(db_path)) as source:

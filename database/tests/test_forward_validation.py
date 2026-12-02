@@ -547,7 +547,7 @@ class ForwardValidationTests(unittest.TestCase):
         self.assertIn('capture_tracker.remove(entry)', source)
         self.assertIn("forward_gate.cancel(remaining=capture_tracker.has_open('pscube'))", source)
         self.assertIn("if capture_open('pscube'):", source)
-        self.assertIn('start_daily(skip_sources=capture_tracker.open_sources(exclude=source))', source)
+        self.assertIn('start_daily(skip_sources=open_sources(exclude=source))', source)
 
     # ---- サイトセブン2窓（上から・下から）の合流と前向き検証（2026-11-24。11/23 23:57 に片方を×で閉じ、
     # 残りの窓が 23:58 に 11/23 を取り切って自動で閉じたのに、翌朝の印が残らなかった）----

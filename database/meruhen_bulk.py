@@ -26,17 +26,20 @@ class BulkWindow:
         self.label = bi.bulk_label(store, direction)
         self.finished = None  # 親画面が受け取った完了の文（自分で閉じたとき）
         self.closed = False  # この親画面で終了監視を済ませたか
+        self.failure = None
 
     @property
     def key(self):
         return self.store, self.day, self.direction
 
     def alive(self):
-        return self.process.poll() is None
+        return self.process is not None and self.process.poll() is None
 
     def status(self, data_dir):
         """(状態の名前, 表示の文)。窓が閉じたあとは、完了の知らせがあれば完了、無ければ中断（×・停止など）。"""
         report = bi.read_bulk_status(data_dir, self.window_id) or {}
+        if self.failure:
+            return 'stopped', f'起動失敗：{self.failure}'
         if self.closed or not self.alive():
             if self.finished or bi.finished_path(data_dir, self.window_id).exists() or report.get('state') == 'done':
                 return 'done', self.finished or ''
@@ -92,17 +95,22 @@ class BulkLauncher:
 
     def launch_slots(self):
         """呼び出し側が次の枠を要求するたびに、その場で台帳を調べて1窓だけ起動する。"""
-        day = self.today()
+        with self.registry.launching():
+            yield from self._launch_slots()
+
+    def _launch_slots(self):
+        live = []
+        for record in self.registry.entries():
+            if record.poll() is None:
+                live.append(record)
+        # 起動中の組を補充するときは3時をまたいでもその組の営業日を使う。
+        day = live[0].day if live else self.today()
         # 押した時に動いていた窓は、順番待ちの数秒で完了しても開き直さない。
         already_open = set()
-        for record in self.registry.entries():
-            if record.day == day:
-                try:
-                    if record.poll() is None:
-                        already_open.add((record.store, record.direction))
-                except OSError:
-                    pass  # 自分の順番で台帳がもう一度調べ、確認できなければその枠の失敗を返す。
+        for record in live:
+            already_open.add((record.store, record.direction))
         window_ids = {pair: uuid.uuid4().hex[:12] for pair in bi.BULK_ORDER}
+        window_ids.update({(record.store, record.direction): record.window_id for record in live})
         # 起動済みの枠は先に通知する。1窓だけ補充する場合は、その窓を開いた時点で予約を終える。
         for store, direction in bi.BULK_ORDER:
             if (store, direction) in already_open:
@@ -123,6 +131,9 @@ class BulkLauncher:
             try:
                 process = self.registry.launch(key, window_id, spawn)
             except (OSError, sqlite3.Error) as error:
+                window = BulkWindow(store, day, direction, window_id, None)
+                window.closed, window.failure = True, str(error)
+                self.windows[window_id] = window
                 yield None, label, error
                 continue
             if process is None:

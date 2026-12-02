@@ -247,7 +247,10 @@ AUTO_CAPTURE_JS = r'''
     button.onclick = () => { if (!autoEnabled) toggleAuto(true, direction); };
   }
   autoDay.onchange = async () => {
-    try { window.__databaseRenderAuto(await window.pywebview.api.set_target_day(autoDay.value, null)); }
+    try {
+      window.__databaseRenderAuto(await window.pywebview.api.set_target_day(autoDay.value, null));
+      refreshProgress(); markMachines();
+    }
     catch (error) { autoStatus.textContent = '取り込み日を変えられませんでした：' + String(error && error.message || error); }
   };
   tablesOnlyInput.onchange = async () => {
