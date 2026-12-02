@@ -616,3 +616,5 @@
 | 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |
 
 - 気づき（直していない）：正本の前の送信 `ceb919b` のCI [46975857869](https://github.com/imakurudev-eng/database/actions/runs/46975857869) は `full` だけ失敗。原因は閲覧ページの画面試験 `test_viewer_event_history_browser` の時間切れ（`TimeoutError`）で、PCの2ジョブは成功していた。この作業とは別件で、再実行はしていない。
+- 利用者の報告（12/3 08:4x）：正本 `imakurudev-eng/database` の main へ、`a690539..8f96401`（`8c706c5` Gemini・`876d96e` Claude・`eec8ce4` Gemini・`8f96401` Codex）を日本時間 08:32 に `tools/push_ci.py` で1回送信済み。CI [46995514415](https://github.com/imakurudev-eng/database/actions/runs/46995514415) は `8f96401` で実行中（Claude も 08:39 に `gh run view` で in_progress を確認。結果は未確認）。共有カレンダー（`database-share`）は全体ゲート ALL PASSED のあと `5138efd`（版 `aa4cae406b9b`）で公開・Pages 46993480701・配信の照合まで済み（利用者の報告。Claude は確かめていない）。
+- この節の `d97a377`（弱点の直し）は `8f96401` の上の手元コミットで、まだ送っていない。利用者が「手元に残っている」と注意した `app.py`・`meruhen_bulk.py`・`site777_*.py` の差分は、すべて `d97a377` に入っている（作業コピーに Claude の未コミットの変更は無い）。
