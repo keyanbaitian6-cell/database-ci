@@ -6024,3 +6024,9 @@
 | 3つ目からは確かめる | 済 | `site777_needs_confirm(2) == True`、上の試験 |
 | ほかを壊していない | 済 | PC全試験 1,300件 OK |
 | 実画面で2つ目が確認なしで開く | 未確認 | 利用者が次に2つ目を開いたとき |
+
+### 2026-12-03 追記：サイトセブンの窓は3つ目からも確かめない（Claude）
+
+- 利用者「三つ目からもいらない」。`0fedb9a` の「3つ目から確かめる」をやめ、`open_site777_browser` の確認（`askyesno`）と `site777_needs_confirm` を消した。いくつ開いていても確かめずに開く（窓の数だけサイトへのアクセスは増える。1つの窓の間隔3〜5秒は変えていない）。
+- 試験：`test_site777_browser.py` の試験を `test_more_windows_open_without_asking`（`open_site777_browser` に `askyesno` が無い、「もう1つ開きますか」が無い）に替えた。直前の PC全試験 1,300件 OK のあとの小さな差分なので、決まりの例外どおり `tests.test_site777_browser`・`tests.test_app_startup` の22件だけ流し直して OK。
+- 実画面（PCアプリを起動し直したあと、2つ目・3つ目が確認なしで開く）は未確認。
