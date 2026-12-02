@@ -435,6 +435,7 @@ class Site777BrowserTest(unittest.TestCase):
                 'root': root, 'logbox': logbox, 'error_log': errors,
                 'DATA_DIR': Path(folder),
                 'start_daily': lambda **kw: started_daily.append(kw),
+                'open_sources': lambda **kw: (),
                 'save_forward_after': lambda *a: None,
             }
             exec(code, env)  # noqa: S102 - app.pyのwatch_capture_windowだけを偽UIで動かす

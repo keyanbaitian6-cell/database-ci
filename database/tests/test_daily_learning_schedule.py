@@ -184,7 +184,7 @@ class RunDueTest(unittest.TestCase):
         self.assertNotIn('now.hour in (7, 23)', tick)
         close = source[source.index('def close_app'):source.index("root.protocol('WM_DELETE_WINDOW', close_app)")]
         self.assertIn('on_close=True', close)
-        self.assertIn('daily_worker.start()', close)
+        self.assertIn('daily_worker.start(skip_sources=skip)', close)
 
     def test_run_with_quiet_skips_stores_whose_source_db_is_still_being_written(self):
         # 1つの原本DB（meruhen）が静穏で、もう1つ（pscube）が書き込み中（2分未満）のとき、
