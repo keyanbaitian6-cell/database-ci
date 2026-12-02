@@ -10,7 +10,7 @@ const fixture=()=>({format:'daily-learning',version:1,status:'比較中',updated
   inputs:{private:'公開しない'},models:{private:'公開しない'},days:[{target:'2026-11-11',input_day:'2026-11-10',
     saved_at:'2026-11-11T07:30:00+09:00',version:'test',groups:[{store:'nagamachiminami',name:'<試験>',active:'current',
       status:'改善未確認',selected:[['nagamachiminami','','<試験>',101]],current:[],learned:[],private:'公開しない'}]}]});
-const source=readFileSync(new URL('./daily_learning_projection.js',import.meta.url),'utf8');
+const source=readFileSync(new URL('./daily_learning_projection.js',import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const context=vm.createContext({});vm.runInContext(source,context);
 test('公開項目だけに限定し形式と日時表記を検査する（閲覧側の時間帯拒否なし）',()=>{
   const out=context.projectDailyLearning(fixture());
@@ -164,7 +164,7 @@ test('最初に開く対象日は23:30から翌日、古い処理結果には注
 });
 test('両Googleスクリプトの生成物と元コードが一致する',()=>{
   for(const name of ['viewer_drive_script.gs','viewer_drive_script_readonly.gs']) {
-    const text=readFileSync(new URL(name,import.meta.url),'utf8');
+    const text=readFileSync(new URL(name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
     assert.ok(text.includes(source.trim()));
     assert.ok(text.includes("if (key === 'daily-learning') return readDailyLearning();"));
     // 日次学習の部分は、履歴・日別読み込みの生成範囲より前に置く（末尾に置くと、ほかの生成が消す。2026-11-11）。
