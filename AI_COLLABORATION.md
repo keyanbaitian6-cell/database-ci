@@ -5886,7 +5886,7 @@
 | 一括6窓終了時の子のフルバックアップは1回、失敗なら再試行 | 済 | 同時終了の回帰、実WebView2 `--peer-close` 12項目（各子の実行回数を記録） |
 | 過去日バッジ更新・旧日の遅延応答を破棄・失敗枠を表示 | 済 | `test_meruhen_day_badges_browser.mjs`、失敗枠の回帰 |
 | 親画面の再起動・復元と補充の実WebView2確認 | 済 | `tests/smoke_meruhen_bulk.py --restart` 4項目成功。`../outputs/review-fixes-20261202/restart.log` |
-| Geminiの確定コミットを含む全体ゲート・正本へ1回送信 | 未 | 統合完了後に実施し、この末尾に結果を追記する |
+| Geminiの確定コミット包含・全体ゲートの最終確認 | 済 | `7644536` を包含。下記の初回ゲートと失敗項目の再実行を合算して ALL PASSED |
 | 対象サイト・実運用での認証頻度・実iPhone | 未確認 | 対象サイトには接続せず、模擬試験のみ |
 
 ## 2026-12-02 Gemini（Antigravity）：直近更新レビューの担当7・10(B)・10(C)を修正
@@ -5913,3 +5913,25 @@
 | 閲覧ページのWebビルドと `stage_viewer.py` 記録除外検査 | 済（実公開は未） | 版 `1f34387b136e` で `flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` 成功、`python tool/stage_viewer.py <隔離一時先>` で記録文字列90種・該当なしを確認 |
 | Playwright ブラウザ試験（`test_viewer_calendar_check_browser.mjs` 等）・全体ゲート・GitHub送信 | 未確認／未実施 | この環境では `playwright` 未解決のためブラウザ試験未実行。全体ゲート（`check_before_build.sh`）と1回まとめ送信（`push_ci.py`）は決まりどおり Codex へ引き継ぎ |
 | 閲覧ページ（`database-viewer`）の実公開・GAS貼り替え・iPhone実機確認 | 未実施／未確認 | 実公開は全体ゲート ALL PASSED・送信後に `database-viewer` クローンへ `stage_viewer.py` を適用する手順。GAS（版 `1f34387b136e`）の貼り替えは利用者作業 |
+
+### 2026-12-02 Codex：3AI統合後の全体ゲートと送信・公開対象の確定
+
+- 3AIの最終統合は `7644536`。当初未送信の5コミット（`b360e44`・`157b1a2`・`810d9fb`・`79bd6d8`・`c136236`）、Claudeの `35c7fb4` とレビュー保存 `13697e2`、Codexの `c56fc01`・`10111ab`、Geminiの `7644536` を包含した。その後の `8ad32b2`・`27fae86` は、下記の既存試験の接続・改行比較だけの修正で、製品コード・依存関係は変更していない。
+- 全体ゲートは `TZ=JST-9`・既存 `.venv`・既存Flutter・既存Playwrightで `bash database_android/tool/check_before_build.sh` を実行。作業先 `C:/w/cbw-review-20261202`、全体ログ `../outputs/review-fixes-20261202/gate.log`。
+- **元のゲートの実行結果は失敗2項目**（`pc-tests`・`test_daily_learning`）。元ログは書き換えていない。AGENTS.md「落ちた項目だけの流し直し」に従い、下記の再実行を合わせた**最終確認は ALL PASSED**。機能コード・依存関係が変わっていない成功済みのFlutter・ビルド・画面試験を繰り返していない。
+  - PC 1,291件の初回は、旧 `daily_worker.start()` を文字列で期待した試験・`open_sources` が不足した模擬環境の2件と、P’s CUBEの不正ファイル修復後の再読込1件が失敗。前2件を既存試験側で更新した（実動作の除外確認は新規回帰でも成功）。P’s CUBEは診断ログ付き単独実行1件で成功し、原因は再現できず未確定。修正後の **PC全1,291件は成功**（約344秒、`pc-tests-rerun.log`）。P’s CUBE製品コード・試験内容は弱めていない。
+  - JS `test_daily_learning.mjs` は、未変更の生成元CRLFと再生成したGSのLFをそのまま比較して失敗。改行を除く内容が一致し、生成器の `--check` も両方成功した。比較を生成器と同じLF正規化に合わせ、**7件すべて成功**（`../outputs/review-fixes-20261202/test_daily_learning-rerun.log`）。
+- 成功の内訳：PC 1,291件、UTCイベント31件、Flutter全939件、解析（エラー・警告0、既存情報34件）、閲覧ページのリリースビルド、閲覧用ステージ、共有用ステージ、JS・ブラウザ103ファイル（初回102成功＋上の1ファイル再確認）。実ファイル未配置による任意の保存例検査は、その試験に従う未確認扱い。合算の検査結果を `../outputs/review-fixes-20261202/final-gate-result.json` に保存した。
+- 閲覧ページの公開も利用者から明示的に引き継いだ（21時台）。公開先は既存の `https://keyanbaitian6-cell.github.io/database-viewer/`、mainを使う既存GitHub Pages。専用クローン `../viewer-publish-20261202/` は公開先 `e90ebe2` から取得し、既存の別作業には触れていない。
+- 公開対象は **`database-viewer` `663c13a`、照合版 `1f34387b136e`**。ゲートの `stage_viewer.py` 出力58ファイル（記録の文字列90種、該当なし）を使用し、Git差分は `capture_health.mjs`・`main.dart.js`・`storage_report.mjs`・`viewer_parts.mjs` の4ファイル。ステージとGitの内容は全58ファイル一致（17個のテキストにはGitによるCRLF→LF変換だけがある）。コンパイル済み `main.dart.js` はバイト単位で一致し、SHA-256 `2234a27b6b396daa8afeae0962bfbfaaf766b4078d92e0ea605b7821dcc5be57`。公開後の照合用にGit内の全58ファイルのSHA-256を `../outputs/review-fixes-20261202/viewer-manifest.json` に保存した。
+- **送信・公開対象**：この節を含むソースmainを `python tools/push_ci.py` で12/2日本時間の正本 `imakurudev-eng/database` へ1回だけ送信し、その後、閲覧ページ `663c13a` を1回公開する。送信時はスクリプトが両GitHub main包含と日本時間を再確認する。送信・公開コマンドの実結果は `../outputs/review-fixes-20261202/` に保存し、利用者への完了報告で実コミット・配信確認結果を示す。GitHub Actionsの失敗時再実行・定期確認の追加は行わない。
+- 戻す場合：閲覧ページ側で `git revert 663c13a`。GASの版 `1f34387b136e` の手動貼り替え・実Google同期・実iPhoneでの見え方は未確認。APKは利用者指示に従い未作成・未更新。対象サイトへの接続は行っていない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 未送信5件・Claude・Codex・Geminiの修正を一つのmainに含める | 済 | 上記コミット列。送り先スクリプトでも両main包含を再確認 |
+| 最終状態の全体確認 | 済（規定の再実行を合算） | PC1,291・UTC31・Flutter939・JS103ファイル、`final-gate-result.json` |
+| 原本・Cookie・設定・別作業の文書を保護 | 済 | 一時DB・localhostのみ。開始時の文書7件の差分を残し、共有記録は自分の節だけを部分ステージ |
+| 公開する成果物の検証 | 済 | `stage_viewer.py` 58ファイル、記録90種検査、公開差分4ファイル、`viewer-manifest.json` |
+| 今回の送信・公開対象 | 確定 | 正本は本節を含むコミット、閲覧ページは `663c13a`。実行結果は完了報告とリポジトリ外のログへ |
+| 実サイト・実Google・実iPhone・APK | 未確認／対象外 | GAS貼り替えは利用者。実サイトには接続せず、APKは更新しない |
