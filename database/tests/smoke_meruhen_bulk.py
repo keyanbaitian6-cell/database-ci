@@ -588,6 +588,9 @@ def restart_app_child(folder, phase):
         assert not daily_calls, daily_calls
         button.invoke()
         yield from wait(lambda: len(rows()) == 6 and all('人間認証待ち' in row for row in rows()), '1窓を補充')
+        assert len([r for r in registry.entries() if r.poll() is None]) == 6
+        # 状態欄で中断が見えた後、2秒周期の終了監視が旧窓の記録を受け取って消す。
+        yield from wait(lambda: all(r.window_id != old.window_id for r in registry.entries()), '補充前の旧窓の終了処理')
         records = registry.entries()
         assert len(records) == 6 and len(launches) == 1, (records, launches)
         replacement = next(r for r in records if r.window_id == launches[0])

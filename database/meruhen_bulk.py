@@ -103,12 +103,15 @@ class BulkLauncher:
                 except OSError:
                     pass  # 自分の順番で台帳がもう一度調べ、確認できなければその枠の失敗を返す。
         window_ids = {pair: uuid.uuid4().hex[:12] for pair in bi.BULK_ORDER}
+        # 起動済みの枠は先に通知する。1窓だけ補充する場合は、その窓を開いた時点で予約を終える。
+        for store, direction in bi.BULK_ORDER:
+            if (store, direction) in already_open:
+                yield None, bi.bulk_label(store, direction), None
         for slot, ((store, direction), window_id) in enumerate(window_ids.items()):
+            if (store, direction) in already_open:
+                continue
             key = (store, day, direction)
             label = bi.bulk_label(store, direction)
-            if (store, direction) in already_open:
-                yield None, label, None
-                continue
             peers = [wid for (peer_store, _), wid in window_ids.items() if peer_store == store and wid != window_id]
 
             def spawn():

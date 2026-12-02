@@ -619,13 +619,15 @@ class BulkLauncherTests(unittest.TestCase):
     def test_window_running_at_press_is_not_reopened_if_it_finishes_during_the_delay(self):
         self.launcher.today = lambda: '2026-11-27'
         self.launcher.launch()
-        self.processes[0].code = 0
+        self.processes[0].code = self.processes[1].code = 0
         slots = self.launcher.launch_slots()
+        skipped = [next(slots) for _ in range(4)]
+        self.assertTrue(all(window is None and error is None for window, _, error in skipped))
         window, _, _ = next(slots)
         self.assertEqual(window.label, '長町南・上')
         self.processes[-2].code = 0  # 開始時には動いていた幸町・10機種目が完了
-        self.assertTrue(all(window is None and error is None for window, _, error in slots))
-        self.assertEqual(len(self.processes), 7)
+        self.assertEqual([w.label for w, _, _ in slots], ['長町南・下'])
+        self.assertEqual(len(self.processes), 8)
 
     def test_one_failed_launch_does_not_stop_the_others(self):
         def popen(command):
