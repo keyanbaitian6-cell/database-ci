@@ -25,6 +25,7 @@ import {
   characterBirthdayCellLabel, characterBirthdaysOn, parseCharacterBirthdays,
   ALL_RACKS_SORTS, allRacksOrder, nonVarietyRacks, storeDayComment, eventComparison, machinePickups,
   rackRecentHistory, searchStoreEntities, machineDayHistory, rackDayHistory, latestStoreComparison, sameMachineName,
+  EVENT_TREND_CAVEAT, eventTrendNotes, storeTrendGuide, upcomingTrendNotes,
 } from './data.mjs';
 
 const ID_KEY = 'database-share-script-id';
@@ -109,6 +110,50 @@ function birthdayLines(day) {
   const list = characterBirthdaysOn(state.birthdays, day);
   return list.length ? `<div class="birthday-line" data-birthdays><p class="label">キャラ誕生日（イベントとは別）</p>
         ${list.map(b => `<p class="birthday-name">🎂 ${esc(b.label)}</p>`).join('')}</div>` : '';
+}
+
+/** その日のイベント・特定日に当てはまる過去データの参考メモ（共有カレンダー専用）。無ければ ''。 */
+function trendNotesBox(day) {
+  const eventName = eventLabel(state.model.events.get(`${state.store}|${day}`));
+  const notes = eventTrendNotes(state.store, day, eventName);
+  if (!notes.length) return '';
+  return `<aside class="trend-note" data-event-trend-note>
+    <p class="label">過去データの参考メモ（採点外）</p>
+    ${notes.map(n => `<p class="trend-item"><span class="trend-tag tone-${esc(n.tone)}">${esc(n.tag)}</span> ${esc(n.text)}</p>`).join('')}
+    <p class="trend-caveat">${esc(EVENT_TREND_CAVEAT)}</p>
+  </aside>`;
+}
+
+/** カレンダー画面に出す、今日・明日の該当参考メモ（無ければ ''）。 */
+function upcomingTrendSection(todayDay) {
+  const items = upcomingTrendNotes(state.store, todayDay, state.model.events);
+  if (!items.length) return '';
+  return `<section class="card trend-upcoming" data-upcoming-trend-notes aria-label="今日・明日の参考メモ">
+    <p class="trend-upcoming-head">今日・明日の参考メモ（過去データの傾向）</p>
+    ${items.map(it => `<div class="trend-upcoming-day">
+      <p class="trend-upcoming-date">${esc(it.when)} ${esc(shortDateWeek(it.day))}${it.eventName ? ` <span class="trend-event-name">${esc(it.eventName)}</span>` : ''}</p>
+      ${it.notes.map(n => `<p class="trend-item"><span class="trend-tag tone-${esc(n.tone)}">${esc(n.tag)}</span> ${esc(n.text)}</p>`).join('')}
+    </div>`).join('')}
+    <p class="trend-caveat">${esc(EVENT_TREND_CAVEAT)}</p>
+  </section>`;
+}
+
+/** カレンダー画面に出す、選択店舗のイベント・特定日参考メモ一覧（折りたたみ）。 */
+function storeTrendGuideSection() {
+  const guide = storeTrendGuide(state.store);
+  if (!guide) return '';
+  const block = (title, toneCls, list) => list?.length
+    ? `<div class="trend-guide-group"><p class="trend-guide-sub tone-${toneCls}">${esc(title)}</p><ul>${list.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`
+    : '';
+  return `<details class="card trend-guide" data-store-trend-guide>
+    <summary>この店のイベント・特定日の参考メモ（過去データ）</summary>
+    <div class="trend-guide-body">
+      ${block('有力な傾向', 'strong', guide.strong)}
+      ${block('立ち回り・範囲の参考', 'info', guide.watch)}
+      ${block('過去データで根拠がなかった項目', 'caution', guide.avoid)}
+      <p class="trend-caveat">${esc(EVENT_TREND_CAVEAT)}</p>
+    </div>
+  </details>`;
 }
 
 async function load() {
@@ -382,6 +427,8 @@ function render() {
           <span class="cal-key-item"><span class="cal-swatch sw-empty"></span>記録なし</span>
         </div>
       </div>
+      ${upcomingTrendSection(today.day)}
+      ${storeTrendGuideSection()}
       ${healthDetails()}
       <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。＊＝前日までに入力した記録がないイベント。</p>
     </section>`;
@@ -488,10 +535,10 @@ function eventLine(day) {
 }
 
 const eventCompareView = (day) => ({
-  kind: 'eventCompare', report: eventComparison(state.model.events, state.model.byDay, state.store, day), machine: '',
+  kind: 'eventCompare', day, report: eventComparison(state.model.events, state.model.byDay, state.store, day), machine: '',
 });
 
-function eventCompareBody({report: {name, rounds, machines}, machine}) {
+function eventCompareBody({day, report: {name, rounds, machines}, machine}) {
   const shown = machine ? [machine] : machines;
   const period = (round) => {
     const from = `${round.from.slice(0, 4)}年<br>${shortDate(round.from)}`;
@@ -517,6 +564,7 @@ function eventCompareBody({report: {name, rounds, machines}, machine}) {
     <p class="caption">選んだイベントの回を含む直近${rounds.length}回。${state.store === 'nagamachiminami'
       ? '月曜から日曜までの同じ名前の日を1回にまとめます。'
       : '同じ名前が続く日は1回にまとめます。'}</p>
+    ${day ? trendNotesBox(day) : ''}
     ${machines.length > 1 ? `<label class="variety-sort">機種 <select data-event-machine>${options(['', ...machines], machine, m => m || '全機種')}</select></label>` : ''}
     ${machines.length ? '<p class="caption">台数はプラス台数／勝ち負けが分かる台数。平均差枚は差枚が分かる台のみ。複数日は延べ台数です。</p>' : ''}
     <table class="event-compare-table" aria-label="開催回ごとの機種別結果">
@@ -1079,6 +1127,7 @@ function openDay(first) {
       <h2 id="sheet-title">${dateLabel(view.day)}</h2>
       ${eventLine(view.day)}
       ${birthdayLines(view.day)}
+      ${trendNotesBox(view.day)}
       ${net.total != null ? `<p class="total total-card total-${tone(net.total)}"><span class="label">総${netName}</span>
         <span class="value num ${tone(net.total)}">${signed(net.total)}</span>
         <span class="sub num">${netName}がわかった台 ${net.captured}/${net.racks}台${lowGamesNote(racks)}</span></p>` : ''}
@@ -1661,6 +1710,7 @@ function openSummary(first) {
       <h2 id="sheet-title">${dateLabel(view.day)}</h2>
       ${eventLine(view.day)}
       ${birthdayLines(view.day)}
+      ${trendNotesBox(view.day)}
       <p class="total total-card total-rate" data-win-rate><span class="label">勝率</span>
         <span class="value num zero">${winRateText(s.won, s.judged)}</span>
         <span class="sub num">${s.judged}台中${s.won}台プラス</span></p>
@@ -1681,7 +1731,8 @@ function openBirthdays(first) {
       <h2 id="sheet-title">${dateLabel(view.day)}</h2>
       ${eventLine(view.day)}
       ${birthdayLines(view.day)}
-      <p class="note">この日は台のデータがありません。</p>`;
+      <p class="note">この日は台のデータがありません。</p>
+      ${trendNotesBox(view.day)}`;
     },
     onRow: () => {},
   });

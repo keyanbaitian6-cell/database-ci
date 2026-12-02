@@ -893,6 +893,43 @@
   .rack-trend-fill.plus { left: 50%; background: #0071e3; border-radius: 0 9999px 9999px 0; }
   .rack-trend-fill.minus { right: 50%; background: #d45510; border-radius: 9999px 0 0 9999px; }
   .rack-trend-chev { flex: none; font-size: 18px; line-height: 1; color: #94a3b8; }
+
+  /* 共有カレンダー専用のイベント・特定日参考メモ（2026-12-03）。採点・候補とは独立した淡い補助カード。 */
+  .sheet .trend-note {
+    margin: 10px 0 0; padding: 10px 12px; border-radius: 12px;
+    background: #f2f8fb; border: 1px solid #cce3ee; border-left: 4px solid #0e7490;
+    color: #164e63;
+  }
+  .sheet .trend-note .label { margin: 0 0 4px; font-size: 12px; font-weight: 700; color: #0e7490; }
+  .trend-item { margin: 5px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--color-ink); overflow-wrap: anywhere; }
+  .trend-tag {
+    display: inline-block; margin-right: 4px; padding: 1px 7px; border-radius: 6px;
+    font-size: 11.5px; font-weight: 700; line-height: 1.4; vertical-align: 1px;
+  }
+  .trend-tag.tone-strong { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+  .trend-tag.tone-info { background: #e0f2fe; color: #075985; border: 1px solid #7dd3fc; }
+  .trend-tag.tone-caution { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+  .trend-caveat { margin: 8px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--color-slate); overflow-wrap: anywhere; }
+  .trend-upcoming { margin-top: 12px; padding: 12px 14px; border-left: 4px solid #0e7490; background: #f8fbfd; }
+  .trend-upcoming-head { margin: 0; font-size: 13px; font-weight: 700; color: #0e7490; }
+  .trend-upcoming-day { margin-top: 8px; padding-top: 8px; border-top: 1px solid #e2ecf2; }
+  .trend-upcoming-day:first-of-type { margin-top: 6px; padding-top: 0; border-top: 0; }
+  .trend-upcoming-date { margin: 0; font-size: 13px; font-weight: 700; color: var(--color-ink); }
+  .trend-event-name {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 5px;
+    background: #fef3c7; border: 1px solid #ebd07c; color: #5c3700; font-size: 11.5px; font-weight: 600;
+  }
+  .trend-guide { margin-top: 12px; padding: 12px 14px; }
+  .trend-guide > summary { cursor: pointer; font-size: 13.5px; font-weight: 700; color: var(--color-ink); }
+  .trend-guide-body { margin-top: 10px; }
+  .trend-guide-group { margin-top: 8px; }
+  .trend-guide-group:first-child { margin-top: 0; }
+  .trend-guide-sub { margin: 0 0 4px; font-size: 12px; font-weight: 700; }
+  .trend-guide-sub.tone-strong { color: #1e40af; }
+  .trend-guide-sub.tone-info { color: #075985; }
+  .trend-guide-sub.tone-caution { color: #92400e; }
+  .trend-guide ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; color: var(--color-ink); }
+  .trend-guide li { margin: 3px 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>

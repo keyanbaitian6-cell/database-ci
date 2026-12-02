@@ -1542,3 +1542,228 @@ export function latestStoreComparison(byDay, summaries, events, stores) {
   });
 }
 
+/**
+ * 共有カレンダー専用のイベント・特定日参考メモ（2026-12-03 利用者指定「共有カレンダーにだけ出しておいて」）。
+ * 採点・翌日候補・差枚集計には一切使わない。過去データ（〜2026-11-11、P-STATION 暦は〜11-07）の探索結果に基づく参考表示。
+ */
+export const EVENT_TREND_CAVEAT = '過去の記録（〜2026/11/11、P-STATION暦は〜11/7）の探索結果に基づく参考メモです。採点・翌日候補には入っていません。今後も続くとは限りません。';
+
+function parseIsoDayParts(day) {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return {y, m, d, weekday: dt.getUTCDay()};
+}
+
+function normTrendEventName(eventName) {
+  return String(eventName ?? '')
+    .replace(/^[＊*]+/, '')
+    .normalize('NFKC')
+    .replace(/[\s\u3000]+/g, '');
+}
+
+/**
+ * 指定された店舗・日付・イベント名に該当する参考メモ一覧を返す（該当なしなら []）。
+ * 各要素：{tag, tone: 'strong'|'info'|'caution', text}。
+ */
+export function eventTrendNotes(store, day, eventName = '') {
+  const parts = parseIsoDayParts(day);
+  if (!parts) return [];
+  const {m, d, weekday} = parts;
+  const ev = normTrendEventName(eventName);
+  const evUpper = ev.toUpperCase();
+  const isDay5 = d === 5 || d === 15 || d === 25;
+  const isZorome = d === 11 || d === 22 || m === d;
+  const isWeekend = weekday === 0 || weekday === 6;
+  const notes = [];
+
+  if (store === 'saiwaichou') {
+    const isHanaDay = d === 30 || ev.includes('華の日');
+    if (isHanaDay) {
+      notes.push({
+        tag: '毎月30日／華の日',
+        tone: 'strong',
+        text: '過去421日中13回で通常ハナハナのプラス率59.7%（他日33.4%、+26.3pt・p=0.0002、平均8,508G）。同日のジャグラーは33.6%（他日37.4%、-3.8pt）と弱めでした。',
+      });
+    }
+    if (isDay5) {
+      notes.push({
+        tag: '5のつく日（前向き検証中）',
+        tone: 'strong',
+        text: '過去421日中42回でジャグラーのプラス率40.3%（他日37.0%、+3.3pt・p=0.0034・合算p=0.0002）。ハナハナは合算やや低め（p=0.020）でした。',
+      });
+    }
+    if (isZorome) {
+      notes.push({
+        tag: 'ゾロ目の日（前向き検証中）',
+        tone: 'strong',
+        text: '過去421日中40回でジャグラーのプラス率40.2%（他日37.0%、+3.2pt・p=0.0034・合算p=0.007）。',
+      });
+    }
+    if (isWeekend && !isHanaDay) {
+      notes.push({
+        tag: '土日（ハナハナ注意）',
+        tone: 'caution',
+        text: '過去421日中119日で通常ハナハナのプラス率31.4%（平日35.4%、-4.0pt・p=0.0002）。ジャグラーは平日と差なし（37.3%）でした。',
+      });
+    }
+    return notes;
+  }
+
+  if (store === 'pscube:c740601:20') {
+    if (isDay5 || ev.includes('進撃')) {
+      notes.push({
+        tag: '5のつく日／進撃',
+        tone: 'strong',
+        text: '過去307日中31回でノーマル全体のプラス率45.5%（他日40.3%、+5.2pt・p=0.0002）。既報ではゴーゴージャグラー3が特に強め（22日中21日で月平均超）でした。',
+      });
+    }
+    if (d === 23 || evUpper.includes('REEVOLUTION')) {
+      notes.push({
+        tag: '毎月23日／RE evolution',
+        tone: 'strong',
+        text: '過去307日中10回でノーマル全体のプラス率46.8%（他日40.6%、+6.2pt・p=0.0022）。既報では台番下2桁23（1323番マイジャグV）が好調、10/23は3台並び塊も多めでした。',
+      });
+    }
+    if (ev.includes('スロセレ')) {
+      notes.push({
+        tag: 'スロセレ（前向き検証中）',
+        tone: 'info',
+        text: '過去4回のうち2回で全台系＋有意な3台並び塊（10/9マイV 22/28、10/30ファンキー 8/8）。当日発表の対象機種と塊への後ヅモ向きでした。',
+      });
+    }
+    if (ev.includes('整列')) {
+      notes.push({
+        tag: '整列ドリラー取材（前向き検証中）',
+        tone: 'info',
+        text: '過去3回・答え合わせ27箇所で設置ちょうど3台機種の全台系が4/27（無作為の約4.5倍・p=0.009）。ジャグ・ハナは機種内完結（0/11跨ぎ）、AT・A/BTは半数超が機種跨ぎ（9/16）。非対象台は弱め（32.5%・-294枚）のメリハリ傾向でした。',
+      });
+    }
+    if (ev.includes('ジャンジャンドリドリ')) {
+      notes.push({
+        tag: 'ジャンジャンドリドリ（1回のみ）',
+        tone: 'info',
+        text: '11/7はプラス率46.9%・平均+277枚・ジャグラー61%・最長11台並び（p=0.007）。まだ1回のみで再現未確認です。',
+      });
+    }
+    if (evUpper.includes('THECENTERA')) {
+      notes.push({
+        tag: 'THE CENTER A（注意）',
+        tone: 'caution',
+        text: '過去3回平均33.4%・-126枚で、全台・末尾・並びの有意検出はいずれも0回でした。',
+      });
+    }
+    if (evUpper.includes('CODENUMBER')) {
+      notes.push({
+        tag: 'CODE NUMBER（注意）',
+        tone: 'caution',
+        text: '過去4回すべてで末尾の有意な偏りは確認されていません（0/4日）。',
+      });
+    }
+    return notes;
+  }
+
+  if (store === 'nagamachiminami') {
+    if (ev.includes('バラエティ')) {
+      notes.push({
+        tag: 'バラエティ週',
+        tone: 'info',
+        text: '過去7日で1〜3台機種のプラス率39.9%（他週35〜38%）、+3,000枚超が1日8〜10機種に増加。ただし前日や過去回からのローテーション読みは困難でした。',
+      });
+    }
+    if (ev.includes('4台構成')) {
+      notes.push({
+        tag: '4台構成週',
+        tone: 'info',
+        text: '設置4台機種に+3,000枚超が出る割合が37.8%（他日31.0%）。フル収録7日の店全体は平均-37枚。前日トップ台の翌日外しなど台特定は困難でした。',
+      });
+    }
+    if (ev.includes('4大おススメ') || ev.includes('4大オススメ')) {
+      notes.push({
+        tag: '4大おススメ',
+        tone: 'info',
+        text: '機種名が明記されている場合はその4機種が対象範囲候補（前向き検証中）。10月末の無記名週は全体33.5%・平均-109枚と低調でした。',
+      });
+    }
+    if (ev.includes('半列')) {
+      notes.push({
+        tag: '半列',
+        tone: 'info',
+        text: '設置7〜8台機種が対象範囲（前向き検証中）。1機種に1台型のため機種平均のプラス率は薄まりやすい傾向でした。',
+      });
+    }
+    return notes;
+  }
+
+  return notes;
+}
+
+/** 今日・明日（JST の YYYY-MM-DD 基準）に当てはまる参考メモを返す。 */
+export function upcomingTrendNotes(store, todayDay, events) {
+  const parts = parseIsoDayParts(todayDay);
+  if (!parts) return [];
+  const nextDt = new Date(Date.UTC(parts.y, parts.m - 1, parts.d + 1));
+  const tomorrowDay = nextDt.toISOString().slice(0, 10);
+  const out = [];
+  for (const [when, day] of [['今日', todayDay], ['明日', tomorrowDay]]) {
+    const rawEvent = events?.get(`${store}|${day}`);
+    const eventName = eventLabel(rawEvent);
+    const notes = eventTrendNotes(store, day, eventName);
+    if (notes.length) out.push({when, day, eventName, notes});
+  }
+  return out;
+}
+
+/** 店舗ごとのイベント・特定日参考メモ一覧（折りたたみガイド用）。 */
+export function storeTrendGuide(store) {
+  if (store === 'saiwaichou') {
+    return {
+      strong: [
+        '毎月30日（華の日）× 通常ハナハナ：421日中13回で59.7% vs 33.4%（+26.3pt・p=0.0002、平均8,508G）。同日ジャグラーは-3.8ptで弱め。',
+        '5のつく日＆ゾロ目の日 × ジャグラー：5の日（42回）40.3% vs 37.0%（p=0.0034）、ゾロ目（40回）40.2% vs 37.0%（p=0.0034）。※前向き検証中',
+      ],
+      watch: [
+        '土日 × 通常ハナハナ：119日で31.4% vs 平日35.4%（-4.0pt・p=0.0002）と低め。ジャグラーは平日と差なし（37.3%）。',
+      ],
+      avoid: [
+        '10日・20日（p=0.628）、月曜（p=0.851）、7の日（p=0.111）、バラエティ5日空き赤字の翌日反発（3,998件で差なし・p=0.756）は過去データで根拠なし。',
+      ],
+    };
+  }
+  if (store === 'pscube:c740601:20') {
+    return {
+      strong: [
+        '5のつく日（進撃連動）：307日中31回でノーマル45.5% vs 40.3%（p=0.0002）。特にゴーゴージャグラー3が強め。',
+        '毎月23日（RE evolution連動）：307日中10回でノーマル46.8% vs 40.6%（p=0.0022）。台番下2桁23（1323番マイV）や3台並び塊に注目。',
+        '機種名入り取材：名前に機種名が入る回（マイジャグ全11/12、北斗6/6）は該当機種が第一候補。',
+      ],
+      watch: [
+        'スロセレ（金曜）：過去4回中2回で全台系＋有意な3台並び塊。当日発表機種への後ヅモ向き。※前向き検証中',
+        '整列ドリラー取材：設置ちょうど3台機種の全台系が4/27（約4.5倍・p=0.009）。AT・A/BTは半数超が機種跨ぎ、ジャグ・ハナは機種内完結。非対象は弱めのメリハリ。※前向き検証中',
+        'ジャンジャンドリドリ（11/7：46.9%・最長11台並び）・番組収録（10/14：42.9%）は1回のみで再現確認待ち。',
+      ],
+      avoid: [
+        '6のつく日（p=0.878）・ゾロ目（p=0.452）・7の日（p=0.108）のノーマル、THE CENTER A（3回平均33.4%）、CODE NUMBERの末尾（0/4日）、極シリーズ（4日全台0）は過去データで根拠なし。',
+      ],
+    };
+  }
+  if (store === 'nagamachiminami') {
+    return {
+      strong: [
+        '新しい施策の導入日（例：コンパス導入 10/3）：43.9%・+368枚・4,538Gと全体ベースアップ傾向。',
+      ],
+      watch: [
+        'バラエティ週：1〜3台機種のプラス率39.9%（他週35〜38%）、+3,000枚超が1日8〜10機種へ増加。',
+        '4台構成週：設置4台機種に+3,000枚超が出る割合が37.8%（他日31.0%）。ただしフル収録7日の全体平均は-37枚。',
+        '機種名入りの4大おススメ・半列（7〜8台設置）：対象カテゴリの範囲絞り込みとして参考（前向き検証中）。',
+      ],
+      avoid: [
+        '4台構成の前日トップ外し（21.5% vs 他日22.5%）やバラエティ週のローテ読み、口コミの5の日ジャグラー（設置なし）・4の日乙女（p=0.537）・30日ハナハナ（p=0.660）は根拠なし。',
+      ],
+    };
+  }
+  return null;
+}
+
+

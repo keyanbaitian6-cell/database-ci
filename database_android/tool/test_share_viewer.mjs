@@ -897,5 +897,57 @@ test('半角カナ・全角カナ・空白ゆれの同一機種判定：7日推�
   assert.deepEqual(ordered.map(r => r.rack), [2, 1, 3], '半角カナのアイムジャグラーが五十音順の先頭になる');
 });
 
+test('共有カレンダー専用のイベント・特定日参考メモ：3店舗の該当判定・今日明日・ガイド一覧', async () => {
+  const {eventTrendNotes, upcomingTrendNotes, storeTrendGuide, EVENT_TREND_CAVEAT, mergeEvents} = await import('../../share_viewer/data.mjs');
+  assert.match(EVENT_TREND_CAVEAT, /採点・翌日候補には入っていません/);
+
+  // 幸町：毎月30日・5のつく日・ゾロ目・土日・無関係日（10/20日・平日）
+  const s30 = eventTrendNotes('saiwaichou', '2026-12-30', '華の日');
+  assert.deepEqual(s30.map(n => n.tag), ['毎月30日／華の日']);
+  const s5Sat = eventTrendNotes('saiwaichou', '2026-12-05', '');
+  assert.deepEqual(s5Sat.map(n => n.tag), ['5のつく日（前向き検証中）', '土日（ハナハナ注意）']);
+  const sZoro = eventTrendNotes('saiwaichou', '2026-12-11', '');
+  assert.deepEqual(sZoro.map(n => n.tag), ['ゾロ目の日（前向き検証中）']);
+  const s10 = eventTrendNotes('saiwaichou', '2026-12-10', '');
+  assert.deepEqual(s10, [], '10日・平日の幸町には参考メモを出さない');
+
+  // P-STATION：5の日・23日・スロセレ・整列・6の日（無関係）
+  const p5 = eventTrendNotes('pscube:c740601:20', '2026-12-05', '進撃');
+  assert.deepEqual(p5.map(n => n.tag), ['5のつく日／進撃']);
+  const p23 = eventTrendNotes('pscube:c740601:20', '2026-12-23', 'RE evolution');
+  assert.deepEqual(p23.map(n => n.tag), ['毎月23日／RE evolution']);
+  const pSeiretsu = eventTrendNotes('pscube:c740601:20', '2026-12-06', '＊整列ドリラー取材');
+  assert.deepEqual(pSeiretsu.map(n => n.tag), ['整列ドリラー取材（前向き検証中）'], '先頭の＊があっても整列取材を判定する');
+  const pSlosele = eventTrendNotes('pscube:c740601:20', '2026-12-04', 'スロセレ');
+  assert.deepEqual(pSlosele.map(n => n.tag), ['スロセレ（前向き検証中）']);
+  const p6 = eventTrendNotes('pscube:c740601:20', '2026-12-06', '');
+  assert.deepEqual(p6, [], '6のつく日の通常日（P-STATION）は根拠なしのため出さない');
+
+  // 長町南：バラエティ・4台構成・半列・無関係
+  assert.deepEqual(eventTrendNotes('nagamachiminami', '2026-12-04', 'バラエティ').map(n => n.tag), ['バラエティ週']);
+  assert.deepEqual(eventTrendNotes('nagamachiminami', '2026-12-07', '4台構成').map(n => n.tag), ['4台構成週']);
+  assert.deepEqual(eventTrendNotes('nagamachiminami', '2026-12-08', '超探す楽しみ'), []);
+
+  // 今日・明日の自動ピックアップ（月末・年末跨ぎ含む）
+  const evs = mergeEvents([
+    {store: 'pscube:c740601:20', day: '2026-12-04', name: 'スロセレ', updated_at: '2026-12-03T12:00:00+09:00'},
+  ]);
+  const up = upcomingTrendNotes('pscube:c740601:20', '2026-12-04', evs);
+  assert.equal(up.length, 2);
+  assert.equal(up[0].when, '今日');
+  assert.equal(up[0].notes[0].tag, 'スロセレ（前向き検証中）');
+  assert.equal(up[1].when, '明日');
+  assert.equal(up[1].day, '2026-12-05');
+  assert.equal(up[1].notes[0].tag, '5のつく日／進撃');
+
+  // 店舗ガイド
+  for (const store of ['saiwaichou', 'pscube:c740601:20', 'nagamachiminami']) {
+    const g = storeTrendGuide(store);
+    assert.ok(g && g.strong.length > 0 && g.avoid.length > 0);
+  }
+  assert.equal(storeTrendGuide('unknown'), null);
+});
+
+
 
 
