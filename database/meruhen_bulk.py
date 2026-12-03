@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import browser_import as bi
+from core import db_changed_at
 from meruhen_bulk_registry import BulkRegistry
 
 LAUNCH_INTERVAL_MS = 2000
@@ -79,7 +80,7 @@ def has_unexported_saves(data_dir, db_path, margin=UNEXPORTED_MARGIN_SECONDS):
     全窓が初めから人間認証待ちで何も保存していないときに、同じ中身を Google へ書き直さないため（2026-12-03）。"""
     from backup_status import read_status
     try:
-        changed = Path(db_path).stat().st_mtime
+        changed = db_changed_at(db_path)  # WAL では保存がまず -wal に入る（2026-12-04）
         done = datetime.fromisoformat(read_status(data_dir, 'meruhen')['last_success_at']).timestamp()
     except (OSError, KeyError, TypeError, ValueError):
         return True

@@ -755,3 +755,35 @@
 | 書き出し計測と軽量出力、7日保持、遅れて使える同期フォルダの片付け | 実装済み | `output_log.py`・`output_worker.py`・`core.py`・`file_io.py`、回帰試験を追加 |
 | ClaudeのWAL変更との統合後の試験とGitHub送信 | 後続記録で報告 | 利用者の指示によりClaudeの `f159fe7` を取り込んでから実施 |
 | 実運用の書き出し頻度・実Driveでの一時ファイル削除 | 未確認 | 本体DB・評価結果・実Driveのファイルは操作していない |
+
+### 2026-12-04 Claude：① 本体DBの整理の手順と ⑤ 本体DBを WAL にする（Claude の担当、実装）
+
+- 依頼：上の割り振りの「Claude の担当」。基準は `0affa07`。別の作業コピー（ブランチ `claude/wal-20261204`）で作業し、main に取り込んでから送った。対象サイトに接続していない。`journal.sqlite3` は開いていない。
+- **PCアプリを `start.cmd` で起動し直すと効く。** 起動したとき、ほかの窓などが本体DBを使っていなければ、本体DBを WAL にする（`app.py` の `switch_to_wal` → `core.enable_wal`）。使っている最中なら待たずにあきらめ、次の起動でもう一度試す。方式はファイルに残るので、一度切り替われば以後もそのまま。切り替わったあとは、`data/` に `database.sqlite3-wal`・`database.sqlite3-shm` ができることがある（SQLiteの作業用ファイル。消さない）。
+- 変更：
+  - `core.enable_wal(path)`：本体DBを WAL にする。待たない（timeout 0）。ほかの接続が使用中なら False。
+  - `core.db_changed_at(path)`：本体と `-wal` の、新しい方の更新時刻を返す。WAL では、保存はまず `-wal` に入り、本体ファイルの時刻は写し込みまで変わらないため。空の `-wal`（読み取り専用の接続が作るだけ）は見ない。本体DBの更新時刻で変化を見る3か所をこれに替えた：`app.py` の `remember_history_check`・`auto_history_check`、`daily_learning_runtime._source_stamp`、`meruhen_bulk.has_unexported_saves`。
+  - `daily_learning_runtime.read_tables`：元のDBが WAL なら、一度に写す。読み込みが保存を待たせないため。少しずつ写すと途中の保存のたびに最初から写し直しになるうえ、0.05秒の休み×約500回もかかっていた。今までの方式のDB（`pscube.sqlite3` など）は、今までどおり少しずつ写す。
+  - `compact_database.py`（新規、①）：本体DBを1回だけ整理（VACUUM）し、WAL にする。
+    - 先に `data/backups/database.pre-compact-日時.sqlite3` へ整理前の写しを残す。
+    - 整理のあとに整合性（`integrity_check`）を確かめ、表ごとの行数が写しと同じかを比べる。
+    - ほかの処理が使用中なら止める（本体DBは変えない）。空き容量が本体のおよそ3倍無ければ、何もしない。
+    - 使い方：PCアプリと取り込み窓をすべて閉じてから、リポジトリの最上位で `database\.venv\Scripts\python.exe database\compact_database.py`。
+  - 変えていないもの：
+    - 書き出し前の写し（`output_worker`・`core.snapshot_store`）。WAL では、写している間も保存が待たされないので、そのまま。
+    - 案A（`PatientStore`）。保存どうしは WAL でも順番なので残す。
+    - `pscube.sqlite3` の方式。
+    - 保存の確実さの設定（synchronous は既定のまま）。
+- **Codex へ**：この変更は作業コピーから正本 main へ直接送った。手元の作業フォルダの main（`0affa07`）はまだ古い。②〜⑥を送るときに `tools/push_ci.py` が「先に取り込んで」と止まったら、自分のファイルをコミットしてから `git fetch origin main` → `git merge origin/main` で取り込む。`core.py`・`app.py` は、Claude が変えた箇所（`enable_wal`・`db_changed_at`・`switch_to_wal`・更新時刻の2か所）と ②〜⑥の箇所が別なので、ふつうはぶつからない。`AI_COLLABORATION.md` が末尾でぶつかったら、両方の節を残す。
+- 実データの整理（①）は未実施。④（控えを7日）が入ってから流すと、空いた分も小さくできる。利用者がPCアプリを閉じたときに流す（取り込みの時間帯は避ける）。C: の空きは 101.8GB。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 切り替えは使用中なら待たずにあきらめ、今までの方式のまま動く・一度で以後も WAL | 済 | `test_main_db_wal.EnableWalTests` 4件 |
+| 長い読み込みの間も保存が待たされない（グラフ保存・6窓同時） | 済 | `SaveWithWalTests` の2件（読み取りを3秒続ける間に2.5秒未満で保存。WAL にしないと2件とも落ちることを確かめた） |
+| 保存どうしは今までどおり待ってやり直す | 済 | `test_two_saves_at_once_still_wait_and_retry` |
+| 更新時刻で変化を見る3か所が `-wal` も見る | 済 | `ChangedAtTests` 4件（本体の時刻だけに戻すと、一括・日次学習の2件が落ちることを確かめた）、`app.py` は文字列の確認 |
+| WAL の本体DBの写し（書き出し・日次学習）に、`-wal` にしか無い保存も入る・日次学習は一度に写す | 済 | `SnapshotWithWalTests` 3件 |
+| 整理の手順（写し・整合性・行数・WAL・使用中なら止める・空き不足なら何もしない） | 済 | `CompactTests` 3件 |
+| PC全試験 | 済（1,415件 OK、約333秒） | 作業コピーで `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（基準 `0affa07` ＋この変更） |
+| 実データの整理と、実際の一括取り込みでの効果 | 未確認 | 整理の結果（大きさ・整合性）と、次の晩の `errors.log` の `meruhen.save.db_busy` の回数・書き出しの秒数で見る |
