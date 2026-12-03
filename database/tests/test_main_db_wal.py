@@ -99,13 +99,25 @@ class SaveWithWalTests(Folder):
         Store(self.db_path).close()
         self.assertTrue(enable_wal(self.db_path))
 
-    def hold(self, statement, seconds):
+    def hold(self, statement, until, limit=20.0):
+        """別の接続が鍵を持ち続ける。秒数では離さず、until() が真になったら離す（遅いCIでも同じ結果。CI 47213843318 で、
+        時間で区切った案Aの試験が落ちた）。limit 秒たっても真にならなければ離す。返す dict の held が、真になるまで持てたか。"""
         holder = self.connect()
         holder.execute(statement)
         holder.execute('SELECT count(*) FROM days').fetchone()
-        release = threading.Timer(seconds, lambda: holder.execute('COMMIT'))
-        release.start()
-        self.addCleanup(release.join)
+        state = {}
+
+        def watch():
+            deadline = time.monotonic() + limit
+            while not until() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            state['held'] = bool(until())
+            holder.execute('COMMIT')
+
+        thread = threading.Thread(target=watch)
+        thread.start()
+        self.addCleanup(thread.join)
+        return state, thread
 
     def test_a_graph_saves_at_once_during_a_long_read(self):
         payload = graph_payload()
@@ -114,12 +126,13 @@ class SaveWithWalTests(Folder):
         store.close()
         payload_file = self.folder / 'payload.json'
         payload_file.write_text(json.dumps(payload), encoding='utf-8')
-        signals = []
-        self.hold('BEGIN', 3.0)   # 書き出し前の写しのように、読み取りを続ける
-        started = time.monotonic()
+        signals, finished = [], []
+        state, holding = self.hold('BEGIN', lambda: finished)   # 書き出し前の写しのように、保存が終わるまで読み続ける
         with patch.object(browser_import, '_write_advance_signal', lambda message, next_url=None, **kw: signals.append(message)):
             browser_import._confirm_graph(str(payload_file), self.db_path, self.folder / 'reports')
-        self.assertLess(time.monotonic() - started, 2.5, '読み込みが終わるのを待たない')
+        finished.append(True)
+        holding.join()
+        self.assertTrue(state['held'], '読み込みが続いている間に保存が終わった（読み込みの終わりを待たない）')
         self.assertEqual(self.errors, [])
         self.assertEqual(len(signals), 1)
         self.assertIn('保存しました', signals[0])
@@ -132,34 +145,37 @@ class SaveWithWalTests(Folder):
             check.close()
 
     def test_six_windows_save_during_a_long_read_without_waiting_for_it(self):
-        self.hold('BEGIN', 3.0)
         results, failures = [], []
+        state, holding = self.hold('BEGIN', lambda: len(results) + len(failures) == 6)
 
         def window(number):
             db = browser_import.PatientStore(self.db_path, pause=lambda low, high: 0.02)
             try:
                 db.run(lambda store: store.save([row(rack=100 + number)]))
-                results.append(number)
+                results.append((number, db.waits))
             except Exception as error:  # noqa: BLE001
                 failures.append((number, error))
             finally:
                 db.close()
 
-        started = time.monotonic()
         threads = [threading.Thread(target=window, args=(number,)) for number in range(6)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(60)
-        self.assertLess(time.monotonic() - started, 2.5, '6台とも、読み込みが終わる前に保存できた')
+        holding.join()
+        self.assertTrue(state['held'], '6台とも、読み込みが終わる前に保存できた')
         self.assertEqual(failures, [])
-        self.assertEqual(sorted(results), list(range(6)))
+        self.assertEqual(sorted(results), [(number, 0) for number in range(6)], '待ちもやり直しも無い')
 
     def test_two_saves_at_once_still_wait_and_retry(self):
-        self.hold('BEGIN IMMEDIATE', 1.0)   # 別の窓が保存している最中（保存どうしは順番）
         db = browser_import.PatientStore(self.db_path, pause=lambda low, high: 0.05)
+        # 別の窓が保存している最中（保存どうしは順番）。こちらが一度待つまで書き込みの鍵を持つ
+        state, holding = self.hold('BEGIN IMMEDIATE', lambda: db.waits >= 1)
         try:
             db.run(lambda store: store.save([row(rack=7)]))
+            holding.join()
+            self.assertTrue(state['held'])
             self.assertGreaterEqual(db.waits, 1)
         finally:
             db.close()

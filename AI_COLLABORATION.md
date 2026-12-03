@@ -801,3 +801,27 @@
 | 実WebView2の窓終了、全期間書き出しと計測 | 済 | `tests/smoke_browser_lifecycle.py`、ローカルページ・一時DB・一時同期先で成功 |
 | 同期側の読み込みと関連ブラウザ画面 | 済 | `test_meruhen_cloud_sync.mjs`、`test_pscube_cloud_sync.mjs`、`test_meruhen_day_badges_browser.mjs`、`test_meruhen_start_positions_browser.mjs`、`test_site777_waiting_done.mjs` の計102件成功 |
 | 実際の同期フォルダで3ファイルが消えたか・通常運用の書き出し容量 | 未確認 | 稼働中のアプリ、実共有フォルダ、本体DBは操作していない |
+
+### 2026-12-04 Claude：CI 47213843318（`f159fe7`）の Windows 失敗の直し（試験の時間の当て方）
+
+- 依頼：Codex の統合（`702241d`）の報告を受けて確かめたところ、Claude が送った `f159fe7` の CI [47213843318](https://github.com/imakurudev-eng/database/actions/runs/47213843318) は `pc (windows-latest, UTC)` だけ失敗（ubuntu・full は成功）。再実行はしていない。
+- 原因：1,415件のうち1件。`test_meruhen_db_busy.test_six_windows_saving_at_once_during_a_long_read_all_succeed`（案A `1b0f70b` で Claude が足した試験）の `AssertionError: [(3, 0), (4, 1), (5, 2), (2, 1), (0, 1), (1, 1)]`。読み取りの鍵を「1.5秒」で離していたため、遅い Windows の実行で窓3が離したあとに保存を始め、待たずに保存できた。保存は6台とも成功しており、本体のコードの不具合ではない。WAL の変更とは関係しない（この試験は今までの方式のDBで動く）。`1b0f70b` の CI 47146418318 では通っていた。
+- 直し（試験だけ。確かめる中身は弱めていない）：秒数で鍵を離すのをやめ、「条件が満たされたら離す」形にした（上限は30秒・20秒。上限で離したときは `held` が False になり、試験が落ちる）。
+  - `test_meruhen_db_busy.py`：
+    - グラフ保存の試験は、保存が使用中で一度失敗するまで読み続ける。
+    - 6窓の試験は、6窓のどれもが一度は待つまで読み続ける（「全窓が1回以上待った」の確認はそのまま）。
+  - `test_main_db_wal.py`：同じ形の時間の当て方（3秒・1秒、2.5秒未満）を直した。
+    - グラフ保存・6窓は、保存が終わるまで読み続ける。そのうえで、読み込みが続いている間に保存が終わったこと、待ちもやり直しも0回であることを確かめる。
+    - 保存どうしの試験は、こちらが一度待つまで書き込みの鍵を持つ。
+- 確かめ：
+  - 2つの試験ファイルを流した：13件 OK、17件 OK。
+  - 負荷をかけて、`SaveWhileDatabaseIsBusyTests`・`SaveWithWalTests` を6つ同時に5回ずつ流した：30回すべて OK。
+  - 直す前の形は、手元の負荷では再現しなかった。CI の Windows の遅さでだけ出た。
+- 確かめた範囲：Codex の②③④⑥の統合 `702241d` は `f159fe7` を含む（`git merge-base --is-ancestor`）。`702241d` の CI 47216033563 は確かめた時点で実行中で、同じ試験で落ちる恐れがある。この直しの送信で動く CI で確かめる。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| CI の失敗の原因 | 済 | `gh run view 47213843318 --log-failed`：1,415件中1件、上の AssertionError |
+| 時間で区切る試験をなくす（中身は弱めない） | 済 | `hold_a_long_read(until)`・`hold(statement, until)`、`held` の確認を追加 |
+| 関係する試験 | 済 | `test_meruhen_db_busy.py` 13件 OK・`test_main_db_wal.py` 17件 OK、負荷をかけて30回 OK |
+| CI の Windows で通る | 未確認 | この送信の CI で確かめる |

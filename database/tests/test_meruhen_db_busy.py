@@ -8,6 +8,7 @@ import random
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from functools import partial
 from pathlib import Path
@@ -187,15 +188,29 @@ class SaveWhileDatabaseIsBusyTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def hold_a_long_read(self, seconds):
-        """書き出しが本体DBを丸ごと写している間のように、読み取りの鍵を持ち続ける。"""
+    def hold_a_long_read(self, until, limit=30.0):
+        """書き出しが本体DBを丸ごと写している間のように、読み取りの鍵を持ち続ける。
+
+        秒数では離さず、until() が真になったら（保存が使用中で一度失敗したら など）離す。2026-12-04 の CI（Windows）で、
+        1.5秒で離していたら、遅い実行で1つの窓が離したあとに保存を始めて「待たなかった」と落ちた（CI 47213843318）。
+        limit 秒たっても真にならなければ離して、試験が止まらないようにする。返す dict の held が、真になるまで持てたか。"""
         holder = sqlite3.connect(self.db_path, isolation_level=None, check_same_thread=False)
         holder.execute('BEGIN')
         holder.execute('SELECT count(*) FROM days').fetchone()
-        release = threading.Timer(seconds, lambda: (holder.execute('COMMIT'), holder.close()))
-        release.start()
-        self.addCleanup(release.join)
-        return release
+        state = {}
+
+        def watch():
+            deadline = time.monotonic() + limit
+            while not until() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            state['held'] = bool(until())
+            holder.execute('COMMIT')
+            holder.close()
+
+        thread = threading.Thread(target=watch)
+        thread.start()
+        self.addCleanup(thread.join)
+        return state, thread
 
     def test_graph_waits_for_the_long_read_and_saves_once_with_the_right_undo(self):
         payload = graph_payload()
@@ -209,14 +224,22 @@ class SaveWhileDatabaseIsBusyTests(unittest.TestCase):
         saves = []
         original_save = Store.save
 
+        busy = []
+
         def counted_save(self_, rows, *args, **kwargs):
             saves.append(len(rows))
-            return original_save(self_, rows, *args, **kwargs)
+            try:
+                return original_save(self_, rows, *args, **kwargs)
+            except sqlite3.OperationalError:
+                busy.append(True)
+                raise
 
-        self.hold_a_long_read(1.0)
+        state, holding = self.hold_a_long_read(lambda: busy)   # 保存が使用中で一度失敗するまで読み続ける
         with patch.object(browser_import, '_write_advance_signal', lambda message, next_url=None, **kw: signals.append(message)), \
                 patch.object(Store, 'save', counted_save):
             browser_import._confirm_graph(str(payload_file), self.db_path, self.folder / 'reports')
+        holding.join()
+        self.assertTrue(state['held'], '保存が使用中で失敗するまで、読み取りの鍵を持っていた')
         self.assertEqual(self.errors, [], 'ダイアログを出さない')
         self.assertEqual(len(signals), 1)
         self.assertIn('保存しました', signals[0])
@@ -264,11 +287,13 @@ class SaveWhileDatabaseIsBusyTests(unittest.TestCase):
 
     def test_six_windows_saving_at_once_during_a_long_read_all_succeed(self):
         Store(self.db_path).close()
-        self.hold_a_long_read(1.5)
+        windows = [browser_import.PatientStore(self.db_path) for _number in range(6)]
+        # 6窓のどれもが一度は使用中で待つまで読み続ける（時間で離すと、遅い実行で待たずに済む窓が出た）
+        state, holding = self.hold_a_long_read(lambda: all(db.waits >= 1 for db in windows))
         results, failures = [], []
 
         def window(number):
-            db = browser_import.PatientStore(self.db_path)
+            db = windows[number]
             try:
                 db.run(lambda store: store.save([row(rack=100 + number)]))
                 results.append((number, db.waits))
@@ -282,6 +307,8 @@ class SaveWhileDatabaseIsBusyTests(unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join(60)
+        holding.join()
+        self.assertTrue(state['held'], '6窓とも使用中で待つまで、読み取りの鍵を持っていた')
         self.assertEqual(failures, [])
         self.assertEqual(sorted(number for number, _waits in results), list(range(6)))
         self.assertTrue(all(waits >= 1 for _number, waits in results), results)
