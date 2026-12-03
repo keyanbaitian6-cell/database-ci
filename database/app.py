@@ -29,7 +29,7 @@ from backup_status_ui import BackupStatusPanel
 
 from core import (CONFIRMED_SETTING_OPTIONS, DATE_EVENT_OPTIONS, STORE_NAMES, Store, auto_backup, delete_records, export_backup, history_report, snapshot_store, import_backup, normalize_machine_name,
                   latest_backup_file, list_snapshots, load_settings, new_backup_files, report, resolve_sync_dir, restore_backup, save_settings, write_sync_mark,
-                  summary_report, undo_last_save, pull_shared_events, pull_shared_rainbow, pull_shared_history)
+                  summary_report, undo_last_save, pull_shared_events, pull_shared_rainbow, pull_shared_history, db_changed_at, enable_wal)
 
 def runtime_root():
     """Keep user data beside the project when running a packaged Windows app."""
@@ -1222,7 +1222,7 @@ def main():
 
     def remember_history_check(weeks):
         try:
-            auto_history_stamp[0] = history_check_key((DATA_DIR / 'database.sqlite3').stat().st_mtime, weeks)
+            auto_history_stamp[0] = history_check_key(db_changed_at(DATA_DIR / 'database.sqlite3'), weeks)
         except OSError:
             pass
 
@@ -1236,7 +1236,7 @@ def main():
         from daily_learning_runtime import QUIET_SECONDS
         path = DATA_DIR / 'database.sqlite3'
         try:
-            stamp = path.stat().st_mtime
+            stamp = db_changed_at(path)  # WAL では保存がまず -wal に入る（2026-12-04）
         except OSError:
             return
         weeks = not capture_open('meruhen')
@@ -2575,6 +2575,15 @@ def main():
         from daily_learning_runtime import trace
         trace(DATA_DIR, f'PCアプリを起動しました（版 {source_version()}）')
     note_app_start()
+
+    def switch_to_wal():
+        # 本体DBを WAL にする（2026-12-04、案⑤）。保存と書き出し前の写しなどの読み込みが互いを待たなくなる。
+        # ほかの窓などが使っている最中なら待たずにあきらめ、次の起動でもう一度試す（今までの方式のままでも動く）。
+        try:
+            enable_wal(DATA_DIR / 'database.sqlite3')
+        except Exception as error:  # noqa: BLE001 - 切り替えられなくても今までどおり動く
+            error_log.record(DATA_DIR, 'database.wal', error)
+    switch_to_wal()
 
     # 同期フォルダの場所はここ（表）で調べてから裏の片付けへ渡す。裏で settings.json を開いている間に起動時の同期が
     # 設定を保存すると、Windows では「アクセス拒否」で失敗した（2026-12-03 CI 46998078245）。

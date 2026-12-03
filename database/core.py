@@ -419,6 +419,46 @@ def date_event_in_advance(event):
     return at < start
 
 
+def enable_wal(path):
+    """本体DBの書き込み方式を WAL にする。済んでいれば何もしない（2026-12-04 利用者「全部やるよ」、案⑤）。
+
+    今までの方式（ロールバックジャーナル）では、書き出し前の写しなどの読み込みが続く間、保存が待たされた
+    （12/4 0:39「database is locked」）。WAL では読み込みと保存が互いを待たない（保存どうしは今までどおり順番）。
+    切り替えには一瞬だけDBを独り占めする必要がある。ほかの接続が使っている最中なら待たずに False を返し、
+    今までの方式のまま動く（次の起動で、もう一度試す）。方式はファイルに残るので、一度切り替えれば以後もそのまま。"""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    db = sqlite3.connect(path, timeout=0)
+    try:
+        if db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal':
+            return True
+        return db.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
+    except sqlite3.OperationalError as error:
+        if (getattr(error, 'sqlite_errorcode', 0) & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) \
+                or 'locked' in str(error) or 'busy' in str(error):
+            return False
+        raise
+    finally:
+        db.close()
+
+
+def db_changed_at(path):
+    """DBが最後に書かれた時刻（秒）。ファイルが無ければ OSError。
+
+    WAL では保存はまず「名前-wal」へ書かれ、本体ファイルの更新時刻は、写し込み（チェックポイント）まで変わらない。
+    なので本体と -wal の新しい方を見る。読み取り専用の接続が作るだけの空の -wal（0バイト）は、書き込みではないので見ない。
+    本体DBの更新時刻で「変わったか」「2分書かれていないか」を見る所（PCの定期確認・日次学習・一括の未書き出しの判定）は、
+    これを使う。"""
+    path = Path(path)
+    changed = path.stat().st_mtime
+    try:
+        wal = Path(str(path) + '-wal').stat()
+    except FileNotFoundError:
+        return changed
+    return max(changed, wal.st_mtime) if wal.st_size > 0 else changed
+
+
 class Store:
     def __init__(self, path, *, recording=True, timeout=5.0):
         self.path = Path(path)

@@ -79,7 +79,7 @@ def _source_stamp(data_dir, source, target):
     """原本の更新時刻の印と、最後の書き込み時刻。P-STATIONは500G未満の控え（日付-low.json）も見る。"""
     data_dir = Path(data_dir)
     try:
-        db_mtime = os.stat(data_dir / DB_FILES[source]).st_mtime
+        db_mtime = core.db_changed_at(data_dir / DB_FILES[source])  # WAL では保存がまず -wal に入る（2026-12-04）
     except OSError:
         db_mtime = None
     if source == 'pscube':
@@ -372,9 +372,14 @@ def read_tables(path, tables):
                 def progress(status, remaining, total):
                     if time.monotonic() >= deadline:
                         raise TimeoutError('学習用コピーの作成を中断しました。次回に再試行します')
-                # 原本のモードや検証記録は変えない。1回1MiBほどずつ読み、
-                # 書き込み側を長時間待たせず、一貫したコピーを完成させる。
-                db.backup(snapshot, pages=256, progress=progress, sleep=.05)
+                if db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal':
+                    # WAL（2026-12-04 から本体DB）では、読み込みが保存を待たせないので一度に写す。少しずつ写すと、
+                    # 途中で保存があるたびに最初から写し直しになり、休みの0.05秒×約500回も要らない。
+                    db.backup(snapshot)
+                else:
+                    # 原本のモードや検証記録は変えない。1回1MiBほどずつ読み、
+                    # 書き込み側を長時間待たせず、一貫したコピーを完成させる。
+                    db.backup(snapshot, pages=256, progress=progress, sleep=.05)
             finally:
                 db.close()
             snapshot.execute('PRAGMA query_only=ON')
