@@ -640,3 +640,4 @@
 | PC全試験 | 済（1,385件 OK、約356秒） | `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（UTCとの差 +09:00 を実測） |
 | CI の Windows ジョブ | 未確認 | 送信後のCIで確かめる |
 | 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |
+- 送信（Claude）：日本時間 2026-12-03 10:02 に `tools/push_ci.py` で正本 main へ `0ad77f3..5fc67b8` を1回送った。CI [47008270872](https://github.com/imakurudev-eng/database/actions/runs/47008270872) は送った時点で待ち。結果は未確認（上の表の「CI の Windows ジョブ」）。
