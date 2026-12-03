@@ -675,3 +675,4 @@
 | PC全試験 | 済（1,398件 OK、約345秒） | `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（UTCとの差 +09:00 を実測） |
 | 実際の6窓の取り込み | 未確認 | 次の晩の一括取り込みで、`errors.log` の `meruhen.save.db_busy`（待って保存できた）・`meruhen.save.db_busy_gave_up`・`meruhen.save.unexpected` の回数と、窓が「中断」にならないかを見る |
 | 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |
+- 送信（Claude）：日本時間 2026-12-04 01:05 に `tools/push_ci.py` で正本 main へ `3143f40..1b0f70b` を1回送った。CI [47146418318](https://github.com/imakurudev-eng/database/actions/runs/47146418318) は送った時点で待ち（結果は未確認）。12/3 の設定の保存の直し `5fc67b8` の CI [47008270872](https://github.com/imakurudev-eng/database/actions/runs/47008270872) は成功（Windows のジョブを含む。12/3 の節の「CI の Windows ジョブ：未確認」はこれで済）。
