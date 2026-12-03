@@ -79,6 +79,24 @@ class StaleSnapshotTests(ReviewCase):
             auto_backup(later, self.data, strict=True)
         self.assertEqual(len(records_in(self.sync / AUTO_BACKUP_NAME)), 3)
 
+    def test_newer_light_output_does_not_cancel_an_earlier_full_output_or_get_overwritten(self):
+        self.db.save([row(537)])
+        order = (self.data, 'meruhen')
+        with snapshot_store(self.db_path, order=order) as pending_full:
+            self.db.save([row(538)])
+            with snapshot_store(self.db_path, order=order) as newer:
+                auto_backup(newer, self.data, strict=True, full=False)
+            self.assertFalse((self.sync / AUTO_BACKUP_NAME).exists())
+            viewer = self.sync / VIEWER_STORE_FILE_NAMES['saiwaichou']
+            recent = self.sync / RECENT_BACKUP_NAME
+            auto_backup(pending_full, self.data, strict=True)
+        self.assertEqual([item['rack'] for item in records_in(self.sync / AUTO_BACKUP_NAME)], [537])
+        for path in (viewer, recent):
+            self.assertEqual([item['rack'] for item in records_in(path)], [537, 538])
+        status = read_status(self.data, 'meruhen')
+        self.assertEqual(status['stores'][0]['count'], 2)
+        self.assertTrue({'recent', 'viewer', 'history', 'backup'} <= status['products'].keys())
+
     def test_the_lock_is_exclusive_and_a_wait_can_time_out(self):
         with output_lock(self.data, 'meruhen'):
             with self.assertRaises(OSError):

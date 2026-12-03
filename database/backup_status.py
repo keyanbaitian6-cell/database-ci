@@ -38,7 +38,7 @@ class BackupStatus:
     def done(self, product):
         self.completed[product] = datetime.now().astimezone().isoformat()
 
-    def finish(self, state, message=''):
+    def finish(self, state, message='', *, keep_stores=False):
         # 終了時に読み直し、別プロセスが直前に完了した成功時刻を失わない。
         old = read_status(self.data_dir, self.source)
         same_folder = old.get('folder') == self.folder
@@ -47,7 +47,8 @@ class BackupStatus:
         products.update(self.completed)
         at = datetime.now().astimezone().isoformat()
         value = dict(version=1, source=self.source, folder=self.folder,
-                     state=state, at=at, message=message, stores=self.stores,
+                     state=state, at=at, message=message,
+                     stores=old.get('stores', []) if keep_stores and same_folder else self.stores,
                      last_success_at=at if state == 'success' else success,
                      products=products, completed=list(self.completed))
         try:
@@ -109,14 +110,15 @@ def _order_path(data_dir, source):
 def _read_order(data_dir, source):
     try:
         value = json.loads(_order_path(data_dir, source).read_text(encoding='utf-8'))
-        return int(value.get('issued', 0)), int(value.get('written', 0))
+        written = int(value.get('written', 0))
+        return int(value.get('issued', 0)), written, int(value.get('full_written', written))
     except (OSError, ValueError, TypeError, AttributeError):
-        return 0, 0
+        return 0, 0, 0
 
 
-def _write_order(data_dir, source, issued, written):
+def _write_order(data_dir, source, issued, written, full_written):
     with atomic_writer(_order_path(data_dir, source)) as out:
-        json.dump(dict(issued=issued, written=written), out)
+        json.dump(dict(issued=issued, written=written, full_written=full_written), out)
 
 
 ORDER_WAIT_SECONDS = 600
@@ -127,7 +129,8 @@ def output_lock(data_dir, source, timeout=None):
     """同じ書き出し元の出力の鍵（プロセスをまたぐ）。OSが鍵を持つので、落ちたプロセスの鍵は残らない。"""
     import os
     import time
-    status_path(data_dir, source)
+    if source != 'output-log':
+        status_path(data_dir, source)
     path = Path(data_dir) / f'backup-output-{source}.lock'
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + (ORDER_WAIT_SECONDS if timeout is None else timeout)
@@ -163,25 +166,29 @@ def output_lock(data_dir, source, timeout=None):
 
 def issue_ticket(data_dir, source):
     """写しの番号を1つ発行する。output_lock の中で、写しを取る直前に呼ぶ。"""
-    issued, written = _read_order(data_dir, source)
-    _write_order(data_dir, source, issued + 1, written)
+    issued, written, full_written = _read_order(data_dir, source)
+    _write_order(data_dir, source, issued + 1, written, full_written)
     return issued + 1
 
 
 @contextmanager
-def output_turn(data_dir, source, ticket=None):
+def output_turn(data_dir, source, ticket=None, *, full=None):
     """書き出しの順番。もっと新しい写しからの出力がもう始まっていれば False を渡す（書かずに戻る）。
 
     ``ticket`` は写しを取ったときの番号。本体DBをそのまま読んで書くとき（写しでない）は None で、
     鍵を取った時点の番号になる（その時点の本体は、それまでのどの写しよりも新しい）。
+
+    メルヘンで full を渡す場合は (閲覧・直近・履歴, 全期間) の可否を返す。
+    新しい軽量出力は、先に写した全期間バックアップを追い越しても、その出力枠までは消費しない。
     """
     with output_lock(data_dir, source):
-        issued, written = _read_order(data_dir, source)
+        issued, written, full_written = _read_order(data_dir, source)
         if ticket is None:
             issued += 1
             ticket = issued
-        if ticket < written:
-            yield False
-            return
-        _write_order(data_dir, source, max(issued, ticket), ticket)
-        yield True
+        shared = ticket >= written
+        complete = (full is None or full) and ticket >= full_written
+        if shared or complete:
+            _write_order(data_dir, source, max(issued, ticket),
+                         ticket if shared else written, ticket if complete else full_written)
+        yield shared if full is None else (shared, complete)

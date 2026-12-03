@@ -182,3 +182,50 @@ class StartupCleanupThreadTests(unittest.TestCase):
         source = (Path(__file__).resolve().parent.parent / 'app.py').read_text(encoding='utf-8')
         self.assertIn('start_export_temp_cleanup(DATA_DIR, pscube_import.sync_folder)', source)
         self.assertNotIn('cleanup_export_temp_files(', source, '裏のスレッドで同期フォルダを調べる呼び方に戻さない')
+
+    def test_startup_retries_when_the_configured_sync_folder_appears_later(self):
+        import file_io
+        from core import save_settings
+        from pscube_import import sync_folder
+
+        data = self.folder / 'data'
+        sync = self.folder / 'sync'
+        save_settings(data, sync_dir=str(sync))
+        timers, removed = [], []
+        closed = False
+
+        def start():
+            thread, result = file_io.start_export_temp_cleanup(data, sync_folder)
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            return thread, result
+
+        def run_next(delay):
+            self.assertEqual(len(timers), 1)
+            scheduled, callback = timers.pop()
+            self.assertEqual(scheduled, delay)
+            callback()
+
+        with patch('file_io.time.time', return_value=self.NOW):
+            file_io.schedule_export_temp_cleanup(
+                start, lambda delay, callback: timers.append((delay, callback)),
+                removed.append, lambda: closed)
+            run_next(200)
+            self.assertEqual(removed, [])
+            sync.mkdir()
+            stale = [self.write_temp(f'sync/{name}') for name in (
+                '.database-backup-auto.json-u8e0cbfx.tmp',
+                '.database-backup-auto.json-0m35zulv.tmp',
+                '.database-viewer-nagamachiminami.json-mlfu_hjd.tmp',
+            )]
+            good = self.write_temp('sync/database-backup-auto.json')
+            fresh = self.write_temp('sync/.database-backup-auto.json-abcd1235.tmp', age=3599)
+            run_next(file_io.TEMP_CLEANUP_RETRY_MS)
+            run_next(200)
+            self.assertEqual(removed, [3])
+            self.assertFalse(any(path.exists() for path in stale))
+            self.assertTrue(good.is_file())
+            self.assertTrue(fresh.is_file())
+            closed = True
+            run_next(file_io.TEMP_CLEANUP_INTERVAL_MS)
+            self.assertEqual(timers, [])

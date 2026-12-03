@@ -2,13 +2,20 @@
 from dataclasses import dataclass
 from queue import Empty, Queue
 from threading import Condition, Thread
+from output_log import record_output
 
 
-def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, backup=False, pscube=False, cancelled=None):
+def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, backup=False, pscube=False, cancelled=None,
+                    full=True, reasons=()):
     """共有編集を本体DBへ取り込み、隔離したSQLiteの写しから出力する。
 
     ``cancelled`` (PC版を閉じている途中なら true) stops the local history page;
-    backups and the viewer files are still written in full."""
+    the requested backup and viewer files are still written."""
+    with record_output(data_dir, reasons or ('PCアプリの出力',)) as metrics:
+        return _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscube, cancelled, full, metrics)
+
+
+def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscube, cancelled, full, metrics):
     import sqlite3
     import tempfile
     from contextlib import closing, contextmanager
@@ -24,11 +31,13 @@ def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, back
                 # 写しを取る間だけ出力の鍵を持ち、写しの番号を付ける。取り込み窓など別プロセスの出力と
                 # 書き終わりの順が入れ替わっても、古い写しで新しい出力を上書きしない（backup_status.output_turn）。
                 from backup_status import issue_ticket, output_lock
-                with output_lock(data_dir, source_name):
-                    ticket = issue_ticket(data_dir, source_name)
-                    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as destination:
-                        source.backup(destination)
-                store = factory(snapshot, recording=False)
+                with metrics.stage(f'{source_name}_sqlite_snapshot') as written:
+                    with output_lock(data_dir, source_name):
+                        ticket = issue_ticket(data_dir, source_name)
+                        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as destination:
+                            source.backup(destination)
+                    written(snapshot)
+                    store = factory(snapshot, recording=False)
                 store.output_ticket = ticket
             except Exception as error:
                 if source_name == 'pscube':
@@ -64,7 +73,7 @@ def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, back
                 raise FileNotFoundError(database_path)
             # 本体DBを開けない（ロック中など）ときも、取り込みだけ諦めてバックアップは書く。
             try:
-                with closing(Store(database_path)) as source:
+                with metrics.stage('meruhen_shared_import'), closing(Store(database_path)) as source:
                     sync_shared_history(source, data_dir, notices)
             except (OSError, sqlite3.Error) as error:
                 notices.append(f'共有のイベント履歴を取り込めませんでした（元の記録は保持）：{error}')
@@ -72,14 +81,19 @@ def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, back
             if history:
                 def build_history():
                     try:
-                        return history_report(store, reports_dir, cancelled=cancelled)
+                        with metrics.stage('meruhen_local_history') as written:
+                            page = history_report(store, reports_dir, cancelled=cancelled)
+                            written(page)
+                            return page
                     except HistoryReportCancelled:
                         result['history_cancelled'] = True
                 result['history'] = run('history', build_history)
             if backup:
-                value = run('backup', lambda: auto_backup(store, data_dir, strict=True, notices=notices, import_shared=False))
+                value = run('backup', lambda: auto_backup(store, data_dir, strict=True, notices=notices,
+                                                         import_shared=False, full=full, metrics=metrics))
                 if value is None and not errors:
-                    notices.append('同期フォルダ未設定：PC内のバックアップのみ更新しました。')
+                    notices.append('同期フォルダ未設定：PC内のバックアップのみ更新しました。' if full else
+                                   '同期フォルダ未設定：共有用ファイルを更新できませんでした。')
             result['pending_marks'] = len(store.pending_rainbow_marks())
     if history or backup:
         run('meruhen', meruhen_output)
@@ -87,7 +101,7 @@ def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, back
         import pscube_import
         def pscube_output():
             with snapshot_store(Path(data_dir) / 'pscube.sqlite3', pscube_import.PscubeStore, 'pscube') as store:
-                status = pscube_import.auto_backup(store, Path(data_dir) / 'pscube-viewer.json')
+                status = pscube_import.auto_backup(store, Path(data_dir) / 'pscube-viewer.json', metrics=metrics)
                 if '失敗' in status:
                     raise OSError(status)
                 if '未設定' in status:
@@ -117,14 +131,19 @@ class OutputWorker:
         self.thread = None
         self.closing = False
 
-    def request(self, *, history=False, backup=False, pscube=False, done=None):
+    def request(self, *, history=False, backup=False, pscube=False, done=None, full=True, reason=None):
         with self.condition:
             if self.closing:
                 raise RuntimeError('Output worker is closing')
             self.pending['history'] = self.pending.get('history', False) or history
+            if backup:
+                # 軽量出力と全期間出力が同じ回にまとまるなら、全期間の要求を優先する。
+                self.pending['full'] = full or (self.pending.get('backup', False) and self.pending.get('full', True))
             self.pending['backup'] = self.pending.get('backup', False) or backup
             if pscube:
                 self.pending['pscube'] = True
+            if reason:
+                self.pending.setdefault('reasons', {})[reason] = None
             if done:
                 # Keep Tk closures on the calling thread. Worker results contain
                 # only integer IDs, including after the UI consumes the result.
@@ -153,6 +172,10 @@ class OutputWorker:
                     # バックアップ・閲覧用ファイルは省かない。
                     options['history'] = False
             try:
+                if 'reasons' in options:
+                    options['reasons'] = tuple(options['reasons'])
+                if options.get('full'):
+                    del options['full']  # 実行側の既定どおり
                 result = OutputResult(self.run(**options), None, callbacks)
             except Exception as error:
                 result = OutputResult(None, error, callbacks)

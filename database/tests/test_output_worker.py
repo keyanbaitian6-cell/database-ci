@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 import unittest
@@ -9,6 +10,61 @@ from output_worker import OutputWorker, refresh_outputs
 
 
 class OutputWorkerTests(unittest.TestCase):
+    def test_light_refresh_keeps_large_files_and_logs_only_what_it_wrote(self):
+        from contextlib import closing
+        from core import (AUTO_BACKUP_NAME, RECENT_BACKUP_NAME, VIEWER_STORE_FILE_NAMES, backup_from_snapshot,
+                          list_snapshots, save_settings)
+        from event_history_data import FILE_NAME as HISTORY_NAME
+        from output_log import FILE_NAME
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data, sync = root / 'data', root / 'sync'
+            db = data / 'database.sqlite3'
+            sync.mkdir()
+            save_settings(data, sync_dir=str(sync))
+            with closing(Store(db)) as store:
+                row = dict(store='saiwaichou', kind_code=21, day='2026-12-03', machine='試験', rack=537,
+                           games=3000, bb=10, rb=5)
+                store.save([row])
+                backup_from_snapshot(db, data)
+                full = sync / AUTO_BACKUP_NAME
+                dated = list_snapshots(data)[0][1]
+                before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (full, dated)}
+                store.save([dict(row, rack=538)])
+                refresh_outputs(db, data, root / 'reports', backup=True, full=False, reasons=('人間認証待ち',))
+
+            for path, original in before.items():
+                self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), original)
+            for filename in (RECENT_BACKUP_NAME, VIEWER_STORE_FILE_NAMES['saiwaichou']):
+                rows = json.loads((sync / filename).read_text(encoding='utf-8'))['records']
+                self.assertEqual({row['rack'] for row in rows}, {537, 538})
+            closed, light = [json.loads(line) for line in (data / FILE_NAME).read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(closed['reasons'], ['取り込み窓を閉じたあと'])
+            self.assertEqual(closed['stages']['meruhen_full_backup']['shared_bytes'], full.stat().st_size)
+            self.assertGreater(closed['stages']['meruhen_sqlite_snapshot']['local_bytes'], 0)
+            self.assertEqual(light['reasons'], ['人間認証待ち'])
+            self.assertEqual(light['results'], {'meruhen': 'success'})
+            self.assertNotIn('meruhen_full_backup', light['stages'])
+            self.assertNotIn('meruhen_dated_backup', light['stages'])
+            self.assertEqual(light['stages']['meruhen_recent']['shared_bytes'], (sync / RECENT_BACKUP_NAME).stat().st_size)
+            self.assertEqual(light['stages']['meruhen_event_history']['shared_bytes'], (sync / HISTORY_NAME).stat().st_size)
+
+    def test_rotation_bounds_the_log_and_keeps_the_previous_generation(self):
+        from output_log import FILE_NAME, record_output
+
+        with tempfile.TemporaryDirectory() as directory, patch('output_log.MAX_BYTES', 300):
+            data = Path(directory)
+            for index in range(4):
+                with record_output(data, [f'試験{index}']) as metrics, metrics.stage('viewer'):
+                    pass
+            current = data / FILE_NAME
+            previous = data / (FILE_NAME + '.1')
+            self.assertLessEqual(current.stat().st_size, 300)
+            self.assertLessEqual(previous.stat().st_size, 300)
+            self.assertEqual(json.loads(current.read_text(encoding='utf-8'))['reasons'], ['試験3'])
+            self.assertEqual(json.loads(previous.read_text(encoding='utf-8'))['reasons'], ['試験2'])
+
     def test_backup_does_not_create_an_empty_database_when_source_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -29,7 +85,7 @@ class OutputWorkerTests(unittest.TestCase):
                 if Path(target) == path:
                     raise sqlite3.OperationalError('database is locked')
                 return real_store(target, **options)
-            def backup(db, data, *, strict, notices=None, import_shared=True):
+            def backup(db, data, **_options):
                 backups.append(db.path)
             with patch('core.Store', side_effect=opened), patch('core.auto_backup', side_effect=backup):
                 result = refresh_outputs(path, root / 'data', root / 'reports', backup=True)
@@ -101,6 +157,30 @@ class OutputWorkerTests(unittest.TestCase):
         worker.request(backup=True)
         self.assertEqual(self.wait_results(worker, 1)[0].value, 'complete')
 
+    def test_close_keeps_a_full_request_and_the_reasons_when_combined_with_light_outputs(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def run(**options):
+            if options.get('history'):
+                entered.set()
+                release.wait(3)
+            return options
+
+        worker = OutputWorker(run)
+        self.addCleanup(worker.finish)
+        self.addCleanup(release.set)
+        worker.request(history=True)
+        self.assertTrue(entered.wait(1))
+        worker.request(backup=True, full=False, reason='🌈')
+        worker.request(backup=True, full=True, reason='PCアプリを閉じるとき')
+        worker.request(backup=True, full=False, reason='🌈')
+        worker.finish()
+        release.set()
+        _, combined = self.wait_results(worker, 2)
+        self.assertTrue(combined.value['backup'])
+        self.assertTrue(combined.value.get('full', True))
+        self.assertEqual(combined.value['reasons'], ('🌈', 'PCアプリを閉じるとき'))
+
     def test_close_drains_pending_work_without_discarding_callbacks(self):
         done = lambda result: None
         worker = OutputWorker(lambda **flags: flags)
@@ -140,7 +220,7 @@ class OutputWorkerTests(unittest.TestCase):
                              games=3000, bb=10, rb=5)])
             store.close()
             backups = []
-            with patch('core.auto_backup', side_effect=lambda db, data, *, strict, notices=None, import_shared=True: backups.append(len(db.rows()))):
+            with patch('core.auto_backup', side_effect=lambda db, data, **options: backups.append(len(db.rows()))):
                 result = refresh_outputs(path, root / 'data', root / 'reports', history=True, backup=True,
                                          cancelled=lambda: True)
             self.assertTrue(result['history_cancelled'])
@@ -173,7 +253,7 @@ class OutputWorkerTests(unittest.TestCase):
             root = Path(directory); path = root / 'data' / 'database.sqlite3'
             store = Store(path); store.close()
             snapshots = []
-            def backup(db, data, *, strict, notices=None, import_shared=True):
+            def backup(db, data, *, strict, import_shared, **_options):
                 snapshots.append(db.path)
                 self.assertTrue(strict)
                 self.assertFalse(import_shared, '共有取り込みは写しでは繰り返さない')

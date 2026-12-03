@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT))
 def child(folder):
     import browser_import
     import webview
-    from core import Store, save_settings
+    from core import (AUTO_BACKUP_NAME, Store, VIEWER_FILE_NAME, VIEWER_STORE_FILE_NAMES, save_settings)
+    from output_log import FILE_NAME as OUTPUT_LOG
 
     folder = Path(folder)
     db_path = folder / 'data' / 'database.sqlite3'
@@ -58,11 +59,16 @@ def child(folder):
     assert 'submit_table' in observed.get('api', []), observed
     assert 'submit_graph' in observed['api'], observed
     assert all('.' not in name for name in observed['api']), observed
-    viewer = json.loads((sync / 'database-viewer.json').read_text(encoding='utf-8'))
-    assert len(viewer['records']) == 1
+    viewer = json.loads((sync / VIEWER_FILE_NAME).read_text(encoding='utf-8'))
+    store_viewer = sync / VIEWER_STORE_FILE_NAMES['nagamachiminami']
+    assert len(json.loads(store_viewer.read_text(encoding='utf-8'))['records']) == 1
     assert any(e['day'] == '2026-09-27' and e['name'] == '超探す楽しみ'
                for e in viewer['date_events'])
-    assert (sync / 'database-backup-auto.json').exists()
+    full = sync / AUTO_BACKUP_NAME
+    assert full.is_file()
+    entry = json.loads((db_path.parent / OUTPUT_LOG).read_text(encoding='utf-8'))
+    assert entry['reasons'] == ['取り込み窓を閉じたあと'], entry
+    assert entry['stages']['meruhen_full_backup']['shared_bytes'] == full.stat().st_size, entry
     print('PASS: API ready, browser closed, backup completed, event exported', flush=True)
 
 

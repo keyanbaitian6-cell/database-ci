@@ -154,7 +154,7 @@ class AppShutdownTests(unittest.TestCase):
                 root.destroy = destroy
 
                 def loop():
-                    workers[0].request(history=True, backup=True)
+                    workers[0].request(history=True, backup=True, full=False, reason='🌈')
 
                     def close_when_history_runs():
                         if not entered.is_set():
@@ -185,6 +185,10 @@ class AppShutdownTests(unittest.TestCase):
                 backup = json.loads((sync / core.AUTO_BACKUP_NAME).read_text(encoding='utf-8'))
                 self.assertEqual(len(backup['records']), 12, 'backup is written in full before the window closes')
                 self.assertTrue((sync / core.VIEWER_FILE_NAME).exists())
+                from output_log import FILE_NAME
+                log = [json.loads(line) for line in (data / FILE_NAME).read_text(encoding='utf-8').splitlines()]
+                full = [entry for entry in log if 'meruhen_full_backup' in entry['stages']]
+                self.assertEqual([entry['reasons'] for entry in full], [['PCアプリを閉じるとき']])
             finally:
                 for worker in workers:
                     worker.finish()

@@ -592,7 +592,7 @@ class AuthHoldAppTests(unittest.TestCase):
         env['refresh_bulk_rows']()
         clock[0] = 900
         env['refresh_bulk_rows']()
-        env['schedule_outputs'].assert_called_once_with(backup=True)
+        env['schedule_outputs'].assert_called_once_with(reason='人間認証待ち', backup=True)
         [line] = self.written(env)
         self.assertTrue(line.startswith('幸町・上が人間認証待ちのまま5分たちました。保存済みの分を先に'))
         self.assertIn('週表・日次学習はこの窓が閉じるまで待ちます', line)

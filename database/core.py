@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from file_io import atomic_copy, atomic_writer, retry_while_shared
+from output_log import OutputMetrics, record_output
 import input_versions
 
 from setting_estimate import candidate_label, estimate_setting
@@ -23,7 +24,7 @@ VERSION = '2026-09-29-v12'
 # 翌日候補・固定済みの検証・監査は VERSION（v12）のまま（same_day を渡さない）。
 NEW_MACHINE_SCORING_VERSION = '2026-11-03-v13'
 MIN_REFERENCE_ROWS = 20  # Initial operational default, not statistical confidence.
-OBSERVATION_KEEP_DAYS = 30  # How long the write log keeps its lines (it is never read by the app).
+OBSERVATION_KEEP_DAYS = 7  # How long the write log keeps its lines (it is never read by the app).
 HISTORY_REPORT_DAYS = 14    # How many of the most recent dates the history page draws.
 # Descriptive daily score. No setting probabilities or next-day win prediction.
 # The same policy is implemented in database_android/lib/scoring.dart.
@@ -1529,7 +1530,7 @@ def snapshot_store(path, order=None):
 def backup_from_snapshot(db_path, data_dir, *, notices=None, bulk_window_id=None):
     """共有編集は本体へ取り込み、バックアップは同じ時点の写しから書く（自動出力 output_worker と同じ順番）。"""
     if bulk_window_id is not None:
-        from backup_status import output_lock, read_status
+        from backup_status import output_lock
         from meruhen_bulk_registry import BulkRegistry
         import time
         registry = BulkRegistry(Path(data_dir) / 'meruhen-bulk')
@@ -1541,24 +1542,33 @@ def backup_from_snapshot(db_path, data_dir, *, notices=None, bulk_window_id=None
                 if pending or epoch == completed:
                     return None
                 if not launching:
-                    result = backup_from_snapshot(db_path, data_dir, notices=notices)
-                    status = read_status(data_dir, 'meruhen')
-                    if status.get('state') == 'success' or (status.get('state') == 'unavailable'
-                                                          and 'snapshot' in status.get('completed', ())):
+                    result, completed_full = _backup_from_snapshot(db_path, data_dir, notices, '一括取り込みの終わり')
+                    # 別プロセスの軽量出力が成功しても、この一括の全期間バックアップが済んだとは数えない。
+                    if completed_full:
                         registry.backup_done(epoch)
                     return result
             time.sleep(0.1)  # 全窓の起動予約が終わるまで。親が終了すれば次の確認で予約を解放する。
-    from contextlib import closing
-    try:
-        with closing(Store(db_path)) as source:
-            sync_shared_history(source, data_dir, notices)
-    except (OSError, sqlite3.Error) as error:
-        import error_log
-        error_log.record(data_dir, 'backup.shared_import', error)
-        if notices is not None:
-            notices.append(f'共有のイベント履歴を取り込めませんでした（元の記録は保持）：{error}')
-    with snapshot_store(db_path, order=(data_dir, 'meruhen')) as store:
-        return auto_backup(store, data_dir, notices=notices, import_shared=False)
+    result, _ = _backup_from_snapshot(db_path, data_dir, notices, '取り込み窓を閉じたあと')
+    return result
+
+
+def _backup_from_snapshot(db_path, data_dir, notices, reason):
+    from contextlib import ExitStack, closing
+
+    with record_output(data_dir, [reason]) as metrics, ExitStack() as stack:
+        try:
+            with metrics.stage('meruhen_shared_import'), closing(Store(db_path)) as source:
+                sync_shared_history(source, data_dir, notices)
+        except (OSError, sqlite3.Error) as error:
+            import error_log
+            error_log.record(data_dir, 'backup.shared_import', error)
+            if notices is not None:
+                notices.append(f'共有のイベント履歴を取り込めませんでした（元の記録は保持）：{error}')
+        with metrics.stage('meruhen_sqlite_snapshot') as written:
+            store = stack.enter_context(snapshot_store(db_path, order=(data_dir, 'meruhen')))
+            written(store.path)
+        result = auto_backup(store, data_dir, notices=notices, import_shared=False, metrics=metrics)
+        return result, metrics.full_backup_completed
 
 
 def export_backup(store, path, location=None, day=None, since=None, *, stats=None, mark_recovery=False):
@@ -2065,41 +2075,53 @@ def restore_backup(store, path):
     return dict(plan, forced=forced)
 
 
-def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=True):
+def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=True, full=True, metrics=None):
     from backup_status import BackupStatus, output_turn
+    metrics = OutputMetrics() if metrics is None else metrics
     status = BackupStatus(data_dir, 'meruhen', load_settings(data_dir).get('sync_dir'))
+    publish_shared = True
     try:
         names = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'}
         status.stores = [dict(name=names.get(place, place), day=day, count=count)
                          for place, day, count in store.db.execute(
                              'SELECT store, MAX(day), COUNT(*) FROM days GROUP BY store')]
         # 写し（snapshot_store の order 付き）は写しの番号、本体をそのまま読むときは今の番号で順番を取る。
-        # もっと新しい写しからの出力がもう始まっていれば、何も書かずに戻る（状態の記録も変えない）。
+        # 全期間と軽い出力それぞれで、より新しい写しからすでに始まった書き出しを上書きしない。
         status.step = '書き出しの順番待ち'
-        with output_turn(data_dir, 'meruhen', getattr(store, 'output_ticket', None)) as fresh:
-            if not fresh:
+        with output_turn(data_dir, 'meruhen', getattr(store, 'output_ticket', None), full=full) as (publish_shared, publish_full):
+            if not (publish_shared or publish_full):
+                metrics.results['meruhen'] = 'superseded'
                 folder = resolve_sync_dir(data_dir)
                 return Path(folder) / AUTO_BACKUP_NAME if folder else None
             result = _auto_backup(store, data_dir, strict=strict, notices=notices,
-                                  import_shared=import_shared, status=status)
-        if not status.folder or not Path(status.folder).is_dir():
-            state, message = 'unavailable', ('同期フォルダ未設定' if not status.folder else
-                                             '同期フォルダが見つかりません。ドライブ・接続を確認してください。')
-        elif result is None:
-            state, message = 'failed', '\n'.join(status.problems)
-        elif status.problems:
-            state, message = 'partial', '\n'.join(status.problems)
-        else:
-            state, message = 'success', ''
+                                  import_shared=import_shared, status=status, metrics=metrics,
+                                  publish_shared=publish_shared, publish_full=publish_full)
+            if not status.folder or not Path(status.folder).is_dir():
+                state, message = 'unavailable', ('同期フォルダ未設定' if not status.folder else
+                                                 '同期フォルダが見つかりません。ドライブ・接続を確認してください。')
+            elif result is None:
+                state, message = 'failed', '\n'.join(status.problems)
+            elif status.problems:
+                state, message = 'partial', '\n'.join(status.problems)
+            else:
+                state, message = 'success', ''
+            saved = status.finish(state, message, keep_stores=not publish_shared)
     except Exception as error:
-        status.finish('failed', f'{status.step}：{error}')
+        metrics.results['meruhen'] = 'failed'
+        status.finish('failed', f'{status.step}：{error}', keep_stores=not publish_shared)
         raise
-    if not status.finish(state, message) and notices is not None:
+    metrics.results['meruhen'] = state
+    metrics.full_backup_completed = publish_full and (
+        (state == 'success' and 'backup' in status.completed)
+        or (state == 'unavailable' and 'snapshot' in status.completed)
+    )
+    if not saved and notices is not None:
         notices.append('書き出し結果の記録を保存できませんでした。共有フォルダのファイルを確認してください。')
     return result
 
 
-def _auto_backup(store, data_dir, *, strict, notices, import_shared, status):
+def _auto_backup(store, data_dir, *, strict, notices, import_shared, status, metrics,
+                 publish_shared, publish_full):
     """Refresh backups after data changed; strict=True reports output failures.
 
     Also writes today's dated backup (see ``snapshot_backup``). The shared-folder
@@ -2111,22 +2133,25 @@ def _auto_backup(store, data_dir, *, strict, notices, import_shared, status):
         sync_shared_history(store, data_dir, notices)
     snapshot = None
     unreadable = 0
-    try:
-        status.step = '日別バックアップ'
-        stats = {}
-        snapshot = snapshot_backup(store, data_dir, stats=stats)
-        unreadable = stats.get('unreadable', 0)
-        if unreadable:
-            # 読めない記録を含む書き出しで、正常な控え（日別・全期間）を置き換えない（レビュー2）。
-            status.problems.append(unreadable_message(unreadable, snapshot))
-            if notices is not None:
-                notices.append(unreadable_message(unreadable, snapshot))
-        else:
-            status.done('snapshot')
-    except (OSError, ValueError) as error:
-        status.problems.append(f'日別バックアップ：{error}')
-        if strict:
-            raise
+    if publish_full:
+        try:
+            status.step = '日別バックアップ'
+            stats = {}
+            with metrics.stage('meruhen_dated_backup') as written:
+                snapshot = snapshot_backup(store, data_dir, stats=stats)
+                written(snapshot, shared=snapshot.parent.parent != Path(data_dir))
+            unreadable = stats.get('unreadable', 0)
+            if unreadable:
+                # 読めない記録を含む書き出しで、正常な控え（日別・全期間）を置き換えない（レビュー2）。
+                status.problems.append(unreadable_message(unreadable, snapshot))
+                if notices is not None:
+                    notices.append(unreadable_message(unreadable, snapshot))
+            else:
+                status.done('snapshot')
+        except (OSError, ValueError) as error:
+            status.problems.append(f'日別バックアップ：{error}')
+            if strict:
+                raise
     folder = resolve_sync_dir(data_dir)
     configured = load_settings(data_dir).get('sync_dir')
     status.folder = str(folder) if folder else configured
@@ -2135,29 +2160,36 @@ def _auto_backup(store, data_dir, *, strict, notices, import_shared, status):
             status.problems.append(f'{configured} には別の同期フォルダの目印があるため書き出しませんでした'
                                    '（もう一方のアカウントのドライブの可能性）。「同期フォルダを指定」で選び直してください。')
         return None
-    try:
-        status.step = '全期間バックアップの共有フォルダへの書き出し'
-        path = Path(folder) / AUTO_BACKUP_NAME
-        if unreadable:
-            pass  # 前回の正常な全期間バックアップを残す（救出用は日別の控えの場所に書いた）
-        elif snapshot is not None:
-            # 同じ内容なので、全データを2回書き出さず、書き出した1つを複製する。
-            atomic_copy(snapshot, path)
-            status.done('backup')
-        else:
-            rescue = Path(folder) / RESCUE_BACKUP_NAME
-            count = export_backup_or_rescue(store, path, rescue)
-            if count:
-                status.problems.append(unreadable_message(count, rescue))
-                if notices is not None:
-                    notices.append(unreadable_message(count, rescue))
-            else:
-                status.done('backup')
-    except OSError as error:
-        status.problems.append(f'{status.step}：{error}')
-        if strict:
-            raise
-        return None
+    path = Path(folder) / (AUTO_BACKUP_NAME if publish_full else VIEWER_FILE_NAME)
+    if publish_full and not unreadable:
+        try:
+            status.step = '全期間バックアップの共有フォルダへの書き出し'
+            with metrics.stage('meruhen_full_backup') as written:
+                if snapshot is not None:
+                    # 同じ内容なので、全データを2回書き出さず、日別の控えを複製する。
+                    written(atomic_copy(snapshot, path), shared=True)
+                    status.done('backup')
+                else:
+                    rescue = Path(folder) / RESCUE_BACKUP_NAME
+                    count = export_backup_or_rescue(store, path, rescue)
+                    written(rescue if count else path, shared=True)
+                    if count:
+                        status.problems.append(unreadable_message(count, rescue))
+                        if notices is not None:
+                            notices.append(unreadable_message(count, rescue))
+                    else:
+                        status.done('backup')
+        except OSError as error:
+            status.problems.append(f'{status.step}：{error}')
+            if strict:
+                raise
+            return None
+    if publish_shared:
+        _write_meruhen_shared(store, data_dir, folder, strict, notices, status, metrics)
+    return path
+
+
+def _write_meruhen_shared(store, data_dir, folder, strict, notices, status, metrics):
     try:
         status.step = '閲覧用ファイルの共有フォルダへの書き出し'
         # 閲覧ページ用の軽いファイル。ローカルで書いてから同期フォルダへ複製する
@@ -2165,15 +2197,18 @@ def _auto_backup(store, data_dir, *, strict, notices, import_shared, status):
         # 店ごとのファイルを先に、見出しのファイルを最後に書く（Googleは見出しのファイルが変わったことで、
         # 新しい書き出しが届いたと知る）。
         too_big, exported_at = [], datetime.now().astimezone().isoformat()
-        for shop, name in VIEWER_STORE_FILE_NAMES.items():
-            local = Path(data_dir) / name
-            export_viewer(store, local, only_store=shop, exported_at=exported_at)
-            if local.stat().st_size > VIEWER_GOOGLE_LIMIT:
-                too_big.append(f'{STORE_NAMES[shop]}（{local.stat().st_size / 1048576:.1f}MiB）')
-            atomic_copy(local, Path(folder) / name)
-        local = Path(data_dir) / VIEWER_FILE_NAME
-        export_viewer(store, local, split_stores=list(VIEWER_STORE_FILE_NAMES), exported_at=exported_at)
-        atomic_copy(local, Path(folder) / VIEWER_FILE_NAME)
+        with metrics.stage('meruhen_viewer') as written:
+            for shop, name in VIEWER_STORE_FILE_NAMES.items():
+                local = Path(data_dir) / name
+                export_viewer(store, local, only_store=shop, exported_at=exported_at)
+                written(local)
+                if local.stat().st_size > VIEWER_GOOGLE_LIMIT:
+                    too_big.append(f'{STORE_NAMES[shop]}（{local.stat().st_size / 1048576:.1f}MiB）')
+                written(atomic_copy(local, Path(folder) / name), shared=True)
+            local = Path(data_dir) / VIEWER_FILE_NAME
+            export_viewer(store, local, split_stores=list(VIEWER_STORE_FILE_NAMES), exported_at=exported_at)
+            written(local)
+            written(atomic_copy(local, Path(folder) / VIEWER_FILE_NAME), shared=True)
         if too_big:
             # Googleはこの店の分を読めず、閲覧ページのその店の更新が止まる。書き出し自体は続ける。
             status.problems.append('閲覧用の書き出しが48MiBを超えました（Googleが読めません）：' + '、'.join(too_big))
@@ -2186,13 +2221,16 @@ def _auto_backup(store, data_dir, *, strict, notices, import_shared, status):
     try:
         status.step = 'イベント履歴の共有フォルダへの書き出し'
         from event_history_data import FILE_NAME, load_base, VARIETY_KEY, saiwaichou_base, clean_edits, empty_edits
-        clean, rejected = store.history_edits_status()
-        variety, variety_rejected = clean_edits(store.history_edits_raw().get(VARIETY_KEY, empty_edits()), saiwaichou_base())
-        if variety['weeks'] or variety['cells'] or variety['links'] or variety_rejected:
-            clean[VARIETY_KEY] = dict(variety, base=saiwaichou_base(), rejected=variety_rejected)
-        with atomic_writer(Path(folder) / FILE_NAME) as out:
-            json.dump(dict(clean, base=load_base(), rejected=rejected,
-                           updated_at=datetime.now().astimezone().isoformat()), out, ensure_ascii=False)
+        with metrics.stage('meruhen_event_history') as written:
+            clean, rejected = store.history_edits_status()
+            variety, variety_rejected = clean_edits(store.history_edits_raw().get(VARIETY_KEY, empty_edits()), saiwaichou_base())
+            if variety['weeks'] or variety['cells'] or variety['links'] or variety_rejected:
+                clean[VARIETY_KEY] = dict(variety, base=saiwaichou_base(), rejected=variety_rejected)
+            event_history = Path(folder) / FILE_NAME
+            with atomic_writer(event_history) as out:
+                json.dump(dict(clean, base=load_base(), rejected=rejected,
+                               updated_at=datetime.now().astimezone().isoformat()), out, ensure_ascii=False)
+            written(event_history, shared=True)
         status.done('history')
     except (OSError, ValueError) as error:
         status.problems.append(f'{status.step}：{error}')
@@ -2202,18 +2240,18 @@ def _auto_backup(store, data_dir, *, strict, notices, import_shared, status):
     # 先に書くと、ここでの失敗で閲覧用（iPhone版・共有ページ）の更新まで止まる（2026-10-18 確認）。
     try:
         status.step = 'Android用の直近7日分の書き出し'
-        if export_recent_backup(store, data_dir, folder) is not None:
-            status.done('recent')
+        with metrics.stage('meruhen_recent') as written:
+            if export_recent_backup(store, data_dir, folder, written=written) is not None:
+                status.done('recent')
     except (OSError, ValueError) as error:
         status.problems.append(f'{status.step}：{error}')
         if notices is not None:
             done = '全期間のバックアップと閲覧用は更新済みです。' if {'backup', 'viewer'} <= set(status.completed) else ''
             notices.append(f'Android用の直近7日分（{RECENT_BACKUP_NAME}）を書き出せませんでした（{error}）。'
                            f'{done}次の保存でもう一度書き出します。')
-    return path
 
 
-def export_recent_backup(store, data_dir, folder):
+def export_recent_backup(store, data_dir, folder, *, written=None):
     """直近 RECENT_BACKUP_DAYS 日分のバックアップを、ローカルで書いてから同期フォルダへ複製する
     （書きかけのファイルがDriveへ上がらないように）。
 
@@ -2225,10 +2263,15 @@ def export_recent_backup(store, data_dir, folder):
     local = Path(data_dir) / RECENT_BACKUP_NAME
     stats = {}
     export_backup(store, local, since=since, stats=stats, mark_recovery=True)
+    if written is not None:
+        written(local)
     if stats['unreadable']:
         # 読めない記録を含む直近版はAndroidが救出用として断るので、前回の正常な直近版を残す（レビュー2）。
         raise ValueError(f'読めない記録が{stats["unreadable"]}件あるため、前回の直近7日分をそのまま残しました')
-    return atomic_copy(local, Path(folder) / RECENT_BACKUP_NAME)
+    shared = atomic_copy(local, Path(folder) / RECENT_BACKUP_NAME)
+    if written is not None:
+        written(shared, shared=True)
+    return shared
 
 
 UNDO_NAME = 'last_save.json'

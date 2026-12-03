@@ -12,6 +12,8 @@ import error_log
 
 
 _ATOMIC_JSON_TEMP = re.compile(r'\..*\.json-[a-z0-9_]{8}\.tmp', re.DOTALL)
+TEMP_CLEANUP_RETRY_MS = 2 * 60_000
+TEMP_CLEANUP_INTERVAL_MS = 60 * 60_000
 
 # Windows では、別のスレッド・別の窓が読んでいる最中のファイルへ置き換えると PermissionError（WinError 5・32）になる。
 # 読む側はすぐ閉じるので、この秒数までは少しずつ待ってやり直す。設定（settings.json）を表で保存した瞬間に、裏の
@@ -67,7 +69,7 @@ def remove_stale_temp_files(folder, *, older_than=3600, now=None, log_dir=None):
                 try:
                     info = entry.stat(follow_symlinks=False)
                     if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
-                        os.unlink(entry.path)
+                        retry_while_shared(lambda: os.unlink(entry.path))
                         removed += 1
                 except FileNotFoundError:
                     # 別の窓が書き出しや片付けを終えた場合は数えない。
@@ -109,7 +111,7 @@ def start_export_temp_cleanup(data_dir, sync_folder):
     except OSError as error:
         error_log.record(data_dir, 'file_io.temp_cleanup.sync_folder', error)
         folder = None
-    result = {'removed': 0}
+    result = {'removed': 0, 'sync_available': folder is not None}
 
     def run():
         result['removed'] = cleanup_export_temp_files(data_dir, lambda _data_dir: folder)
@@ -117,6 +119,29 @@ def start_export_temp_cleanup(data_dir, sync_folder):
     thread = threading.Thread(target=run, name='export-temp-cleanup', daemon=True)
     thread.start()
     return thread, result
+
+
+def schedule_export_temp_cleanup(start, after, on_removed, closing):
+    """起動時に加え、起動後に同期フォルダが使えるようになった場合も片付ける。"""
+    def launch():
+        if closing():
+            return
+        thread, result = start()
+
+        def report():
+            if closing():
+                return
+            if thread.is_alive():
+                after(200, report)
+                return
+            if result['removed']:
+                on_removed(result['removed'])
+            interval = TEMP_CLEANUP_INTERVAL_MS if result['sync_available'] else TEMP_CLEANUP_RETRY_MS
+            after(interval, launch)
+
+        after(200, report)
+
+    launch()
 
 
 def write_notice(path, message):

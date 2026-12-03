@@ -21,7 +21,7 @@ import input_versions
 import pscube_import
 from event_calendar import PscubeEvents, open_event_calendar
 from event_history import open_event_history as show_event_history, auto_create_variety_weeks, auto_insert_faces
-from file_io import start_export_temp_cleanup
+from file_io import schedule_export_temp_cleanup, start_export_temp_cleanup
 from machine_list import build_machine_list_tab
 from variety_rainbow import build_variety_tab
 from output_worker import OutputWorker, refresh_outputs
@@ -432,6 +432,7 @@ def main():
     # (also relevant when an embedded caller opens and closes this UI repeatedly).
     import gc
     gc.collect()
+    meruhen_backup_on_close = (DATA_DIR / 'database.sqlite3').is_file()
     root = tk.Tk()
     root.title('database')
     root.geometry('920x780')
@@ -510,8 +511,10 @@ def main():
         elif output_worker.thread is not None and output_worker.thread.is_alive():
             output_poll[0] = root.after(50, poll_outputs)
 
-    def schedule_outputs(*, history=False, backup=False, pscube=False, done=None):
-        output_worker.request(history=history, backup=backup, pscube=pscube, done=done)
+    def schedule_outputs(*, reason, history=False, backup=False, pscube=False, done=None, full=False):
+        nonlocal meruhen_backup_on_close
+        output_worker.request(history=history, backup=backup, pscube=pscube, done=done, full=full, reason=reason)
+        meruhen_backup_on_close |= backup
         if output_poll[0] is None:
             output_poll[0] = root.after(50, poll_outputs)
 
@@ -542,11 +545,11 @@ def main():
                 pending_text.set('PC内に保存済み（同期フォルダ未設定）')
                 return
             rainbow_pending[0] = max(0, rainbow_pending[0] - count)
-            tell(f'🌈の付け外し{count}件を、閲覧・共有ページ用のファイルとバックアップに反映しました。\n')
+            tell(f'🌈の付け外し{count}件を、閲覧・共有ページ用のファイルと直近7日分のバックアップに反映しました。\n')
             if result.value['pending_marks']:
                 tell('未取り込み日の印はPCとバックアップに保存しています。Webへの反映は数値の取り込み後です。\n')
             show_pending()
-        schedule_outputs(backup=True, done=complete)
+        schedule_outputs(reason='🌈', backup=True, done=complete)
     refresh_variety = None
     refresh_machine_list = None
     # タブを開いたときに読み直す（取り込みで新しい日・入れ替えが入っていれば一覧が変わる）。離れるときは🌈をまとめて反映。
@@ -715,8 +718,7 @@ def main():
         try:
             changed = pull_shared_rainbow(db, folder)
             if changed:
-                schedule_outputs(backup=True)
-                schedule_outputs(history=True)
+                schedule_outputs(reason='共有の🌈を取り込み', backup=True, history=True)
         except Exception as exc:  # noqa: BLE001 - 取り込めなくても画面は動かす（次にまた試す）
             tell(f'iPhoneで付けた🌈を取り込めませんでした：{exc}\n')
             return 0
@@ -776,7 +778,7 @@ def main():
             try:
                 store.set_date_event(selected_day, None if selected == 'イベントなし' else selected)
                 # 閲覧ページ（Googleドライブ経由）とバックアップにも反映する。
-                schedule_outputs(pscube=True)
+                schedule_outputs(reason='イベント名を変更', pscube=True)
             except ValueError as error:
                 messagebox.showwarning('イベント名', str(error), parent=root)
             finally:
@@ -786,21 +788,19 @@ def main():
         db = Store(ROOT / 'data' / 'database.sqlite3')
         try:
             db.set_date_event(location, selected_day, None if selected == 'イベントなし' else selected)
-            schedule_outputs(backup=True)
-            schedule_outputs(history=True)
+            schedule_outputs(reason='イベント名を変更', backup=True, history=True)
         finally:
             db.close()
         refresh_event()
 
     def open_events_calendar():
         def changed(db):
-            schedule_outputs(backup=True)
-            schedule_outputs(history=True)
+            schedule_outputs(reason='イベントカレンダーを編集', backup=True, history=True)
             root.after(0, refresh_event)
 
         def pscube_changed(store):
             # 閲覧ページ（Googleドライブ経由）とバックアップにも反映する（イベント欄と同じ）。
-            schedule_outputs(pscube=True)
+            schedule_outputs(reason='イベントカレンダーを編集', pscube=True)
             root.after(0, refresh_event)
 
         pull_shared_events_now()
@@ -956,7 +956,7 @@ def main():
         def completed(result):
             shared_status.set_busy(False)
         try:
-            schedule_outputs(backup=meruhen, pscube=pscube, done=completed)
+            schedule_outputs(reason='手動で共有用ファイルを更新', backup=meruhen, pscube=pscube, done=completed, full=True)
         except Exception:
             shared_status.set_busy(False)
             raise
@@ -1195,7 +1195,7 @@ def main():
                         if bulk_window is not None:
                             epoch, completed, _, _ = bulk_launcher.registry.backup_state()
                             if epoch != completed:
-                                schedule_outputs(backup=True)
+                                schedule_outputs(reason='一括取り込みの終わり', backup=True, full=True)
                     if source == 'pscube':
                         deferred = forward_gate.flush()
                         if deferred is not None:
@@ -1280,7 +1280,7 @@ def main():
                 tell(f'幸町のバラエティの週表（{start}の週）は自動で作りませんでした：{reason}。'
                      '確かめてから「幸町のバラエティ履歴」の「バラエティの週表を作成」で作ってください。\n')
         if created or faces:
-            schedule_outputs(backup=True)
+            schedule_outputs(reason='顔文字・週表を自動更新', backup=True)
             changed = ({'saiwaichou'} if created else set()) | ({'nagamachiminami'} if faces else set())
             for child in root.winfo_children():
                 if getattr(child, 'history_store', None) in changed and hasattr(child, 'reload_history'):
@@ -1546,7 +1546,7 @@ def main():
                 logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・'
                               'Googleへ書き出します。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を済ませるか、'
                               '窓を閉じてください。\n')
-                schedule_outputs(backup=True)
+                schedule_outputs(reason='人間認証待ち', backup=True)
             else:
                 logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。前回の書き出しのあとに保存した分は'
                               '無いため、書き出しはしません。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を'
@@ -1619,7 +1619,7 @@ def main():
                 logbox.insert('end', 'サイトセブン：まだ書き出していない保存があり、取り込み中の窓も無いため、'
                               'PC本体でバックアップ・閲覧用ファイルを書き出します。\n')
                 logbox.see('end')
-                schedule_outputs(pscube=True, done=written)
+                schedule_outputs(reason='サイトセブンの窓を閉じたあと', pscube=True, done=written)
         watch_capture_window(process, 'サイトセブン', lambda: site777_browser.take_finished_message(DATA_DIR, window_id),
                              after_auto=lambda message: save_forward_after('サイトセブン', message),
                              take_stop=lambda: site777_browser.take_stop_message(DATA_DIR, window_id),
@@ -1672,7 +1672,7 @@ def main():
             if not db.rows(target, name, location):
                 return None
             output, results = report(db, target, name, ROOT / 'reports', location)
-            schedule_outputs(history=True)
+            schedule_outputs(reason='機種の結果を表示', history=True)
         finally:
             db.close()
         done = sum(row['score']['total'] is not None for row in results)
@@ -1749,8 +1749,7 @@ def main():
                 root.wait_window(dialog)
                 if dialog.selected:
                     db.save(dialog.selected)
-            schedule_outputs(history=True)
-            schedule_outputs(backup=True)
+            schedule_outputs(reason='バックアップを取り込み', history=True, backup=True)
         except Exception as exc:
             messagebox.showerror('取り込めません', str(exc), parent=root)
             return False
@@ -1839,7 +1838,7 @@ def main():
                 except (ValueError, TypeError, KeyError) as exc:
                     raise pscube_import.InvalidAndroidSyncFile(str(exc)) from exc
             summary = store.import_backup(source)
-            schedule_outputs(pscube=True)
+            schedule_outputs(reason='バックアップを取り込み', pscube=True)
         except Exception as exc:
             if background:
                 raise
@@ -1991,8 +1990,7 @@ def main():
         db = Store(DATA_DIR / 'database.sqlite3')
         try:
             result = restore_backup(db, chosen['path'])
-            schedule_outputs(history=True)
-            schedule_outputs(backup=True)
+            schedule_outputs(reason='日付付きバックアップから復元', history=True, backup=True)
         except Exception as exc:
             messagebox.showerror('戻せません', str(exc), parent=root)
             return
@@ -2060,7 +2058,7 @@ def main():
         try:
             changed, _conflicts, rejected, _skipped = pull_shared_history(db, resolve_sync_dir(DATA_DIR))
             if changed:
-                schedule_outputs(backup=True)
+                schedule_outputs(reason='共有のイベント履歴を取り込み', backup=True)
                 tell(f'共有のイベント履歴を{changed}件取り込みました。\n')
             if rejected:
                 tell(f'共有のイベント履歴は形式が合わない編集{rejected}件を反映していません。\n')
@@ -2087,7 +2085,8 @@ def main():
             notebook.select(tab_results)
             open_result()
         show_event_history(root, open_machine, db_path=DATA_DIR / 'database.sqlite3',
-                           on_changed=lambda: schedule_outputs(backup=True), location=location)
+                           on_changed=lambda: schedule_outputs(reason='顔文字・週表・イベント履歴を編集',
+                                                               backup=True), location=location)
 
     def open_history():
         if current_location() == PSCUBE_KEY:
@@ -2100,7 +2099,7 @@ def main():
             # 開く前に閉じた場合は作っていない（閉じる途中は作らない）。
             if not result.error and result.value.get('history'):
                 os.startfile(result.value['history'])
-        schedule_outputs(history=True, done=open_completed)
+        schedule_outputs(reason='PCの過去の記録を表示', history=True, done=open_completed)
 
     def open_pachinko():
         from pachinko_report import build_report
@@ -2143,8 +2142,7 @@ def main():
                     return
                 db.delete(location, target, name, rack)
                 remaining = db.rows(target, name, location)
-                schedule_outputs(history=True)
-                schedule_outputs(backup=True)
+                schedule_outputs(reason='台の記録を削除', history=True, backup=True)
             finally:
                 db.close()
             refresh_days()
@@ -2234,8 +2232,7 @@ def main():
             db = Store(DATA_DIR / 'database.sqlite3')
             try:
                 deleted = delete_records(db, DATA_DIR, target, scope['location'], scope['machine'], defer_outputs=True)
-                schedule_outputs(backup=True)
-                schedule_outputs(history=True)
+                schedule_outputs(reason='台の記録をまとめて削除', history=True, backup=True)
             finally:
                 db.close()
             refresh_days()
@@ -2299,8 +2296,7 @@ def main():
                 if 'value' not in selected:
                     return
                 db.set_confirmed_setting(location, target, name, rack, selected['value'])
-                schedule_outputs(history=True)
-                schedule_outputs(backup=True)
+                schedule_outputs(reason='台の設定情報を更新', history=True, backup=True)
             finally:
                 db.close()
             make_report(location, name, target)
@@ -2324,8 +2320,7 @@ def main():
         db = Store(DATA_DIR / 'database.sqlite3')
         try:
             label = undo_last_save(db, DATA_DIR, defer_outputs=True)
-            schedule_outputs(backup=True)
-            schedule_outputs(history=True)
+            schedule_outputs(reason='直前の保存・削除を取り消し', backup=True, history=True)
         except ValueError as exc:
             messagebox.showinfo('取り消せません', str(exc), parent=root)
             return
@@ -2578,15 +2573,12 @@ def main():
 
     # 同期フォルダの場所はここ（表）で調べてから裏の片付けへ渡す。裏で settings.json を開いている間に起動時の同期が
     # 設定を保存すると、Windows では「アクセス拒否」で失敗した（2026-12-03 CI 46998078245）。
-    temp_cleanup, temp_cleanup_result = start_export_temp_cleanup(DATA_DIR, pscube_import.sync_folder)
-
-    def report_temp_cleanup():
-        if temp_cleanup.is_alive():
-            root.after(200, report_temp_cleanup)
-        elif temp_cleanup_result['removed']:
-            tell(f'書き出しの途中で残った一時ファイルを{temp_cleanup_result["removed"]}個片付けました。\n')
-
-    root.after(200, report_temp_cleanup)
+    schedule_export_temp_cleanup(
+        lambda: start_export_temp_cleanup(DATA_DIR, pscube_import.sync_folder),
+        root.after,
+        lambda count: tell(f'書き出しの途中で残った一時ファイルを{count}個片付けました。\n'),
+        closing=lambda: closing[0],
+    )
     root.after(0, refresh_bulk_rows)  # 前の親画面に残った取り込み窓を、日次学習の起動時確認より先に引き継ぐ
     root.after(5_000, forward_on_start)
     root.after(5_000, daily_on_start)
@@ -2669,8 +2661,8 @@ def main():
                 child.flush_history()
         if rainbow_pending[0]:
             flush_rainbow()
-            # Marks added while an earlier output was running need one final snapshot.
-            schedule_outputs(backup=True)
+        if meruhen_backup_on_close and (DATA_DIR / 'database.sqlite3').is_file():
+            schedule_outputs(reason='PCアプリを閉じるとき', backup=True, full=True)
         closing[0] = True
         try:
             from daily_learning_runtime import trace

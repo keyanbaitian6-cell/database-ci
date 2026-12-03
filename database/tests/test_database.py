@@ -3,6 +3,8 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 from unittest.mock import patch
@@ -25,6 +27,20 @@ def row(day='2026-09-13', rack=128):
 
 
 class ScoringTests(unittest.TestCase):
+    def test_recording_a_save_prunes_only_write_observations_older_than_seven_days(self):
+        now = datetime.now().astimezone()
+        with tempfile.TemporaryDirectory() as folder, closing(Store(Path(folder) / 'database.sqlite3')) as db:
+            older = row('2026-08-01')
+            db.save([older])
+            stamps = [(now - timedelta(days=age)).isoformat() for age in (6, 8, 29)]
+            db.db.executemany('INSERT INTO observations(captured_at,payload) VALUES(?,?)',
+                              [(stamp, '{}') for stamp in stamps])
+            db.save([row('2026-12-03')])
+            kept = {stamp for (stamp,) in db.db.execute('SELECT captured_at FROM observations')}
+            self.assertTrue(stamps[0] in kept)
+            self.assertTrue(kept.isdisjoint(stamps[1:]))
+            self.assertEqual(len(db.rows(older['day'])), 1)
+
     def test_machine_name_token_from_extension(self):
         self.assertEqual(decode_machine_token('TOaIpuWbveS5meWlszVMOA'), 'L戦国乙女5L8')
         self.assertIsNone(decode_machine_token('%%%'))
