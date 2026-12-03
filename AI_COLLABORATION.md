@@ -825,3 +825,30 @@
 | 時間で区切る試験をなくす（中身は弱めない） | 済 | `hold_a_long_read(until)`・`hold(statement, until)`、`held` の確認を追加 |
 | 関係する試験 | 済 | `test_meruhen_db_busy.py` 13件 OK・`test_main_db_wal.py` 17件 OK、負荷をかけて30回 OK |
 | CI の Windows で通る | 未確認 | この送信の CI で確かめる |
+
+### 2026-12-04 Claude：本体DBの整理（①）を実データで実施、WAL に切り替え済み
+
+- 依頼：利用者がPCアプリを閉じた（「とじた」）。整理の前に、Python の処理が1つも動いていないこと（PCアプリ・取り込み窓なし）と、`data/` に `database.sqlite3` しか無い（`-journal`・`-wal` なし）ことを確かめた。
+- 実行：日本時間 07:38、リポジトリの最上位で `database\.venv\Scripts\python.exe database\compact_database.py`（版 `5a957b2`、スクリプトは `b124bb2`）。
+- 結果（スクリプトの表示）：
+  - 整理前 509.0MB（空き 99.5MB）→ 整理後 403.3MB（空き 0.0MB）、13.0秒。
+  - 整合性 ok。
+  - 行数は写しと同じ（app_state 7、candidate_snapshots 20,954、days 93,041、observations 55,663）。
+  - 書き込み方式 wal。
+- ファイルでも確かめた：`data/database.sqlite3` は 403,320,832 バイト。先頭の書き込み・読み込みの版の欄が 2・2（WAL）、ページ 98,467、空き 0。
+- 整理前の写し：`data/backups/database.pre-compact-20261204-073856.sqlite3`（508,968,960 バイト）。整理後のPCアプリ・一括取り込みに問題が無ければ、利用者の判断で消してよい（消すときはごみ箱へ）。
+- このあと：利用者が `start.cmd` でPCアプリを起動し直す。①〜⑥（Claude の WAL・Codex の②③④⑥）は、この起動から効く。
+  - ④により、起動後の最初の保存で7日より古い控えの行が消える。空いた分は、新しい保存で使い回される。
+  - 今夜の一括取り込みのあとに見るもの：
+    - `errors.log` の `meruhen.save.db_busy`・`db_busy_gave_up`・`unexpected`。
+    - Codex の②の記録 `data/output-runs.jsonl`（書き出しの回数・秒数・全期間バックアップを書いたか）。
+    - 日次学習の `run.log` の「原本を読みました」までの秒数（12/4 は18秒）。
+- CI：`5a957b2`（試験の直し）の CI は、送った時点で実行中。結果は未確認。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| ほかの処理が本体DBを使っていない | 済 | Python の処理なし（`Get-CimInstance Win32_Process`）、`-journal`・`-wal` なし |
+| 整理前の写しを残す | 済 | `data/backups/database.pre-compact-20261204-073856.sqlite3` 508,968,960 バイト |
+| 整理して小さくなる・整合性・行数 | 済 | 509.0→403.3MB、integrity_check ok、行数一致 |
+| WAL になっている | 済 | スクリプトの表示 wal、ファイル先頭の欄 2・2 |
+| 起動し直したあとの動き・今夜の一括取り込みでの効果 | 未確認 | 上の「今夜の一括取り込みのあとに見るもの」 |
