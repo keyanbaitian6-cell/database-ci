@@ -2640,7 +2640,7 @@ def _confirm_table(payload_path, db_path, reports_folder):
     if is_excluded_machine(payload.get('store'), machine):
         _write_advance_signal(f'{machine}は取り込みの対象外です。保存しませんでした。')
         return
-    store = Store(db_path, timeout=MERUHEN_DB_WAIT)
+    db = PatientStore(db_path)
     try:
         location = payload['store']
         saved_rows = [dict(store=location, kind_code=21, day=day, machine=machine,
@@ -2653,15 +2653,15 @@ def _confirm_table(payload_path, db_path, reports_folder):
                             detail_url=r.get('detail_url'))
                       for r in rows]
         data_dir = Path(db_path).parent
-        previous = store.payload_map([
-            (r['store'], r['day'], r['machine'], int(r['rack'])) for r in saved_rows
-        ])
-        store.save(saved_rows)
-        remember_for_undo(store, data_dir, f'{machine}の一覧{len(saved_rows)}台', saved_rows,
+        keys = [(r['store'], r['day'], r['machine'], int(r['rack'])) for r in saved_rows]
+        previous = db.run(lambda store: store.payload_map(keys))
+        db.run(lambda store: store.save(saved_rows))
+        remember_for_undo(db.store, data_dir, f'{machine}の一覧{len(saved_rows)}台', saved_rows,
                           previous=previous)
+        db.note_waits(f'{machine}の一覧{len(saved_rows)}台')
         import os
         if os.environ.get('DATABASE_CAPTURE_TABLES_ONLY') == '1':
-            warning = duplicate_warning(store, day, location, machine)
+            warning = db.run(lambda store: duplicate_warning(store, day, location, machine))
             message = f'{len(saved_rows)}台の表を保存しました。グラフを省略して次の機種を探します。'
             _write_advance_signal(' '.join(p for p in (message, warning) if p),
                                   next_url=machine_list_url(location, day, after=machine),
@@ -2676,7 +2676,7 @@ def _confirm_table(payload_path, db_path, reports_folder):
         # so the browser's own status line is enough feedback. It also moves
         # straight on to the first rack that still lacks a graph.
         rack_scope = [int(r['rack']) for r in rows]
-        step = _next_step(store, day, machine, location, None, rack_scope=rack_scope)
+        step = db.run(lambda store: _next_step(store, day, machine, location, None, rack_scope=rack_scope))
         head = f'{len(saved_rows)}台を保存しました。'
         no_hit = sum(1 for r in saved_rows if no_hits(r))
         if no_hit:
@@ -2685,17 +2685,16 @@ def _confirm_table(payload_path, db_path, reports_folder):
             head += f"最初の未取り込み台へ移動します。{step['text']}"
         else:
             head += step['text']
-        warning = duplicate_warning(store, day, location, machine)
+        warning = db.run(lambda store: duplicate_warning(store, day, location, machine))
         _write_advance_signal(' '.join(part for part in (head, warning) if part),
                               next_url=step['url'], rack_scope=rack_scope,
                               rack_scope_identity=dict(store=location, day=day, machine=machine))
     except Exception as exc:  # noqa: BLE001
         import traceback
         traceback.print_exc()
-        error_log.record(Path(db_path).parent, 'meruhen.save.unexpected', exc)
-        messagebox.showerror('予期しないエラー', f'{exc.__class__.__name__}: {exc}', parent=root.get())
+        _show_unexpected(messagebox, root, db_path, exc)
     finally:
-        store.close()
+        db.close()
 
 
 def _confirm_graph(payload_path, db_path, reports_folder):
@@ -2710,10 +2709,10 @@ def _confirm_graph(payload_path, db_path, reports_folder):
     if error:
         _show_error(messagebox, root, '取り込みできません', error, db_path, 'meruhen.save.graph')
         return
-    store = Store(db_path, timeout=MERUHEN_DB_WAIT)
+    db = PatientStore(db_path)
     try:
         try:
-            context = build_graph_context(payload, store)
+            context = db.run(lambda store: build_graph_context(payload, store))
         except (GraphExtractionError, ValueError) as exc:
             # スロットの一覧に無い台：取り込み済みの4円パチンコの台なら、パチンコの記録に足す（pachinko.py）。
             if pachinko.graph_target(payload, db_path) is not None:
@@ -2737,12 +2736,12 @@ def _confirm_graph(payload_path, db_path, reports_folder):
         row.update(stats)
         row['captured_at'] = now_stamp()
         data_dir = Path(db_path).parent
-        previous = store.payload_map([
-            (row['store'], row['day'], row['machine'], int(row['rack']))
-        ])
-        store.save([row])
-        remember_for_undo(store, data_dir, f"{context['rack']}番台のグラフ", [row],
+        key = (row['store'], row['day'], row['machine'], int(row['rack']))
+        previous = db.run(lambda store: store.payload_map([key]))
+        db.run(lambda store: store.save([row]))
+        remember_for_undo(db.store, data_dir, f"{context['rack']}番台のグラフ", [row],
                           previous=previous)
+        db.note_waits(f"{context['rack']}番台のグラフ")
         # 自動バックアップは内部ブラウザを閉じたときに1回だけ（run_session）。
         # No OK-click confirmation here on purpose -- with dozens of racks to
         # get through, a popup per rack was pure friction for a fact that
@@ -2752,24 +2751,24 @@ def _confirm_graph(payload_path, db_path, reports_folder):
         rack_scope = _clean_rack_scope(payload.get('rack_scope'))
         if rack_scope is None:
             rack_scope = [int(context['rack'])]
-        step = _next_step(store, context['day'], context['machine'], context['store'],
-                          context['rack'], rack_scope=rack_scope)
+        step = db.run(lambda store: _next_step(store, context['day'], context['machine'], context['store'],
+                                               context['rack'], rack_scope=rack_scope))
         direction = '上昇' if context['points'][-1][1] < context['baseline_y'] else '下降'
         saved = (f"{context['rack']}番台を保存しました"
                  f"（{context['games']}G・BIG{context['bb']}・REG{context['rb']}・終点{direction}）。")
         parts = [saved, step['text']]
-        if step['kind'] == 'machine_done' and day_fully_graphed(store, context['day']):
+        if step['kind'] == 'machine_done' and db.run(lambda store: day_fully_graphed(store, context['day'])):
             # ウィンドウは開かない。案内だけ出す（まとめはメイン画面から開く）。
             parts.append('この日の取り込み済みの台はすべて完了しました。')
-        parts.append(duplicate_warning(store, context['day'], context['store'], context['machine'], context['rack']))
+        parts.append(db.run(lambda store: duplicate_warning(
+            store, context['day'], context['store'], context['machine'], context['rack'])))
         _write_advance_signal(' '.join(part for part in parts if part), next_url=step['url'])
     except Exception as exc:  # noqa: BLE001
         import traceback
         traceback.print_exc()
-        error_log.record(Path(db_path).parent, 'meruhen.save.unexpected', exc)
-        messagebox.showerror('予期しないエラー', f'{exc.__class__.__name__}: {exc}', parent=root.get())
+        _show_unexpected(messagebox, root, db_path, exc)
     finally:
-        store.close()
+        db.close()
 
 
 def _save_pachinko_graph(payload, db_path, root, messagebox):
@@ -2794,7 +2793,90 @@ def _save_pachinko_graph(payload, db_path, root, messagebox):
 # バックアップ〔約509MBの写し〕や日次学習の写しと保存が重なり、database is locked で保存に失敗して自動取り込みが止まった
 # 記録がある：errors.log の 11/12 0:01・11/21 7:40）。
 MERUHEN_DB_WAIT = 10.0
+# 本体DBが使用中で10秒待っても書けないときは、ダイアログで止めずに、少し待って同じ手順だけをやり直す。全体でこの秒数まで
+# （2026-12-04 利用者「Aで、大量同時取込にも対応させてね」）。6窓の同時取り込み中に、書き出しが約509MBの本体DBを一度に写す
+# 間や日次学習の確認と重なり、10秒では足りず保存が止まった（errors.log 12/4 0:30:14・0:39:21・0:39:57）。
+# 窓どうしが同じ間合いでぶつかり続けないよう、やり直すまでの秒数はばらつかせる。
+MERUHEN_DB_BUSY_LIMIT = 300.0
 FINISHED_NAME = 'meruhen-capture-finished.json'
+
+
+def db_busy(error) -> bool:
+    """SQLite の「使用中」（database is locked・busy）の失敗か。"""
+    import sqlite3
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    code = getattr(error, 'sqlite_errorcode', None)
+    if isinstance(code, int):
+        return code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    text = str(error).lower()
+    return 'locked' in text or 'busy' in text
+
+
+class PatientStore:
+    """保存の処理の間だけ本体DBを開いておく。使用中で失敗したら閉じ、少し待って開き直し、その手順だけをやり直す。
+
+    手順は1つずつ ``run`` に渡す（前の値を読む・保存する・次の台を探す）。保存が済んだあとに次の台を探すのが失敗しても、
+    保存をやり直さない。取り消し用の控えは、最初に読んだ前の値のまま書く。"""
+
+    def __init__(self, db_path, *, limit=None, sleep=None, clock=monotonic, pause=None):
+        import random
+        import time
+        self.db_path = db_path
+        self.limit = MERUHEN_DB_BUSY_LIMIT if limit is None else limit
+        self._sleep = time.sleep if sleep is None else sleep
+        self._clock = clock
+        self._pause = random.uniform if pause is None else pause
+        self._started = clock()
+        self.store = None
+        self.waits = 0
+
+    def run(self, action):
+        while True:
+            try:
+                if self.store is None:
+                    self.store = Store(self.db_path, timeout=MERUHEN_DB_WAIT)
+                return action(self.store)
+            except Exception as error:
+                if not db_busy(error):
+                    raise
+                self.close()
+                left = self.limit - (self._clock() - self._started)
+                if left <= 0:
+                    raise
+                self.waits += 1
+                # 1〜2秒から、やり直すほど長く（最大1〜6秒）。窓ごとにばらつく。
+                self._sleep(max(0.0, min(left, self._pause(1.0, 1.0 + min(self.waits, 5)))))
+
+    def elapsed(self):
+        return self._clock() - self._started
+
+    def note_waits(self, what):
+        if self.waits:
+            error_log.note(Path(self.db_path).parent, 'meruhen.save.db_busy',
+                           f'{what}：本体DBが使用中のため{self.waits}回やり直し、{self.elapsed():.0f}秒後に保存しました')
+
+    def close(self):
+        store, self.store = self.store, None
+        if store is not None:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 - 失敗した接続を閉じるだけ
+                pass
+
+
+def _show_unexpected(messagebox, root, db_path, exc):
+    """保存の確認画面の最後の手段。使用中のまま待ちきれなかったときは、そうと分かる文で出す。"""
+    if db_busy(exc):
+        error_log.record(Path(db_path).parent, 'meruhen.save.db_busy_gave_up', exc)
+        minutes = round(MERUHEN_DB_BUSY_LIMIT / 60)
+        messagebox.showerror('保存できませんでした', (
+            f'本体DBがほかの処理で{minutes}分使われたままで、この台を保存できませんでした（{exc}）。\n'
+            'それまでに保存した分はそのまま残っています。自動取り込みを始め直すと、この台から取り直します。'),
+            parent=root.get())
+        return
+    error_log.record(Path(db_path).parent, 'meruhen.save.unexpected', exc)
+    messagebox.showerror('予期しないエラー', f'{exc.__class__.__name__}: {exc}', parent=root.get())
 
 
 def clean_window_id(window_id) -> str | None:

@@ -650,3 +650,28 @@
 - 原因（推定。ロックを持っていた処理は記録に残っていない）：別の処理が本体DBを10秒より長く使っていた。候補は、①書き出しの前に本体DBを丸ごと一時フォルダへ写す処理（`output_worker.snapshot_store` の `source.backup(destination)`。1回で全体を写すので、その間は書き込みが待たされる）。00:40:15〜00:40:33 と 00:43:56〜00:44:12 に書き出しが済んでいる。②日次学習の定期確認（00:30:01〜00:30:16）。00:30:14 の1回目はこの間。
 - 12/3 の設定ファイルの直し（`5fc67b8`、settings.json の置き換えのやり直し）とは別の件（こちらは本体DBの SQLite のロック）。
 - 直し方の案（利用者の判断待ち、未着手）：A. 取り込み窓の保存で、DBが使用中のときはダイアログを出して止めずに、しばらく待って保存をやり直す。B. 書き出しの写しで本体DBを長く掴まない（WAL に替える等。影響が広い）。
+
+### 2026-12-04 Claude：メルヘンの保存で本体DBが使用中なら、止めずに待ってやり直す（案A）
+
+- 依頼：上の節（「database is locked」の調べ）の案Aに、利用者「Aで、大量同時取込にも対応させてね」（案Bの欠点を聞いたうえで）。基準は手元・正本とも `3143f40`。対象サイトに接続していない。本体DB・`journal.sqlite3` は開いていない。
+- **PCアプリを `start.cmd` で起動し直してから効く**（取り込み窓は PCアプリから開くたびに新しいコードで動く）。
+- 変更（`database/browser_import.py`）：
+  - `PatientStore`：表・グラフの保存の処理（`_confirm_table`・`_confirm_graph`）で、本体DBを使う手順（前の値を読む・保存する・次の台を探す・重複の確認）を1つずつやり直せるようにした。「使用中」（`database is locked`・busy。`db_busy`）で失敗したら、その接続を閉じ、少し待って開き直し、その手順だけをやり直す。保存が済んだあとに次の台を探すのが失敗しても、保存はやり直さない。取り消し用の控え（`last_save.json`）は、最初に読んだ「保存する前の値」で書く。
+  - 1回の待ちは今までどおり `MERUHEN_DB_WAIT`（10秒、2026-11-24 利用者「保存の待ちは10秒」を変えていない）。やり直すのは全体で `MERUHEN_DB_BUSY_LIMIT`（5分）まで。
+  - 大量同時取り込み向け：やり直すまでの間を窓ごとにばらつかせる（1〜2秒から、やり直すほど長く、最大1〜6秒）。窓どうしが同じ間合いでぶつかり続けない。失敗した書き込みはすぐ取り消して鍵を手放すので、待っている間に別の窓の読み込み・保存が通る。
+  - 待って保存できたときは `errors.log` に `meruhen.save.db_busy`（何回やり直し、何秒後に保存したか）を1行残す（どのくらい起きているかを後で見るため）。
+  - 5分待っても使用中のままなら、今までどおりダイアログで止める（最後の手段）。文は「本体DBがほかの処理で5分使われたままで、この台を保存できませんでした…自動取り込みを始め直すと、この台から取り直します」、記録は `meruhen.save.db_busy_gave_up`。使用中以外の失敗は今までどおり「予期しないエラー」（`meruhen.save.unexpected`）。
+  - 変えていないもの：窓の中で次の機種・台を選ぶときの読み込み（`next_ungraphed_rack`・`_next_unimported_machine` など8か所、10秒待ち）、4円パチンコの保存（別のDB）、書き出しの写しの取り方（案B）。サイトへのアクセスは変わらない。
+- 既存の試験 `test_meruhen_close.MeruhenDbWaitTests.test_every_store_in_the_meruhen_window_waits_ten_seconds` は、保存の2か所が `PatientStore` を通るようになったので、`Store(` の数の下限を10→9にし、その代わりに「`PatientStore` が10秒待ちで開く」「保存の2か所が `PatientStore(db_path)` を通る」を足した（10秒待ちを確かめる意図は同じ）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 使用中のときダイアログを出さずに待って保存する | 済 | `test_meruhen_db_busy.py` `test_graph_waits_for_the_long_read_and_saves_once_with_the_right_undo`（実際の SQLite で別の接続が読み取りの鍵を1秒持つ間にグラフを保存。待ちを0.2秒に縮めて再現） |
+| 大量同時取り込み（6窓が同時に保存、その間に長い読み取り） | 済 | `test_six_windows_saving_at_once_during_a_long_read_all_succeed`（6スレッドが別々の接続で保存、読み取りの鍵を1.5秒。6台とも保存され、全窓が1回以上やり直した） |
+| 保存のあとの失敗で二重に保存しない・取り消しの控えが正しい | 済 | `test_a_busy_lookup_after_the_save_does_not_save_twice`、上の試験の `last_save.json` の確認 |
+| やり直しを外すと落ちる（試験が再現している） | 済 | 待ちの上限を0秒にすると、実際の SQLite の3件がすべて落ちた |
+| 1回の待ち10秒・全体5分・待つ間のばらつき・使用中以外はすぐ止める・待ちきれないときの文 | 済 | `PatientStoreTests` 6件、`DbBusyTests` 2件、`GiveUpMessageTests` 1件、`SaveProcessesUsePatientStoreTests` 1件 |
+| 関係する試験 | 済 | `discover -p "test_meruhen*.py"` 161件 OK、`test_database.py` 103件 OK |
+| PC全試験 | 済（1,398件 OK、約345秒） | `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（UTCとの差 +09:00 を実測） |
+| 実際の6窓の取り込み | 未確認 | 次の晩の一括取り込みで、`errors.log` の `meruhen.save.db_busy`（待って保存できた）・`meruhen.save.db_busy_gave_up`・`meruhen.save.unexpected` の回数と、窓が「中断」にならないかを見る |
+| 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |

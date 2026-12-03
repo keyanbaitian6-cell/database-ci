@@ -158,8 +158,11 @@ class MeruhenDbWaitTests(unittest.TestCase):
         self.assertEqual(browser_import.MERUHEN_DB_WAIT, 10.0)
         source = Path(browser_import.__file__).read_text(encoding='utf-8')
         opens = re.findall(r'\bStore\(([^)]*)\)', source)
-        self.assertGreaterEqual(len(opens), 10)
+        # 表・グラフの保存の2か所は、2026-12-04 から PatientStore（中で Store(..., timeout=MERUHEN_DB_WAIT) を開く）を通す。
+        self.assertGreaterEqual(len(opens), 9)
         self.assertTrue(all('timeout=MERUHEN_DB_WAIT' in args for args in opens), opens)
+        self.assertIn('Store(self.db_path, timeout=MERUHEN_DB_WAIT)', source)
+        self.assertEqual(source.count('PatientStore(db_path)'), 2)
 
     def test_store_timeout_waits_for_another_writer(self):
         import sqlite3
