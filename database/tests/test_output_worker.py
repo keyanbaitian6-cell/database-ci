@@ -65,6 +65,17 @@ class OutputWorkerTests(unittest.TestCase):
             self.assertEqual(json.loads(current.read_text(encoding='utf-8'))['reasons'], ['試験3'])
             self.assertEqual(json.loads(previous.read_text(encoding='utf-8'))['reasons'], ['試験2'])
 
+    def test_the_log_marks_an_output_failure_reported_without_an_exception(self):
+        from output_log import FILE_NAME, record_output
+
+        with tempfile.TemporaryDirectory() as directory:
+            with record_output(directory, ['取り込み窓を閉じたあと']) as metrics:
+                with metrics.stage('meruhen_full_backup'):
+                    metrics.results['meruhen'] = 'failed'
+            entry = json.loads((Path(directory) / FILE_NAME).read_text(encoding='utf-8'))
+            self.assertTrue(entry['failed'])
+            self.assertEqual(entry['results'], {'meruhen': 'failed'})
+
     def test_backup_does_not_create_an_empty_database_when_source_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

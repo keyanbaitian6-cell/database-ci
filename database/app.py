@@ -545,7 +545,7 @@ def main():
                 pending_text.set('PC内に保存済み（同期フォルダ未設定）')
                 return
             rainbow_pending[0] = max(0, rainbow_pending[0] - count)
-            tell(f'🌈の付け外し{count}件を、閲覧・共有ページ用のファイルと直近7日分のバックアップに反映しました。\n')
+            tell(f'🌈の付け外し{count}件を保存し、閲覧・共有ページ用のファイルと直近7日分のバックアップを更新しました。\n')
             if result.value['pending_marks']:
                 tell('未取り込み日の印はPCとバックアップに保存しています。Webへの反映は数値の取り込み後です。\n')
             show_pending()

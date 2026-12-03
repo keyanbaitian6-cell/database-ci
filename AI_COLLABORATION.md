@@ -787,3 +787,17 @@
 | 整理の手順（写し・整合性・行数・WAL・使用中なら止める・空き不足なら何もしない） | 済 | `CompactTests` 3件 |
 | PC全試験 | 済（1,415件 OK、約333秒） | 作業コピーで `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（基準 `0affa07` ＋この変更） |
 | 実データの整理と、実際の一括取り込みでの効果 | 未確認 | 整理の結果（大きさ・整合性）と、次の晩の `errors.log` の `meruhen.save.db_busy` の回数・書き出しの秒数で見る |
+
+### 2026-12-04 Codex：②・③・④・⑥とWALの統合確認
+
+- 利用者の指示で Codex 実装 `5090112` に正本の Claude `f159fe7` をマージ（`a28d74e`）。共有記録の末尾は両担当の節を保持。作業前からの未コミット文書は元の差分のまま保持した。
+- ⑥の追跡：PCアプリの `database/data/daily-learning/run.log` に12/4 00:18:01 JST の起動記録。Google Drive の `DriveFS/Logs/parent.txt` と `drive_fs.txt` には 00:18:09 の再起動、00:18:12.709 の G: マウントがある（UTCの12/3 15:18台から換算、前夜のバックアップ状態も同期先は G:）。PCから最初の日次学習の依頼が出たのは00:18:06で、片付け先の解決と起動時の片付け開始は、その5秒タイマーを登録する前に行う。起動時の片付けがドライブ準備前に共有フォルダを飛ばした可能性が高い。当時の片付け結果そのものは記録されていない。
+- 統合したコードで下表を確認。最後に、終了時の🌈の案内を調整し、例外を出さずに失敗を返す出力も計測行の失敗に含め、関係する19件を再実行した。統合時の移行スクリプトは合成データで試験した。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 統合後 PC 全試験 | 済（1,421件、343.6秒） | Windows・`TZ=JST-9`・UTCとの差 +09:00を実測、`database/.venv/Scripts/python.exe -B -m unittest discover -s tests` |
+| 担当4件、WALとの組み合わせ | 済 | 統合後の関連PC試験204件、最後の表示文言・計測の失敗欄の変更後の関連PC試験19件 |
+| 実WebView2の窓終了、全期間書き出しと計測 | 済 | `tests/smoke_browser_lifecycle.py`、ローカルページ・一時DB・一時同期先で成功 |
+| 同期側の読み込みと関連ブラウザ画面 | 済 | `test_meruhen_cloud_sync.mjs`、`test_pscube_cloud_sync.mjs`、`test_meruhen_day_badges_browser.mjs`、`test_meruhen_start_positions_browser.mjs`、`test_site777_waiting_done.mjs` の計102件成功 |
+| 実際の同期フォルダで3ファイルが消えたか・通常運用の書き出し容量 | 未確認 | 稼働中のアプリ、実共有フォルダ、本体DBは操作していない |

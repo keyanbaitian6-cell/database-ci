@@ -54,7 +54,8 @@ def record_output(data_dir, reasons):
             for stage in metrics.stages.values():
                 stage['seconds'] = round(stage['seconds'], 3)
             _append(data_dir, dict(at=at, reasons=list(reasons), seconds=round(perf_counter() - started, 3),
-                                   failed=failed, results=metrics.results, stages=metrics.stages))
+                                   failed=failed or 'failed' in metrics.results.values(),
+                                   results=metrics.results, stages=metrics.stages))
 
 
 def _append(data_dir, entry):
