@@ -13,6 +13,24 @@ import error_log
 
 _ATOMIC_JSON_TEMP = re.compile(r'\..*\.json-[a-z0-9_]{8}\.tmp', re.DOTALL)
 
+# Windows では、別のスレッド・別の窓が読んでいる最中のファイルへ置き換えると PermissionError（WinError 5・32）になる。
+# 読む側はすぐ閉じるので、この秒数までは少しずつ待ってやり直す。設定（settings.json）を表で保存した瞬間に、裏の
+# 書き出し（database-output）が同じ設定を読んでいて保存が落ちた（2026-12-03 CI 46998078245）。
+SHARING_RETRY_SECONDS = 1.0
+_SHARING_RETRY_STEP = 0.02
+
+
+def retry_while_shared(action, seconds=None):
+    """``action()`` を、PermissionError の間だけ ``seconds`` 秒まで待ってやり直す。待ちきれなければその例外を出す。"""
+    deadline = time.monotonic() + (SHARING_RETRY_SECONDS if seconds is None else seconds)
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(_SHARING_RETRY_STEP)
+
 
 @contextmanager
 def atomic_writer(path, *, binary=False):
@@ -26,7 +44,7 @@ def atomic_writer(path, *, binary=False):
             out.flush()
             os.fsync(out.fileno())
         # Same-directory rename: a reader sees the previous or the complete new file.
-        os.replace(temporary, path)
+        retry_while_shared(lambda: os.replace(temporary, path))
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -76,6 +94,29 @@ def cleanup_export_temp_files(data_dir, sync_folder):
     if folder is not None and Path(folder) != Path(data_dir):
         removed += remove_stale_temp_files(folder, log_dir=data_dir)
     return removed
+
+
+def start_export_temp_cleanup(data_dir, sync_folder):
+    """PCの起動時の片付けを裏のスレッドで始め、(スレッド, 結果) を返す。結果['removed'] に削除数が入る。
+
+    同期フォルダの場所は、呼んだスレッド（表）で先に調べて渡す。調べるときに settings.json を開く（ドライブ文字が
+    変わっていれば書き直すこともある）ので、裏で調べると、同じ時に起動時の同期が設定を保存したとき、Windows では
+    開いているファイルを置き換えられず「アクセス拒否」で失敗した（2026-12-03 CI 46998078245、WinError 5）。
+    裏のスレッドは、直下の一時ファイルの名前と一覧の日時だけを見る（ほかのファイルは開かない）。"""
+    import threading
+    try:
+        folder = sync_folder(data_dir)
+    except OSError as error:
+        error_log.record(data_dir, 'file_io.temp_cleanup.sync_folder', error)
+        folder = None
+    result = {'removed': 0}
+
+    def run():
+        result['removed'] = cleanup_export_temp_files(data_dir, lambda _data_dir: folder)
+
+    thread = threading.Thread(target=run, name='export-temp-cleanup', daemon=True)
+    thread.start()
+    return thread, result
 
 
 def write_notice(path, message):

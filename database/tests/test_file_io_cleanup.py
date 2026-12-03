@@ -105,3 +105,80 @@ class TempCleanupTests(unittest.TestCase):
             self.assertEqual(cleanup_export_temp_files(data, lambda _: sync), 2)
         self.assertFalse(local.exists())
         self.assertFalse(shared.exists())
+
+
+class StartupCleanupThreadTests(unittest.TestCase):
+    """2026-12-03 CI 46998078245（Windows）：起動時の片付けのスレッドが同期フォルダを調べるときに settings.json を開き、
+    同じ時に起動時の同期が設定を保存して「アクセス拒否」（WinError 5）で失敗した。同期フォルダは表で調べて渡す。"""
+    NOW = TempCleanupTests.NOW
+    OLD_TEMP_NAME = TempCleanupTests.OLD_TEMP_NAME
+    setUp = TempCleanupTests.setUp
+    write_temp = TempCleanupTests.write_temp
+
+    def folders(self):
+        data, sync = self.folder / 'data', self.folder / 'sync'
+        data.mkdir()
+        sync.mkdir()
+        return data, sync
+
+    def test_sync_folder_is_looked_up_on_the_calling_thread_before_the_cleanup_thread_starts(self):
+        import threading
+        from file_io import start_export_temp_cleanup
+        data, sync = self.folders()
+        local = self.write_temp(f'data/{self.OLD_TEMP_NAME}')
+        shared = self.write_temp(f'sync/{self.OLD_TEMP_NAME}')
+        callers = []
+
+        def sync_folder(folder):
+            callers.append(threading.current_thread())
+            return sync
+
+        with patch('file_io.time.time', return_value=self.NOW):
+            thread, result = start_export_temp_cleanup(data, sync_folder)
+            thread.join(timeout=10)
+        self.assertEqual(callers, [threading.current_thread()], '裏のスレッドは同期フォルダ（settings.json）を調べない')
+        self.assertEqual(thread.name, 'export-temp-cleanup')
+        self.assertEqual(result['removed'], 2)
+        self.assertFalse(local.exists())
+        self.assertFalse(shared.exists())
+
+    def test_settings_can_be_saved_while_the_cleanup_thread_runs(self):
+        # 裏のスレッドが動いている間に、起動時の同期と同じく設定を保存できる（実際の sync_folder・save_settings で）。
+        import threading
+        import core
+        import file_io
+        import pscube_import
+        data, sync = self.folders()
+        core.save_settings(data, sync_dir=str(sync))
+        running, release = threading.Event(), threading.Event()
+        real_cleanup = file_io.cleanup_export_temp_files
+
+        def slow_cleanup(data_dir, sync_folder):
+            running.set()
+            release.wait(10)
+            return real_cleanup(data_dir, sync_folder)
+
+        with patch('file_io.cleanup_export_temp_files', slow_cleanup):
+            thread, _ = file_io.start_export_temp_cleanup(data, pscube_import.sync_folder)
+            self.assertTrue(running.wait(10))
+            core.save_settings(data, last_synced={'name': 'database-backup-auto.json', 'mtime': 1})
+            release.set()
+            thread.join(timeout=10)
+        self.assertEqual(core.load_settings(data)['last_synced']['mtime'], 1)
+
+    def test_a_failing_sync_folder_lookup_still_cleans_local_data(self):
+        from file_io import start_export_temp_cleanup
+        data, _ = self.folders()
+        local = self.write_temp(f'data/{self.OLD_TEMP_NAME}')
+        error = OSError('同期先を確かめられない')
+        with patch('file_io.time.time', return_value=self.NOW), patch('file_io.error_log.record') as record:
+            thread, result = start_export_temp_cleanup(data, Mock(side_effect=error))
+            thread.join(timeout=10)
+        record.assert_called_once_with(data, 'file_io.temp_cleanup.sync_folder', error)
+        self.assertEqual(result['removed'], 1)
+        self.assertFalse(local.exists())
+
+    def test_app_starts_the_cleanup_through_the_calling_thread_lookup(self):
+        source = (Path(__file__).resolve().parent.parent / 'app.py').read_text(encoding='utf-8')
+        self.assertIn('start_export_temp_cleanup(DATA_DIR, pscube_import.sync_folder)', source)
+        self.assertNotIn('cleanup_export_temp_files(', source, '裏のスレッドで同期フォルダを調べる呼び方に戻さない')

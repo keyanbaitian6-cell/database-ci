@@ -618,3 +618,25 @@
 - 気づき（直していない）：正本の前の送信 `ceb919b` のCI [46975857869](https://github.com/imakurudev-eng/database/actions/runs/46975857869) は `full` だけ失敗。原因は閲覧ページの画面試験 `test_viewer_event_history_browser` の時間切れ（`TimeoutError`）で、PCの2ジョブは成功していた。この作業とは別件で、再実行はしていない。
 - 利用者の報告（12/3 08:4x）：正本 `imakurudev-eng/database` の main へ、`a690539..8f96401`（`8c706c5` Gemini・`876d96e` Claude・`eec8ce4` Gemini・`8f96401` Codex）を日本時間 08:32 に `tools/push_ci.py` で1回送信済み。CI [46995514415](https://github.com/imakurudev-eng/database/actions/runs/46995514415) は `8f96401` で実行中（Claude も 08:39 に `gh run view` で in_progress を確認。結果は未確認）。共有カレンダー（`database-share`）は全体ゲート ALL PASSED のあと `5138efd`（版 `aa4cae406b9b`）で公開・Pages 46993480701・配信の照合まで済み（利用者の報告。Claude は確かめていない）。
 - この節の `d97a377`（弱点の直し）は `8f96401` の上の手元コミットで、まだ送っていない。利用者が「手元に残っている」と注意した `app.py`・`meruhen_bulk.py`・`site777_*.py` の差分は、すべて `d97a377` に入っている（作業コピーに Claude の未コミットの変更は無い）。
+
+### 2026-12-03 Claude：CI 46998078245 の Windows 失敗（設定の保存と、裏での設定の読み込みの競合）の直し
+
+- 依頼：利用者が正本のCI #170（`0ad77f3`、[46998078245](https://github.com/imakurudev-eng/database/actions/runs/46998078245)）の `pc (windows-latest)` の失敗の画面を見せて「これclaude？」→ Claude「送ったのは Claude、落ちた原因は起動時の片付け（Codex の `8f96401`）と設定の保存の競合」→ 直してよいかに利用者「はい」。基準は手元・正本とも `0ad77f3`。対象サイトに接続していない。本体DB・`journal.sqlite3` は開いていない。失敗したCIは再実行していない。
+- **原因**：Windows では、Python の `open` で開いている最中のファイルへ `os.replace` で置き換えると `PermissionError`（WinError 5「アクセスが拒否されました」）になる（`FILE_SHARE_DELETE` なしで開くため）。表（Tk のスレッド）が `settings.json` を保存した瞬間に、裏のスレッドが同じ `settings.json` を読んでいると、保存が落ちる。
+  - 裏で設定を読むのは2つ：①起動時の一時ファイルの片付け（`8f96401`）が同期フォルダの場所を調べるとき、②書き出しの裏の処理（`database-output`：`auto_backup`・`snapshot_backup`・`sync_shared_history` が `resolve_sync_dir` → `load_settings`）。
+  - 証拠：Tk の試験をまとめて流す `test_tk_threads` の中身（312件）を、`settings.json` を表以外で読む場所と保存の失敗を記録しながら流した（調査用の手元のスクリプト。リポジトリには入れていない）。片付けを表で調べるようにしたあとも、2回とも落ち、どちらも表の `save_settings` の `os.replace` が WinError 5、同じ時に `database-output` が `load_settings` していた（落ちた試験：`test_pscube_background_sync…test_broken_file_does_not_block_good_file_and_is_retried_after_repair`、`test_app_startup…test_startup_imports_each_new_store_backup_and_sync_tab_scrolls_to_the_import_button`）。CI 46998078245 の落ち方も同じ（保存が落ちて、読んだ印が残らない）。②は前からあり、①が加わって起きやすくなったと見ている（①の前のCI `8f96401` は成功）。
+- **直し**（PCアプリを `start.cmd` で起動し直してから効く）：
+  1. `file_io.retry_while_shared`：`PermissionError` の間だけ、少しずつ（0.02秒）待ってやり直す。`atomic_writer` の置き換えは1秒まで（`SHARING_RETRY_SECONDS`）。ほかの `OSError`（ディスクがいっぱい等）はやり直さず、すぐ出す（今までどおり）。待ちきれなければ今までどおり例外を出し、前のファイルを残し、一時ファイルを残さない。`atomic_writer` を使う書き出し（設定・バックアップ・閲覧用の書き出し）すべてに効く。
+  2. `core._read_settings`：読み込みも、置き換えの瞬間の `PermissionError` を0.3秒まで（`SETTINGS_READ_RETRY_SECONDS`）やり直す。同期ソフトが長く掴んでいるときは、今までどおり「開けない」（`locked`）として保存を見送る（原文を消さない、2026-11-01 の決まりのまま）。
+  3. 起動時の片付け：同期フォルダの場所を表で調べてから裏のスレッドへ渡す（`file_io.start_export_temp_cleanup`）。裏のスレッドは一時ファイルの名前と日時しか見ない。
+- 試験を弱めていない（既存の試験は変えていない）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 別のスレッドが開いているファイルへの保存が落ちない | 済 | `test_shared_file_retry.py` 6件 OK。やり直しを0秒にすると、そのうち4件が落ちる（実ファイルで WinError 5 を再現）ことを確かめた |
+| 待ちきれないとき・ほかの失敗は今までどおり | 済 | `test_gives_up_after_the_limit_and_keeps_the_previous_file`、`test_other_errors_are_not_retried`、既存の `test_atomic_backup`・`test_settings_and_backup_snapshot` |
+| 起動時の片付けが裏で設定を開かない | 済 | `test_file_io_cleanup.py` 11件 OK（`StartupCleanupThreadTests` 4件を含む） |
+| Tk の試験をまとめて流しても落ちない | 済 | 直す前：3回中1回、調査用の記録つきで2回中2回落ちた → 直したあと：記録つきで4回とも OK（うち1回は置き換えの WinError 5 が1回起き、やり直しで保存できた） |
+| PC全試験 | 済（1,385件 OK、約356秒） | `cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`（UTCとの差 +09:00 を実測） |
+| CI の Windows ジョブ | 未確認 | 送信後のCIで確かめる |
+| 全体ゲート・Flutter・閲覧ページ | 未実施 | PCのPythonだけの変更。閲覧ページ・共有カレンダー・Android の表示は変えていない |

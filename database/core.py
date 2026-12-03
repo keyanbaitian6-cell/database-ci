@@ -11,7 +11,7 @@ import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from file_io import atomic_copy, atomic_writer
+from file_io import atomic_copy, atomic_writer, retry_while_shared
 import input_versions
 
 from setting_estimate import candidate_label, estimate_setting
@@ -1857,13 +1857,15 @@ AUTO_BACKUP_NAME = 'database-backup-auto.json'
 # 「アプリ版も差分処理っていけないのだろうか」→ 案1「PCが直近の分だけのバックアップも書き出す」）。
 RECENT_BACKUP_NAME = 'database-backup-recent.json'
 RECENT_BACKUP_DAYS = 7
+SETTINGS_READ_RETRY_SECONDS = 0.3
 
 
 def _read_settings(data_dir):
     """(設定, 状態)。状態は 'ok'（読めた）・'missing'（まだ無い）・'locked'（あるが開けない）・'broken'（中身が壊れている）。"""
     path = Path(data_dir) / SETTINGS_NAME
     try:
-        text = path.read_text(encoding='utf-8')
+        # 別のスレッドが置き換えている瞬間は Windows で開けない（PermissionError）ので、少しだけ待ってやり直す（2026-12-03）。
+        text = retry_while_shared(lambda: path.read_text(encoding='utf-8'), SETTINGS_READ_RETRY_SECONDS)
     except FileNotFoundError:
         return {}, 'missing'
     except UnicodeDecodeError:
