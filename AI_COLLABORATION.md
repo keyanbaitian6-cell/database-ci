@@ -949,3 +949,12 @@
 - 全体ゲート：`bash database_android/tool/check_before_build.sh`（Windows、`TZ=JST-9`、作業 `C:\w\cbw-ecfix`）**ALL PASSED**（終了コード0）。PC単体1,438件・UTCカレンダー31件・Flutter 945件・静的解析は情報34件のみ・JS 105ファイル失敗0未実行0。share-stage は20ファイル・版 `96d676ed63d7`。
 - 同じ作業コピーで、別の作業（`database/core.py`・`database/backup_status.py`・新規 `database/tests/test_output_coalesce.py`、7:55〜7:58に更新）が並行して進んでいる。PC試験（7:41に完了）はそれより前の状態で流れた。この作業のコミットには含めていない。
 - 未確認：実GASの応答（射影は変えていない）、iPhone実機・実際の夜の取り込みでの動き、実データでの処理時間。⑩（画面ごとの違い）・⑪（イベントの合わせ方の共通化）は手を付けていない。
+- 送信と公開：`3118742` を `tools/push_ci.py` で正本 `imakurudev-eng/database` の `main` へ送信（日本時間12/5 7:59、CIが1回動く）。公開用ファイルはゲートの viewer-stage・share-stage とバイト一致を確かめてから公開：[閲覧ページ](https://github.com/keyanbaitian6-cell/database-viewer/commit/f2699ac) `f2699ac`（実質の変更は `main.dart.js` だけ）、[共有カレンダー](https://github.com/keyanbaitian6-cell/database-share/commit/0a643e6) `0a643e6`（版 `96d676ed63d7`、9ファイル）。GitHub Pages の配信は開始を確認（完了とiPhoneでの表示は未確認）。GASの貼り替え・APKは不要／未更新。PCアプリは `start.cmd` から起動し直すと①⑥⑦が効く。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| ①〜⑨の再発防止の試験 | 済 | PC 16件・JS 7件・Flutter 6件（`test_event_candidates.py`・`test_event_candidates.mjs`・`event_candidates_test.dart`） |
+| 全体ゲート | 済 | ALL PASSED（PC 1,438・UTC 31・Flutter 945・JS 105ファイル失敗0） |
+| 正本への送信 | 済 | `origin/main` = `3118742` |
+| 閲覧ページ・共有カレンダーの公開 | 済（配信完了・実機は未確認） | `f2699ac`・`0a643e6`、ゲートの資材とバイト一致 |
+| 実際の夜の取り込みでの①⑦・iPhone実機の表示 | 未確認 | 次の取り込みと利用者の確認待ち |
