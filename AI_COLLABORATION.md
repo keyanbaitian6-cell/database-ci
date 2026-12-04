@@ -904,3 +904,19 @@
 | Flutter 全体静的解析・全136試験ファイル | 済 | `flutter analyze --no-pub --no-fatal-infos` エラー0・警告0、`flutter test --no-pub` 全136ファイル（850件＋残り18ファイル93件、重複1件除き942件）失敗0件、`half_width_kana_screens_test.dart`・`event_candidates_test.dart` 合格 |
 | Flutter Web ビルド・両公開ステージ検証 | 済 | `flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` 成功（72.1s）、`stage_viewer.py`・`stage_share_viewer.py`（20ファイル・版 `4ef59db8c2c4`）とも記録文字列・ID該当なし |
 | 実ブラウザ（Playwright）・`numpy` 含むPC全体ゲート・実GAS貼り替え・Web公開・実iPhone表示 | 未確認 | クラウドVMに Playwright・`numpy` 未導入。PC側ローカルAIの全体ゲートと利用者によるGAS貼り替え・公開後に確認 |
+
+### 2026-12-05 Codex｜店舗別・イベント別の注目候補（案2）の取り込みと全体ゲート
+
+- 利用者の依頼で、正本 `imakurudev-eng/database` の一時ブランチ `cloud/20261204-viewer-event-candidates` の `0aceff0` を取り込んだ。正本 `main` は基準 `e63a2f4` と一致し、`database-ci/main` の `5fb28c6` も含んでいた。元の作業ツリーには別作業の未コミット変更が7ファイルあったため、専用作業ツリーを `e63a2f4` から作り、`git merge --ff-only 0aceff0` で取り込んだ。元の `main` も既存の差分を保全して更新することを利用者が承認。
+- 初回の全体ゲートは JavaScript 105ファイル中104ファイルが通過し、`test_share_viewer_browser.mjs` だけが失敗した。起動時に取得するファイルと、同じ版を付けて配信するモジュールの検査に `event-candidates` がなかった。修正 `4b34814` は同試験の2つの期待値を更新し、旧GAS相当の応答で注目候補・エラーが表示されない確認を追加した。修正後の単独実行は320・393・1280pxで成功。アプリ・GAS・採点や学習の実装を含む機能差分は Gemini の `0aceff0` と同じ。
+- Windows の既存Python、numpy 2.5.4、Flutter と Playwright 1.62.1を使用した。PC試験の `TZ=JST-9` では UTC オフセットが +09:00 と確認し、ゲート内で別に UTC 試験を実行した。WebビルドにはCIと同じサンプルの `database_seed.example.json` を使った。実サイトへのアクセス、原本DBの試験入力、日次学習の `outcomes`・`decisions` の参照は行っていない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 全体ゲートのやり直し | 済 | `bash database_android/tool/check_before_build.sh`、`4b34814` から **ALL PASSED**（終了コード0）。PC単体1,428件、UTCカレンダー31件、Flutter 943件、静的解析通過（情報34件）、JS 105ファイル・失敗0・未実行0。ログは作業領域 `scratch/event-candidates-gate-final-20261205` |
+| 実ブラウザで候補表示と旧GASの挙動 | 済 | 公開前の合成応答で、閲覧ページと共有カレンダーを Chromium 各2条件、共有カレンダーを WebKit でも2条件確認。更新済み相当で表示、旧GAS相当で警告なし・非表示 |
+| 公開用資材の作成と差分確認 | 済 | `stage_viewer.py` の58ファイル、`stage_share_viewer.py` の22ファイルがゲートで試験した資材とバイト一致。元のシード由来の照合文字列90種・スクリプトIDの混入なし |
+| 正本への送信と一時ブランチ削除 | 実施予定 | 日本時間12/5の対象は `imakurudev-eng/database`。この記録を含め `tools/push_ci.py` で1回送信し、正本に入ったことを確認してから一時ブランチを削除 |
+| Web公開 | 資材作成済 | [閲覧ページの公開用コミット](https://github.com/keyanbaitian6-cell/database-viewer/commit/9a5cf661d5cea29204988d54ffa097f584bfd04f) `9a5cf66`（`main.dart.js` のSHA-256先頭 `c67c5d220a90`）、[共有カレンダーの公開用コミット](https://github.com/keyanbaitian6-cell/database-share/commit/22b11dc3074ea16980041624be5ff603006e8fe8) `22b11dc`（版 `e4e6c217c6fd`）。以上は送信前に作成し、正本の送信・一時ブランチ削除後に公開する |
+| GAS・初回実データ同期・実iPhone | 一部報告・未確認 | GAS 2本は利用者から貼り替え済みとの報告。既存デプロイの新バージョンへの反映、初回の実データ書き出し・Google Drive同期、実iPhone表示は直接未確認 |
+| Android APK | 未更新 | 利用者の指示待ち。 `database_android/lib/main.dart` に差分なし |
