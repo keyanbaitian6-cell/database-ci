@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import unicodedata
 
 import core
@@ -301,7 +303,14 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
     if pscube_db.is_file():
         db = _read_ro_sqlite(pscube_db)
         try:
-            cur = db.execute('SELECT payload FROM records')
+            # 鍵は ["店","貸玉","機種",台,"YYYY-MM-DD"] の JSON（pscube_import._record_key）。末尾の日付で先に絞り、
+            # 古い日の記録まで全部を解析しない（2026-12-05 レビュー⑧）。形の違う鍵は従来どおり読んで Python で絞る。
+            if first_day:
+                cur = db.execute(
+                    "SELECT payload FROM records WHERE key NOT LIKE '%\"]' OR substr(key, -12, 10) >= ?",
+                    (first_day,))
+            else:
+                cur = db.execute('SELECT payload FROM records')
             for (payload,) in cur:
                 try:
                     r = json.loads(payload)
@@ -1402,12 +1411,10 @@ def build_document(source: dict, *, now: datetime | None = None,
         days_by_store[st] = sorted(seen_days[st])
 
     if target_days is None:
+        # 過去の対象日は出さない（2026-12-05 レビュー⑨）。後から作り直した候補は、その日に見ていた候補と
+        # 違うことがあり、振り返りの履歴にも「当時の候補」として残ってしまうため。
         primary = prediction_target_day(stamp)
-        cand_days: set[str] = {primary, shift_day(primary, 1)}
-        for st in STORES:
-            for d in days_by_store[st][-7:]:
-                cand_days.add(shift_day(d, 1))
-        ordered_targets = sorted(cand_days, reverse=True)[:MAX_OUTPUT_DAYS]
+        ordered_targets = [shift_day(primary, 1), primary]
     else:
         ordered_targets = sorted(set(target_days), reverse=True)[:MAX_OUTPUT_DAYS]
 
@@ -1440,6 +1447,7 @@ def build_document(source: dict, *, now: datetime | None = None,
                 entry = _build_saiwai_entry(target, input_day, ev_name, st_rows, dl)
 
             if entry is not None:
+                _label_input_day(entry, target, input_day)
                 store_entries.append(entry)
                 used_inputs.append(input_day)
         if store_entries:
@@ -1450,27 +1458,135 @@ def build_document(source: dict, *, now: datetime | None = None,
                 'stores': store_entries,
             })
 
-    return {
+    return conform_document({
         'format': FORMAT,
         'version': VERSION,
         'updated_at': iso_stamp,
         'days': out_days,
-    }
+    })
+
+
+def _short_day(day: str) -> str:
+    return f'{int(day[5:7])}/{int(day[8:10])}'
+
+
+def _label_input_day(entry: dict, target: str, input_day: str) -> None:
+    """台・並びの説明の「前日」を、入力日が対象日の前日でないときは日付に書き換える（2026-12-05 レビュー④）。
+
+    例：対象日12/5の候補を12/3までのデータで作ったとき「前日 4,000G」と出ると、12/4のデータに見える。
+    節の題・説明（規則の言い回しとしての「前日」）は変えない。
+    """
+    if shift_day(target, -1) == input_day:
+        return
+    label = _short_day(input_day)
+    for sec in entry.get('sections') or ():
+        for item in [*(sec.get('racks') or ()), *(sec.get('groups') or ())]:
+            if isinstance(item.get('detail'), str):
+                item['detail'] = item['detail'].replace('前日', label)
+
+
+# Googleスクリプトの公開用の射影（database_android/tool/event_candidates_projection.js）と同じ上限。
+# 射影は1項目でも外れると全体を拒否するので、書き出す前にこちらで外れた台・グループだけを落とし、
+# 長すぎる文字は切る（2026-12-05 レビュー⑤）。上限を変えるときは両方を同時に変える。
+_PROJ_STORES = frozenset(STORES)
+_PROJ_TONES = frozenset(('strong', 'info', 'caution'))
+_PROJ_METRIC_TONES = frozenset(('plus', 'minus', 'neutral'))
+_CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+
+
+def _fit(value, limit: int) -> str:
+    text = _CONTROL_RE.sub('', value if isinstance(value, str) else ('' if value is None else str(value)))
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+def _valid_rack(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 99999
+
+
+def _fit_tags(tags, count: int, limit: int) -> list[str]:
+    return [_fit(t, limit) for t in (tags if isinstance(tags, list) else [])[:count]]
+
+
+def conform_document(doc: dict) -> dict:
+    """公開用の射影が受け付ける形にそろえる（外れた台・グループは落とし、数と長さは上限で切る）。"""
+    days = []
+    for d in (doc.get('days') or [])[:14]:
+        stores = []
+        for s in (d.get('stores') or [])[:5]:
+            if s.get('store') not in _PROJ_STORES:
+                continue
+            tags = [{'label': _fit(t.get('label'), 80), 'tone': t.get('tone')}
+                    for t in (s.get('tags') or []) if isinstance(t, dict) and t.get('tone') in _PROJ_TONES][:8]
+            sections = []
+            for sec in (s.get('sections') or []):
+                if not isinstance(sec, dict) or sec.get('tone') not in _PROJ_TONES:
+                    continue
+                metrics = [{'label': _fit(m.get('label'), 80), 'value': _fit(m.get('value'), 120),
+                            'tone': m.get('tone') if m.get('tone') in _PROJ_METRIC_TONES else 'neutral'}
+                           for m in (sec.get('metrics') or []) if isinstance(m, dict)][:8]
+                racks = [{'rack': r['rack'], 'machine': _fit(r.get('machine'), 160),
+                          'detail': _fit(r.get('detail'), 240), 'tags': _fit_tags(r.get('tags'), 5, 40)}
+                         for r in (sec.get('racks') or []) if isinstance(r, dict) and _valid_rack(r.get('rack'))][:24]
+                groups = []
+                for g in (sec.get('groups') or []):
+                    if not isinstance(g, dict):
+                        continue
+                    rks = [rk for rk in (g.get('racks') or []) if _valid_rack(rk)][:20]
+                    if not rks:
+                        continue
+                    groups.append({'title': _fit(g.get('title'), 200), 'racks': rks,
+                                   'machine': _fit(g.get('machine'), 160), 'detail': _fit(g.get('detail'), 240),
+                                   'tags': _fit_tags(g.get('tags'), 5, 40)})
+                sections.append({'title': _fit(sec.get('title'), 200), 'badge': _fit(sec.get('badge'), 40),
+                                 'tone': sec['tone'], 'note': _fit(sec.get('note'), 600),
+                                 'collapsed': bool(sec.get('collapsed')), 'metrics': metrics,
+                                 'racks': racks, 'groups': groups[:16]})
+                if len(sections) >= 12:
+                    break
+            if not sections:
+                continue
+            stores.append({'store': s['store'], 'event_name': _fit(s.get('event_name'), 200), 'tags': tags,
+                           'sections': sections, 'caveat': _fit(s.get('caveat'), 400)})
+        if stores:
+            days.append({'target': d['target'], 'input_day': d['input_day'],
+                         'generated_at': d['generated_at'], 'stores': stores})
+    return {'format': doc.get('format'), 'version': doc.get('version'),
+            'updated_at': doc.get('updated_at'), 'days': days}
+
+
+def _content_hash(store_entry: dict) -> str:
+    """店1つ分の候補の中身（時刻を除く）のハッシュ。"""
+    return hashlib.sha256(_encoded(store_entry).encode('utf-8')).hexdigest()[:16]
+
+
+def _history_key(rec: dict) -> tuple[str, str, str, str, str]:
+    content = rec.get('content_hash')
+    if not content:
+        body = {k: v for k, v in rec.items() if k not in ('target', 'input_day', 'generated_at', 'content_hash')}
+        content = _content_hash(body)
+    return (str(rec.get('target', '')), str(rec.get('store', '')), str(rec.get('input_day', '')),
+            str(rec.get('event_name', '')), str(content))
 
 
 def _append_history(data_dir: Path, doc: dict) -> int:
-    """ローカル振り返り用に未記録の (target, store, input_day, event_name) スナップショットを追記する。"""
+    """ローカル振り返り用に、中身の違う版をすべて追記する（同じ中身は1回だけ）。
+
+    2026-12-05 レビュー②：以前は (対象日・店・入力日・イベント名) が同じなら後の版を捨てたため、取り込み途中の
+    データで作った版が残り、取り込み後の正しい版が記録されなかった。中身のハッシュを鍵に足し、両方を残す。
+    同じ鍵の中で最後の行（generated_at の新しい方）が、その時点で最後に表示した候補。
+    """
     hist_dir = Path(data_dir) / HISTORY_DIR
     hist_path = hist_dir / HISTORY_FILE
-    seen: set[tuple[str, str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str]] = set()
+    last_by_slot: dict[tuple[str, str], tuple[str, str, str, str, str]] = {}
     if hist_path.is_file():
         try:
             for line in hist_path.read_text(encoding='utf-8').splitlines():
                 if not line.strip():
                     continue
-                rec = json.loads(line)
-                seen.add((str(rec.get('target', '')), str(rec.get('store', '')),
-                          str(rec.get('input_day', '')), str(rec.get('event_name', ''))))
+                key = _history_key(json.loads(line))
+                seen.add(key)
+                last_by_slot[(key[0], key[1])] = key
         except (OSError, ValueError):
             pass
     added = 0
@@ -1480,14 +1596,18 @@ def _append_history(data_dir: Path, doc: dict) -> int:
         input_day = day.get('input_day', '')
         gen_at = day.get('generated_at', '')
         for st in day.get('stores') or ():
-            key = (target, st.get('store', ''), input_day, st.get('event_name', ''))
-            if key in seen:
+            content = _content_hash(st)
+            key = (target, st.get('store', ''), input_day, st.get('event_name', ''), content)
+            # 同じ中身でも、間に別の版をはさんで元に戻ったときは、最後に表示した版が分かるよう記録し直す。
+            if key in seen and last_by_slot.get((target, key[1])) == key:
                 continue
             seen.add(key)
+            last_by_slot[(target, key[1])] = key
             lines.append(json.dumps({
                 'target': target,
                 'input_day': input_day,
                 'generated_at': gen_at,
+                'content_hash': content,
                 **st,
             }, ensure_ascii=False, separators=(',', ':')) + '\n')
             added += 1
@@ -1502,51 +1622,174 @@ def _encoded(doc: dict) -> str:
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':'))
 
 
-def run(data_dir: str | Path, *, sync: bool = True, clock=None, target_days: list[str] | None = None) -> dict:
-    """原本から event-candidates.json を生成し、ローカルと同期フォルダへ書き出す。"""
-    data_dir = Path(data_dir)
+# 書き出しは1本ずつ（2026-12-05 レビュー⑥）。手動の共有更新と日次学習のあとの書き出しが重なると、
+# 先に始めた古い計算が後から上書きし、履歴にも同じ行が2回入ることがあった。
+_RUN_LOCK = threading.Lock()
+# 取り込み窓の原本の名前（app.open_sources・日次学習の skip_sources）と、その原本の店。
+SOURCE_STORES = {
+    'meruhen': ('nagamachiminami', 'saiwaichou'),
+    'pscube': (PSTATION_STORE,),
+}
+SYNC_PENDING_FILE = 'sync-pending'
+FINGERPRINT_FILE = 'last-written.json'
+
+
+def _read_local(data_dir: Path) -> dict | None:
+    try:
+        raw = json.loads((data_dir / FILE_NAME).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) and raw.get('format') == FORMAT else None
+
+
+def _keep_previous(doc: dict, previous: dict | None, stores: set[str], targets: list[str]) -> dict:
+    """取り込み中の店は計算し直さず、前回書き出した候補をそのまま残す（2026-12-05 レビュー①）。
+
+    例：P-STATION の取り込みが終わって日次学習が動いたとき、メルヘンの一括取り込みがまだ途中だと、
+    途中までの日を入力日にして「設置8台を4台」と数えた候補を出していた。
+    """
+    if not stores:
+        return doc
+    days = {d['target']: d for d in doc['days']}
+    kept: dict[str, list[tuple[dict, str, str]]] = defaultdict(list)
+    for d in (previous or {}).get('days') or ():
+        if not isinstance(d, dict) or not isinstance(d.get('stores'), list):
+            continue
+        for s in d['stores']:
+            if isinstance(s, dict) and s.get('store') in stores:
+                kept[d.get('target')].append((s, d.get('input_day', ''), d.get('generated_at', '')))
+    out = []
+    for target in sorted(set(targets), reverse=True):
+        base = days.get(target)
+        fresh = [s for s in (base or {}).get('stores', []) if s.get('store') not in stores]
+        old = kept.get(target, [])
+        if not fresh and not old:
+            continue
+        inputs = [base['input_day']] if base and fresh else []
+        inputs += [x[1] for x in old if x[1]]
+        out.append({
+            'target': target,
+            'input_day': max(inputs) if inputs else (base or {}).get('input_day', ''),
+            'generated_at': (base or {}).get('generated_at') or (old[0][2] if old else doc['updated_at']),
+            'stores': sorted(fresh + [x[0] for x in old], key=lambda s: STORES.index(s['store'])),
+        })
+    return {**doc, 'days': out}
+
+
+def _fingerprint(doc: dict, events: dict, targets) -> str:
+    """時刻を除いた中身と、出力の対象日のイベント名の組。同じなら書き直さない（2026-12-05 レビュー⑧）。"""
+    targets = set(targets) | {d["target"] for d in doc["days"]}
+    body = {
+        'days': [{k: v for k, v in d.items() if k != 'generated_at'} for d in doc['days']],
+        'events': sorted([st, day, str(e.get('name') or '')] for (st, day), e in events.items() if day in targets),
+    }
+    return hashlib.sha256(_encoded(body).encode('utf-8')).hexdigest()
+
+
+def _mark_sync_pending(data_dir: Path, pending: bool) -> None:
+    path = data_dir / HISTORY_DIR / SYNC_PENDING_FILE
+    try:
+        if pending:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(datetime.now(JST).isoformat(timespec='seconds'), encoding='utf-8')
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def needs_sync(data_dir: str | Path) -> bool:
+    """同期フォルダへの書き出しに失敗したままか（2026-12-05 レビュー⑦。日次学習の同期とは別に覚える）。"""
+    return (Path(data_dir) / HISTORY_DIR / SYNC_PENDING_FILE).is_file()
+
+
+def run(data_dir: str | Path, *, sync: bool = True, clock=None, target_days: list[str] | None = None,
+        skip_sources=()) -> dict:
+    """原本から event-candidates.json を生成し、ローカルと同期フォルダへ書き出す。
+
+    skip_sources：取り込み中の原本（'meruhen'・'pscube'）。その店は計算し直さず前回の候補を残す。
+    """
+    with _RUN_LOCK:
+        return _run_locked(Path(data_dir), sync=sync, clock=clock, target_days=target_days,
+                           skip_sources=skip_sources)
+
+
+def _run_locked(data_dir: Path, *, sync, clock, target_days, skip_sources) -> dict:
     now = jst_now(clock)
     folder = core.resolve_sync_dir(data_dir) if sync else None
     sync_path = Path(folder) if folder and Path(folder).is_dir() else None
     first_day = shift_day(prediction_target_day(now), -LOOKBACK_DAYS)
     source = load_source_data(data_dir, sync_dir=sync_path, first_day=first_day)
     doc = build_document(source, now=now, target_days=target_days)
-    text = _encoded(doc)
-    with atomic_writer(data_dir / FILE_NAME) as f:
-        f.write(text)
+    skipped = {st for src in (skip_sources or ()) for st in SOURCE_STORES.get(src, ())}
+    previous = _read_local(data_dir)
+    primary = prediction_target_day(now)
+    targets = list(target_days) if target_days else [shift_day(primary, 1), primary]
+    doc = _keep_previous(doc, previous, skipped, targets)
+    fingerprint = _fingerprint(doc, source.get("events") or {}, targets)
+    fp_path = data_dir / HISTORY_DIR / FINGERPRINT_FILE
+    try:
+        unchanged = (previous is not None
+                     and json.loads(fp_path.read_text(encoding='utf-8')).get('fingerprint') == fingerprint)
+    except (OSError, ValueError, AttributeError):
+        unchanged = False
+    if unchanged:
+        # 中身もイベント名も前回と同じなら、時刻だけ違う同じ内容でDriveを書き換えない。
+        doc = previous
+    else:
+        with atomic_writer(data_dir / FILE_NAME) as f:
+            f.write(_encoded(doc))
+        try:
+            fp_path.parent.mkdir(parents=True, exist_ok=True)
+            fp_path.write_text(json.dumps({'fingerprint': fingerprint}), encoding='utf-8')
+        except OSError:
+            pass
     synced = False
+    # 同期フォルダを設定してあるのに見つからない（ドライブの切断中など）ときも、失敗として覚える。
+    if sync and (folder or _sync_configured(data_dir)):
+        if not unchanged or needs_sync(data_dir):
+            synced = _write_sync(data_dir, sync_path)
+        else:
+            synced = True
+    if not unchanged:
+        try:
+            _append_history(data_dir, doc)
+        except OSError:
+            pass
+    return {'document': doc, 'synced': synced, 'days': len(doc['days']), 'unchanged': unchanged}
+
+
+def _write_sync(data_dir: Path, sync_path: Path | None) -> bool:
+    """ローカルの event-candidates.json を同期フォルダへ写す。失敗したら印を残し、定期確認でやり直す。"""
+    ok = False
     if sync_path is not None:
         try:
+            text = (data_dir / FILE_NAME).read_text(encoding='utf-8')
             with atomic_writer(sync_path / FILE_NAME) as f:
                 f.write(text)
-            synced = True
+            ok = True
         except OSError:
-            synced = False
-    try:
-        _append_history(data_dir, doc)
-    except OSError:
-        pass
-    return {'document': doc, 'synced': synced, 'days': len(doc['days'])}
+            ok = False
+    _mark_sync_pending(data_dir, not ok)
+    return ok
 
 
 def sync_existing(data_dir: str | Path) -> bool:
     """ローカルに保存済みの event-candidates.json を同期フォルダへ書き直す（原本DBは開かない）。"""
     data_dir = Path(data_dir)
-    src = data_dir / FILE_NAME
-    if not src.is_file():
-        return False
-    folder = core.resolve_sync_dir(data_dir)
-    if not folder or not Path(folder).is_dir():
-        return False
-    try:
-        text = src.read_text(encoding='utf-8')
-        raw = json.loads(text)
-        if not isinstance(raw, dict) or raw.get('format') != FORMAT:
+    with _RUN_LOCK:
+        if _read_local(data_dir) is None:
             return False
-        with atomic_writer(Path(folder) / FILE_NAME) as f:
-            f.write(text)
-        return True
-    except (OSError, ValueError):
+        folder = core.resolve_sync_dir(data_dir)
+        if not folder and not _sync_configured(data_dir):
+            return False
+        return _write_sync(data_dir, Path(folder) if folder and Path(folder).is_dir() else None)
+
+
+def _sync_configured(data_dir: Path) -> bool:
+    try:
+        return bool(core.load_settings(data_dir).get('sync_dir'))
+    except Exception:  # noqa: BLE001 - 設定が読めなければ同期しない扱い
         return False
 
 

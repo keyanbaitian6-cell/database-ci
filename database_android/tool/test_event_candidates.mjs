@@ -219,3 +219,52 @@ test('共有カレンダーの描画：半角カナ正規化・XSSエスケー�
   assert.ok(panel.indexOf('data-event-candidates') > 0);
   assert.ok(panel.indexOf('data-event-candidates') < panel.indexOf('daily-group'));
 });
+
+// 2026-12-05 レビュー③④⑤'の再発防止（共有カレンダー）。
+test('共有カレンダー：＊付きの表示名では「変更」と出さず、消したイベントは消したと出す', async () => {
+  const {eventLabel} = await import('../../share_viewer/data.mjs');
+  const doc = projCtx.projectEventCandidates(fixture());
+  const sameDay = {store: 'pscube:c740601:20', day: '2026-12-04', name: '整列ドリラー取材', updated_at: '2026-12-04T09:00:00+09:00'};
+  assert.ok(eventLabel(sameDay).endsWith('＊'), '当日入力は＊付きで表示する前提');
+  const ok = eventCandidatesCardHtml(doc, 'pscube:c740601:20', '2026-12-04', {currentEventName: sameDay.name});
+  assert.ok(!ok.includes('event-cand-stale'));
+  const removed = eventCandidatesCardHtml(doc, 'pscube:c740601:20', '2026-12-04', {currentEventName: ''});
+  assert.ok(removed.includes('イベントがPC計算のあとで消されています'));
+  // app.mjs は eventLabel（＊付き）ではなく名前そのものを渡す。
+  const app = readFileSync(fileURLToPath(new URL('../../share_viewer/app.mjs', import.meta.url)), 'utf8');
+  assert.ok(!/currentEventName:\s*eventLabel/.test(app));
+  assert.ok(app.includes("currentEventName: event?.name ?? ''"));
+});
+
+test('共有カレンダー：入力日を出し、日の画面と違う日のデータなら注記する', () => {
+  const doc = projCtx.projectEventCandidates(fixture());
+  const html = eventCandidatesCardHtml(doc, 'pscube:c740601:20', '2026-12-04', {viewDay: '2026-12-03'});
+  assert.ok(html.includes('12/3までのデータ'));
+  assert.ok(!html.includes('この日のデータは使っていません'));
+  const other = eventCandidatesCardHtml(doc, 'pscube:c740601:20', '2026-12-04', {viewDay: '2026-12-02'});
+  assert.ok(other.includes('12/3までのデータで計算しています（この日のデータは使っていません）'));
+  const stale = eventCandidatesCardHtml(doc, 'pscube:c740601:20', '2026-12-04', {stale: true});
+  assert.ok(stale.includes('最新の読み込みに失敗・保存分'));
+});
+
+test('共有カレンダー：イベントがあるのにカードが無い理由（未書き出し・読み込み失敗・PC計算より後）を出し、該当なしは黙る', async () => {
+  const {eventCandidatesNoticeHtml, eventCandidatesStatus, eventCandidatesStatusLine} = await import('../../share_viewer/event_candidates.mjs');
+  const doc = projCtx.projectEventCandidates(fixture());
+  assert.equal(eventCandidatesStatus({status: 'fulfilled', value: doc}), 'ok');
+  assert.equal(eventCandidatesStatus({status: 'fulfilled', value: {error: 'イベント別候補の出力はまだありません'}}), 'none');
+  assert.equal(eventCandidatesStatus({status: 'fulfilled', value: {error: 'イベント別候補の保存先または形式を確認してください'}}), 'error');
+  assert.equal(eventCandidatesStatus({status: 'rejected', reason: new Error('x')}), 'error');
+  const ev = (name, at) => ({store: 'saiwaichou', day: '2026-12-05', name, updated_at: at});
+  const late = ev('華の日', '2026-12-04T10:00:00+09:00');
+  const early = ev('華の日', '2026-12-03T10:00:00+09:00');
+  assert.match(eventCandidatesNoticeHtml(doc, 'ok', 'saiwaichou', '2026-12-05', late), /PCの計算（.*）より後に入力されました/);
+  assert.equal(eventCandidatesNoticeHtml(doc, 'ok', 'saiwaichou', '2026-12-05', early), '', '該当なしは何も出さない');
+  assert.equal(eventCandidatesNoticeHtml(doc, 'ok', 'saiwaichou', '2026-12-05', null), '');
+  assert.match(eventCandidatesNoticeHtml(null, 'none', 'saiwaichou', '2026-12-05', early), /PCがまだ注目候補を書き出していません/);
+  assert.match(eventCandidatesNoticeHtml(null, 'error', 'saiwaichou', '2026-12-05', early), /読み込めませんでした/);
+  // カードがある日は理由の1行を出さない
+  assert.equal(eventCandidatesNoticeHtml(doc, 'none', 'pscube:c740601:20', '2026-12-04', ev('整列ドリラー取材', '2026-12-05T00:00:00+09:00')), '');
+  assert.match(eventCandidatesStatusLine(doc, 'ok'), /PC計算/);
+  assert.match(eventCandidatesStatusLine(doc, 'error'), /最新の読み込みに失敗/);
+  assert.match(eventCandidatesStatusLine(null, 'none'), /まだ書き出していません/);
+});

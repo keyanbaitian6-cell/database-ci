@@ -157,10 +157,7 @@ void main() {
     expect(EventCandidatesDoc.tryParse(null), isNull);
     expect(EventCandidatesDoc.tryParse(''), isNull);
     expect(EventCandidatesDoc.tryParse('{broken'), isNull);
-    expect(
-      EventCandidatesDoc.tryParse('{"error":"指定できないファイルです。"}'),
-      isNull,
-    );
+    expect(EventCandidatesDoc.tryParse('{"error":"指定できないファイルです。"}'), isNull);
     expect(nextIsoDay('2026-12-31'), '2027-01-01');
     expect(nextIsoDay('invalid'), isNull);
 
@@ -204,7 +201,10 @@ void main() {
       expect(_halfKana.hasMatch(t), isFalse, reason: '半角カナが残存: $t');
     }
     expect(find.text('L スマスロ東京リベンジャーズ ZF'), findsOneWidget);
-    expect(find.byKey(const ValueKey('event-candidates-stale-notice')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('event-candidates-stale-notice')),
+      findsOneWidget,
+    );
     // 折りたたみセクションの本文は初期非表示、タップで表示
     expect(find.text('非対象台は弱めのメリハリ傾向でした。'), findsNothing);
     await tester.tap(find.text('整列取材の立ち回り注意'));
@@ -236,11 +236,16 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const ValueKey('event-candidates-card-nagamachiminami-2026-12-04')),
+      find.byKey(
+        const ValueKey('event-candidates-card-nagamachiminami-2026-12-04'),
+      ),
       findsOneWidget,
     );
     // イベント名一致のためズレ注意は出ない
-    expect(find.byKey(const ValueKey('event-candidates-stale-notice')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('event-candidates-stale-notice')),
+      findsNothing,
+    );
     for (final t in _allRenderedTexts(tester)) {
       expect(_halfKana.hasMatch(t), isFalse, reason: '半角カナが残存: $t');
     }
@@ -333,24 +338,26 @@ void main() {
     expect(find.textContaining('501番'), findsWidgets);
 
     // 戻って非該当店舗（幸町）はイベント別候補カードが出ないことも確認
-    final saiwaiData = ViewerData.parse(jsonEncode({
-      'format': 'database-backup',
-      'version': 1,
-      'exported_at': '2026-12-04T00:10:00+09:00',
-      'records': [
-        {
-          'store': 'saiwaichou',
-          'day': '2026-12-03',
-          'machine': 'ﾏｲｼﾞｬｸﾞﾗｰV',
-          'rack': 701,
-          'games': 4000,
-          'bb': 14,
-          'rb': 14,
-          'max_hold': 1200,
-          'jo_net': 400,
-        },
-      ],
-    }));
+    final saiwaiData = ViewerData.parse(
+      jsonEncode({
+        'format': 'database-backup',
+        'version': 1,
+        'exported_at': '2026-12-04T00:10:00+09:00',
+        'records': [
+          {
+            'store': 'saiwaichou',
+            'day': '2026-12-03',
+            'machine': 'ﾏｲｼﾞｬｸﾞﾗｰV',
+            'rack': 701,
+            'games': 4000,
+            'bb': 14,
+            'rb': 14,
+            'max_hold': 1200,
+            'jo_net': 400,
+          },
+        ],
+      }),
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(),
@@ -363,5 +370,112 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('イベント別の注目候補（参考）'), findsNothing);
+  });
+
+  // 2026-12-05 レビュー③④⑤'の再発防止（iPhone閲覧ページ）。
+  test('読み込みの状態と、イベントがあるのにカードが無い理由（該当なしは黙る）', () {
+    expect(
+      eventCandidatesStatusOf(_sampleEventJson()),
+      EventCandidatesStatus.ok,
+    );
+    expect(
+      eventCandidatesStatusOf('{"error":"イベント別候補の出力はまだありません"}'),
+      EventCandidatesStatus.none,
+    );
+    expect(
+      eventCandidatesStatusOf('{"error":"イベント別候補の保存先または形式を確認してください"}'),
+      EventCandidatesStatus.error,
+    );
+    expect(eventCandidatesStatusOf('<html>'), EventCandidatesStatus.error);
+    final doc = EventCandidatesDoc.tryParse(_sampleEventJson());
+    String? notice(
+      EventCandidatesDoc? d,
+      EventCandidatesStatus? st,
+      String? name,
+      String? at, {
+      String store = 'saiwaichou',
+    }) => eventCandidatesNoticeText(
+      doc: d,
+      status: st,
+      store: store,
+      targetDay: '2026-12-04',
+      eventName: name,
+      eventUpdatedAt: at,
+    );
+    expect(
+      notice(doc, EventCandidatesStatus.ok, '華の日', '2026-12-04T10:00:00+09:00'),
+      contains('より後に入力されました'),
+    );
+    expect(
+      notice(doc, EventCandidatesStatus.ok, '華の日', '2026-12-03T10:00:00+09:00'),
+      isNull,
+    );
+    expect(notice(doc, EventCandidatesStatus.ok, null, null), isNull);
+    expect(notice(doc, EventCandidatesStatus.ok, '', null), isNull);
+    expect(
+      notice(null, EventCandidatesStatus.none, '華の日', null),
+      contains('まだ注目候補を書き出していません'),
+    );
+    expect(
+      notice(null, EventCandidatesStatus.error, '華の日', null),
+      contains('読み込めませんでした'),
+    );
+    expect(
+      notice(
+        doc,
+        EventCandidatesStatus.none,
+        '整列ドリラー取材',
+        '2026-12-05T00:00:00+09:00',
+        store: 'pscube:c740601:20',
+      ),
+      isNull,
+      reason: 'カードがある日は理由を出さない',
+    );
+  });
+
+  testWidgets('カード：消したイベント・入力日の違い・保存分の表示を出し、同じ名前なら注意しない', (tester) async {
+    final doc = EventCandidatesDoc.tryParse(_sampleEventJson())!;
+    final hit = doc.entryFor('pscube:c740601:20', '2026-12-04')!;
+    Future<void> show(Widget card) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(body: ListView(children: [card])),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(
+      EventCandidatesCard(
+        hit: hit,
+        currentEventName: '整列ドリラー取材',
+        viewDay: '2026-12-03',
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey('event-candidates-stale-notice')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('event-candidates-input-notice')),
+      findsNothing,
+    );
+    expect(find.textContaining('12/3までのデータ'), findsOneWidget);
+
+    await show(
+      EventCandidatesCard(
+        hit: hit,
+        currentEventName: '',
+        viewDay: '2026-12-02',
+        stale: true,
+      ),
+    );
+    expect(find.textContaining('イベントがPC計算のあとで消されています'), findsOneWidget);
+    expect(
+      find.textContaining('12/3までのデータで計算しています（この日のデータは使っていません）'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('最新の読み込みに失敗・保存分'), findsOneWidget);
   });
 }

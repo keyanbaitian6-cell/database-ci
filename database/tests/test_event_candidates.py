@@ -336,5 +336,195 @@ class TestEventCandidates(unittest.TestCase):
             self.assertFalse((data_dir / 'daily-learning' / 'journal.sqlite3').exists())
 
 
+def _write_meruhen_db(data_dir, rows, events=()):
+    mdb = sqlite3.connect(data_dir / 'database.sqlite3')
+    mdb.execute('CREATE TABLE IF NOT EXISTS days (store TEXT, day TEXT, rack INT, payload TEXT)')
+    mdb.execute('CREATE TABLE IF NOT EXISTS app_state (state_key TEXT PRIMARY KEY, value TEXT)')
+    mdb.execute('DELETE FROM days')
+    for r in rows:
+        mdb.execute('INSERT INTO days VALUES (?,?,?,?)', (r['store'], r['day'], r['rack'], json.dumps(r)))
+    mdb.execute('INSERT OR REPLACE INTO app_state VALUES (?,?)', ('date_events', json.dumps(list(events))))
+    mdb.commit()
+    mdb.close()
+
+
+def _event(store, day, name, at='2026-12-04T20:00:00+09:00'):
+    return {'store': store, 'day': day, 'name': name, 'updated_at': at}
+
+
+class TestEventCandidatesReview20261205(unittest.TestCase):
+    """2026-12-05 レビュー①〜⑨の再発防止。"""
+
+    def _four_rows(self, day, racks_a=8):
+        rows = [_meruhen_row('nagamachiminami', day, 700 + i, 'マシンA', 3500) for i in range(racks_a)]
+        rows += [_meruhen_row('nagamachiminami', day, 720 + i, 'マシンB', 3500) for i in range(4)]
+        return rows
+
+    def _machines(self, doc, store='nagamachiminami'):
+        return {r['machine'] for d in doc['days'] for s in d['stores'] if s['store'] == store
+                for sec in s['sections'] for r in sec['racks']}
+
+    def test_capturing_store_keeps_previous_candidates_instead_of_partial_day(self):
+        # ① メルヘンの取り込みが途中（12/5 は機種Aの4台だけ）でも、取り込み中なら前回の候補を残す。
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            ev = [_event('nagamachiminami', '2026-12-06', '4台構成')]
+            _write_meruhen_db(data_dir, self._four_rows('2026-12-04'), ev)
+            clock = lambda: datetime(2026, 12, 5, 23, 45, tzinfo=ec.JST)  # noqa: E731 - 対象日は12/6
+            first = ec.run(data_dir, sync=False, clock=clock)
+            self.assertEqual(self._machines(first['document']), {'マシンB'})
+            partial = self._four_rows('2026-12-04') + self._four_rows('2026-12-05', racks_a=4)[:4]
+            _write_meruhen_db(data_dir, partial, ev)
+            kept = ec.run(data_dir, sync=False, clock=clock, skip_sources=('meruhen',))
+            self.assertEqual(self._machines(kept['document']), {'マシンB'})
+            self.assertEqual(kept['document']['days'][0]['input_day'], '2026-12-04')
+            # 取り込み中でなければ途中の日で計算してしまう（skip を渡す理由）。
+            naive = ec.run(data_dir, sync=False, clock=clock)
+            self.assertIn('マシンA', self._machines(naive['document']))
+
+    def test_app_passes_capturing_sources_and_retries_candidate_sync(self):
+        # ①⑦ PCアプリが取り込み中の原本を渡し、候補だけの同期失敗もやり直すこと。
+        text = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+        self.assertIn('event_candidates.run(self.data_dir, sync=True, skip_sources=current_skip)', text)
+        self.assertIn('event_candidates.run(DATA_DIR, sync=True, skip_sources=capturing)', text)
+        self.assertIn('event_candidates.needs_sync(DATA_DIR)', text)
+
+    def test_history_keeps_later_version_with_same_key(self):
+        # ② 同じ対象日・店・入力日・イベント名でも、中身の違う版は両方残す。
+        with tempfile.TemporaryDirectory() as tmp:
+            def doc(title, at):
+                return {'days': [{'target': '2026-12-06', 'input_day': '2026-12-05', 'generated_at': at,
+                                  'stores': [{'store': 'nagamachiminami', 'event_name': '4台構成',
+                                              'sections': [{'title': title}]}]}]}
+            self.assertEqual(ec._append_history(Path(tmp), doc('partial', 'a')), 1)
+            self.assertEqual(ec._append_history(Path(tmp), doc('full', 'b')), 1)
+            self.assertEqual(ec._append_history(Path(tmp), doc('full', 'c')), 0)
+            lines = (Path(tmp) / ec.HISTORY_DIR / ec.HISTORY_FILE).read_text(encoding='utf-8').splitlines()
+            self.assertEqual([json.loads(x)['sections'][0]['title'] for x in lines], ['partial', 'full'])
+            self.assertTrue(all(json.loads(x)['content_hash'] for x in lines))
+
+    def test_detail_names_the_input_day_when_it_is_not_the_day_before(self):
+        # ④ 入力日が対象日の前日でないときは「前日」ではなく日付を書く。
+        rows = [_meruhen_row('saiwaichou', '2026-12-03', 11, 'マイジャグラーV', 4000)]
+        src = {'rows': rows, 'events': {}, 'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None}
+        doc = ec.build_document(src, now=datetime(2026, 12, 4, 23, 40, tzinfo=ec.JST), target_days=['2026-12-05'])
+        details = [r['detail'] for d in doc['days'] for s in d['stores'] for sec in s['sections'] for r in sec['racks']]
+        self.assertTrue(details)
+        self.assertTrue(all(x.startswith('12/3 4,000G') and '前日' not in x for x in details), details)
+        doc2 = ec.build_document({**src, 'rows': [{**rows[0], 'day': '2026-12-04'}]},
+                                 now=datetime(2026, 12, 4, 23, 40, tzinfo=ec.JST), target_days=['2026-12-05'])
+        details2 = [r['detail'] for s in doc2['days'][0]['stores'] for sec in s['sections'] for r in sec['racks']]
+        self.assertTrue(details2 and all(x.startswith('前日 ') for x in details2), details2)
+
+    def test_output_always_fits_the_google_script_projection(self):
+        # ⑤ 台番0や長すぎる文字があっても、外れた台だけを落として全体は公開できる形にする。
+        rows = [_meruhen_row('saiwaichou', '2026-12-04', None, 'マイジャグラーV', 4000),
+                _meruhen_row('saiwaichou', '2026-12-04', 11, 'マイジャグラーV' + 'ー' * 300, 4000)]
+        src = {'rows': rows, 'events': {('saiwaichou', '2026-12-05'): {'name': 'x' * 500}},
+               'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None}
+        doc = ec.build_document(src, now=datetime(2026, 12, 4, 23, 40, tzinfo=ec.JST), target_days=['2026-12-05'])
+        racks = [r for d in doc['days'] for s in d['stores'] for sec in s['sections'] for r in sec['racks']]
+        self.assertEqual([r['rack'] for r in racks], [11])
+        self.assertLessEqual(len(racks[0]['machine']), 160)
+        self.assertLessEqual(len(doc['days'][0]['stores'][0]['event_name']), 200)
+        bad = {'format': 'event-candidates', 'version': 1, 'updated_at': 'x', 'days': [{
+            'target': '2026-12-05', 'input_day': '2026-12-04', 'generated_at': 'x', 'stores': [{
+                'store': 'unknown', 'sections': [{'tone': 'info'}]}, {
+                'store': 'saiwaichou', 'tags': [{'label': 'a', 'tone': 'bad'}], 'sections': [
+                    {'tone': 'info', 'title': 't\x01', 'groups': [{'racks': [0, 3, 100000]}, {'racks': [0]}],
+                     'metrics': [{'label': 'l', 'value': 'v', 'tone': 'odd'}]}]}]}]}
+        out = ec.conform_document(bad)
+        store = out['days'][0]['stores']
+        self.assertEqual([s['store'] for s in store], ['saiwaichou'])
+        sec = store[0]['sections'][0]
+        self.assertEqual(store[0]['tags'], [])
+        self.assertEqual(sec['title'], 't')
+        self.assertEqual([g['racks'] for g in sec['groups']], [[3]])
+        self.assertEqual(sec['metrics'][0]['tone'], 'neutral')
+
+    def test_parallel_runs_do_not_duplicate_history(self):
+        # ⑥ 手動の共有更新と日次学習のあとの書き出しが重なっても、履歴は1行。
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            _write_meruhen_db(data_dir, self._four_rows('2026-12-04'),
+                              [_event('nagamachiminami', '2026-12-05', '4台構成')])
+            clock = lambda: datetime(2026, 12, 5, 0, 30, tzinfo=ec.JST)  # noqa: E731
+            threads = [threading.Thread(target=ec.run, args=(data_dir,), kwargs={'sync': False, 'clock': clock})
+                       for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            lines = (data_dir / ec.HISTORY_DIR / ec.HISTORY_FILE).read_text(encoding='utf-8').splitlines()
+            self.assertEqual(len(lines), 1)
+
+    def test_sync_failure_is_remembered_and_retried(self):
+        # ⑦ 同期フォルダが無い（切断中）なら印を残し、戻ったら sync_existing で書いて印を消す。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir, sync_dir = root / 'data', root / 'sync'
+            data_dir.mkdir()
+            core.save_settings(data_dir, sync_dir=str(sync_dir))
+            _write_meruhen_db(data_dir, self._four_rows('2026-12-04'),
+                              [_event('nagamachiminami', '2026-12-05', '4台構成')])
+            res = ec.run(data_dir, sync=True, clock=lambda: datetime(2026, 12, 5, 0, 30, tzinfo=ec.JST))
+            self.assertFalse(res['synced'])
+            self.assertTrue(ec.needs_sync(data_dir))
+            sync_dir.mkdir()
+            self.assertTrue(ec.sync_existing(data_dir))
+            self.assertFalse(ec.needs_sync(data_dir))
+            self.assertEqual((sync_dir / ec.FILE_NAME).read_text(encoding='utf-8'),
+                             (data_dir / ec.FILE_NAME).read_text(encoding='utf-8'))
+            # 同期できる状態で中身が同じなら、書き直さない。
+            res2 = ec.run(data_dir, sync=True, clock=lambda: datetime(2026, 12, 5, 0, 40, tzinfo=ec.JST))
+            self.assertTrue(res2['unchanged'])
+            self.assertTrue(res2['synced'])
+
+    def test_unchanged_content_is_not_rewritten_but_event_change_is(self):
+        # ⑧ 時刻だけ違う同じ内容は書き直さない。イベント名が変わったら（候補が同じでも）書き直す。
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            rows = self._four_rows('2026-12-04')
+            _write_meruhen_db(data_dir, rows, [_event('nagamachiminami', '2026-12-05', '4台構成')])
+            first = ec.run(data_dir, sync=False, clock=lambda: datetime(2026, 12, 5, 0, 30, tzinfo=ec.JST))
+            second = ec.run(data_dir, sync=False, clock=lambda: datetime(2026, 12, 5, 1, 30, tzinfo=ec.JST))
+            self.assertTrue(second['unchanged'])
+            self.assertEqual(second['document']['updated_at'], first['document']['updated_at'])
+            _write_meruhen_db(data_dir, rows, [_event('nagamachiminami', '2026-12-05', '4台構成'),
+                                               _event('saiwaichou', '2026-12-05', 'ただのお知らせ')])
+            third = ec.run(data_dir, sync=False, clock=lambda: datetime(2026, 12, 5, 2, 30, tzinfo=ec.JST))
+            self.assertFalse(third['unchanged'])
+            self.assertNotEqual(third['document']['updated_at'], first['document']['updated_at'])
+
+    def test_pscube_records_are_narrowed_by_day_in_sql(self):
+        # ⑧ P’s CUBE の保存は日付で絞って読む（鍵の形が違う記録は従来どおり読む）。
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            pdb = sqlite3.connect(data_dir / 'pscube.sqlite3')
+            pdb.execute('CREATE TABLE records (key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+            pdb.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            for day, rack in (('2026-10-01', 1), ('2026-12-04', 2)):
+                r = {'store': 'c740601', 'rate': '20', 'machine': 'm', 'rack': rack, 'day': day}
+                key = json.dumps(['c740601', '20', 'm', rack, day], ensure_ascii=False, separators=(',', ':'))
+                pdb.execute('INSERT INTO records VALUES (?,?)', (key, json.dumps(r)))
+            odd = {'store': 'c740601', 'rate': '20', 'machine': 'm', 'rack': 3, 'day': '2026-12-03'}
+            pdb.execute('INSERT INTO records VALUES (?,?)', ('odd-key', json.dumps(odd)))
+            pdb.commit()
+            pdb.close()
+            rows = ec.load_source_data(data_dir, first_day='2026-11-01')['rows']
+            self.assertEqual(sorted(r['rack'] for r in rows), [2, 3])
+
+    def test_default_run_outputs_only_today_and_tomorrow_targets(self):
+        # ⑨ 過去の対象日（後から作り直した候補）は出さない。
+        rows = []
+        for day in ('2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'):
+            rows += [_meruhen_row('saiwaichou', day, 11, 'マイジャグラーV', 4000)]
+        src = {'rows': rows, 'events': {}, 'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None}
+        doc = ec.build_document(src, now=datetime(2026, 12, 4, 23, 40, tzinfo=ec.JST))
+        self.assertTrue(doc['days'])
+        self.assertTrue(all(d['target'] in ('2026-12-05', '2026-12-06') for d in doc['days']))
+
+
 if __name__ == '__main__':
     unittest.main()

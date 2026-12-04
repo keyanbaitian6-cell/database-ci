@@ -232,6 +232,7 @@ class DailyLearningPage extends StatefulWidget {
     this.eventCandidates,
     this.loadEventCandidates,
     this.eventNameFor,
+    this.eventUpdatedAtFor,
   });
   final Future<String> Function()? load;
   final String? store;
@@ -243,6 +244,8 @@ class DailyLearningPage extends StatefulWidget {
   final EventCandidatesDoc? eventCandidates;
   final Future<String> Function()? loadEventCandidates;
   final String? Function(String store, String day)? eventNameFor;
+  // その日のイベントを入力した時刻（PCの計算より後かを見る。2026-12-05 レビュー⑤'）。
+  final String? Function(String store, String day)? eventUpdatedAtFor;
   @override
   State<DailyLearningPage> createState() => _DailyLearningPageState();
 }
@@ -253,6 +256,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
   String? _target;
   late Future<Map<String, dynamic>> _data = _read();
   EventCandidatesDoc? _eventDoc;
+  EventCandidatesStatus? _eventStatus;
 
   @override
   void initState() {
@@ -265,12 +269,18 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
     final loader = widget.loadEventCandidates;
     if (loader == null) return;
     try {
-      final parsed = EventCandidatesDoc.tryParse(await loader());
-      if (parsed != null && mounted) {
-        setState(() => _eventDoc = parsed);
+      final raw = await loader();
+      final parsed = EventCandidatesDoc.tryParse(raw);
+      final status = eventCandidatesStatusOf(raw);
+      if (mounted) {
+        setState(() {
+          if (parsed != null) _eventDoc = parsed;
+          _eventStatus = status;
+        });
       }
     } on Object {
-      // 未更新GAS・未生成・通信エラー時は静かに無視し、日次学習の表示を止めない。
+      // 未更新GAS・未生成・通信エラー時も日次学習の表示は止めない。イベントのある日だけ理由を1行出す。
+      if (mounted) setState(() => _eventStatus = EventCandidatesStatus.error);
     }
   }
 
@@ -280,6 +290,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
     setState(() => _data = _read());
     _fetchEventCandidates();
   }
+
   Future<void> _configure() async {
     final controller = TextEditingController();
     final url = await showDialog<String>(
@@ -419,19 +430,44 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
             if (eventHit != null)
               EventCandidatesCard(
                 hit: eventHit,
-                currentEventName: widget.eventNameFor?.call(_store, view.target),
-                canTapRack: linkRacks ? (rk) => siteUrlFor(rk) != null : (_) => false,
+                currentEventName: widget.eventNameFor?.call(
+                  _store,
+                  view.target,
+                ),
+                stale: _eventStatus == EventCandidatesStatus.error,
+                canTapRack: linkRacks
+                    ? (rk) => siteUrlFor(rk) != null
+                    : (_) => false,
                 onTapRack: linkRacks
                     ? (rk) {
                         final u = siteUrlFor(rk);
                         if (u != null && !siteOpener(u)) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('$rk番のサイトセブンのページを開けませんでした。')),
+                            SnackBar(
+                              content: Text('$rk番のサイトセブンのページを開けませんでした。'),
+                            ),
                           );
                         }
                       }
                     : null,
-              ),
+              )
+            else if (widget.loadEventCandidates != null)
+              if (eventCandidatesNoticeText(
+                    doc: _eventDoc,
+                    status: _eventStatus,
+                    store: _store,
+                    targetDay: view.target,
+                    eventName: widget.eventNameFor?.call(_store, view.target),
+                    eventUpdatedAt: widget.eventUpdatedAtFor?.call(
+                      _store,
+                      view.target,
+                    ),
+                  )
+                  case final notice?)
+                EventCandidatesPendingNotice(
+                  text: notice,
+                  targetDay: view.target,
+                ),
             for (final g in view.groups)
               _DailyGroupCard(
                 g,

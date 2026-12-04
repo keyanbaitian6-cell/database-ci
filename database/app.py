@@ -956,10 +956,16 @@ def main():
         def completed(result):
             shared_status.set_busy(False)
             if not closing[0]:
+                # 取り込み中の店は計算し直さない（2026-12-05 レビュー①。途中のデータで候補を作らない）。
+                try:
+                    capturing = open_sources()
+                except Exception:  # noqa: BLE001 - 判定できなければ両方を取り込み中として前回分を残す
+                    capturing = ('meruhen', 'pscube')
+
                 def _export_event_candidates():
                     try:
                         import event_candidates
-                        event_candidates.run(DATA_DIR, sync=True)
+                        event_candidates.run(DATA_DIR, sync=True, skip_sources=capturing)
                     except Exception as error:  # noqa: BLE001 - 共有更新の完了を止めない
                         error_log.note(DATA_DIR, 'event-candidates', f'{type(error).__name__}: {error}')
                 threading.Thread(target=_export_event_candidates, name='event-candidates', daemon=True).start()
@@ -2378,9 +2384,10 @@ def main():
                         error_log.note(self.data_dir, 'daily-learning', f'{type(error).__name__}: {error}')
                         self.results.put('日次学習で処理失敗。従来候補を利用できます。日次学習画面を確認してください。')
                     # イベント別注目候補（参考・検証中）の独立書き出し。既存の採点・日次学習には影響させない。
+                    # 日次学習で待った（取り込み中の）原本の店は計算し直さず、前回の候補を残す（2026-12-05 レビュー①）。
                     try:
                         import event_candidates
-                        event_candidates.run(self.data_dir, sync=True)
+                        event_candidates.run(self.data_dir, sync=True, skip_sources=current_skip)
                     except Exception as error:  # noqa: BLE001 - イベント別候補の失敗で日次学習を止めない
                         import error_log
                         error_log.note(self.data_dir, 'event-candidates', f'{type(error).__name__}: {error}')
@@ -2554,6 +2561,26 @@ def main():
                     sync_retry_running[0] = False
 
             threading.Thread(target=_retry_sync, name='daily-sync-retry', daemon=True).start()
+        elif not daily_worker.running and not sync_retry_running[0]:
+            # イベント別候補だけが同期に失敗したままのときも、日次学習の同期とは別にやり直す（2026-12-05 レビュー⑦）。
+            try:
+                import event_candidates
+                pending = event_candidates.needs_sync(DATA_DIR)
+            except Exception:  # noqa: BLE001 - 確認の失敗で定期確認を止めない
+                pending = False
+            if pending:
+                sync_retry_running[0] = True
+
+                def _retry_event_candidates():
+                    try:
+                        event_candidates.sync_existing(DATA_DIR)
+                    except Exception:  # noqa: BLE001 - 同期再試行の失敗で画面を止めない
+                        pass
+                    finally:
+                        sync_retry_running[0] = False
+
+                threading.Thread(target=_retry_event_candidates, name='event-candidates-sync-retry',
+                                 daemon=True).start()
         drain_daily_results()
         try:
             auto_history_check()

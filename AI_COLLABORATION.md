@@ -920,3 +920,32 @@
 | Web公開 | 資材作成済 | [閲覧ページの公開用コミット](https://github.com/keyanbaitian6-cell/database-viewer/commit/9a5cf661d5cea29204988d54ffa097f584bfd04f) `9a5cf66`（`main.dart.js` のSHA-256先頭 `c67c5d220a90`）、[共有カレンダーの公開用コミット](https://github.com/keyanbaitian6-cell/database-share/commit/22b11dc3074ea16980041624be5ff603006e8fe8) `22b11dc`（版 `e4e6c217c6fd`）。以上は送信前に作成し、正本の送信・一時ブランチ削除後に公開する |
 | GAS・初回実データ同期・実iPhone | 一部報告・未確認 | GAS 2本は利用者から貼り替え済みとの報告。既存デプロイの新バージョンへの反映、初回の実データ書き出し・Google Drive同期、実iPhone表示は直接未確認 |
 | Android APK | 未更新 | 利用者の指示待ち。 `database_android/lib/main.dart` に差分なし |
+
+### 2026-12-05 Claude（Opus 5.5）｜店舗別・イベント別の注目候補（案2）の第三者レビューと①〜⑨の修正・公開
+
+- 依頼：利用者が Codex の依頼文を貼り、`e63a2f4`→`33ef08e`（Gemini `0aceff0`＋Codex `4b34814`・`33ef08e`）の第三者レビューを依頼。報告後、利用者「1～9までやって」「修正したら公開までお願いね」。基準は手元 `main` の `33ef08e`（正本 `main` と同じ。後続変更なし）。別作業の未コミット7ファイル（`AGENTS.md`・`README.md` など .md のみ）は触れず、コミットにも含めない。
+- レビューで合成データにより再現した不具合（作業用の検証スクリプトはリポジトリ外。対象サイト・本番・実データ・`journal.sqlite3` は不参照）：
+  - ① 日次学習のあとの書き出しが、取り込み中の店を除かずに全店を計算していた（`app.py` の `QuietDailyWorker.work`）。P-STATION の取り込み後に日次学習が動いた時点でメルヘンの一括取り込みが途中だと、途中までの日を入力日にし、設置8台の機種を「4台構成」に出した。
+  - ② 振り返り用の履歴（`data/event-candidates/history.jsonl`）は（対象日・店・入力日・イベント名）が同じなら後の版を捨てていたため、①の途中の版が残り、正しい版が記録されなかった。
+  - ③ 共有カレンダーが比べるイベント名に `eventLabel()`（前日までの入力記録が無いと末尾に「＊」）を渡していたため、当日入力・時刻なしのイベントで「イベント名が変更されています」が誤って出た。削除したイベントは共有カレンダーだけ注意が出て、閲覧ページは出ない（不一致）。
+  - ④ 入力日が対象日の前日でないとき（最大4日前まで使う）も「前日 ○G」と表示していた。
+  - ⑤ GASの公開用の射影は1項目でも外れると全体をエラーにするのに、生成側は同じ上限を確かめていなかった（台番の無い記録は台番0で出る→全店の候補が警告なしで消える。実データに該当があるかは未確認）。
+- 直したこと（GASの射影・2本のスクリプトは変えていない＝貼り替え不要）：
+
+| 番号 | 内容 | 変更 |
+|---|---|---|
+| ① | 取り込み中の原本（`skip_sources`・`open_sources()`）の店は計算し直さず、前回の候補を残す | `event_candidates.run(skip_sources=…)`・`_keep_previous`、`app.py` の日次学習のあと・手動の共有更新 |
+| ② | 履歴の鍵に中身のハッシュ（`content_hash`）を足し、中身の違う版をすべて残す。同じ鍵で最後の行が最後に表示した版 | `_append_history`・`_history_key` |
+| ③ | 比べるのは「＊」の付かない名前。無いときは ''（消したことも分かる）。消したときは「イベントがPC計算のあとで消されています」 | `share_viewer/app.mjs`・`event_candidates.mjs`、`event_candidates_card.dart`・`viewer_main.dart` |
+| ④ | 入力日が対象日の前日でないとき、台・並びの説明の「前日」を日付（例 12/3）に書き換える。カードの末尾に「○/○までのデータ」。日の画面Xの「翌日」カードがXのデータで計算されていなければ注記 | `_label_input_day`、両画面のカード（`viewDay`） |
+| ⑤ | 書き出す前に射影と同じ上限へそろえる（外れた台・グループだけ落とし、長い文字は切る） | `conform_document` |
+| ⑤' | イベントがあるのに候補が無い日に、理由を1行（PCがまだ書き出していない／読み込めない／イベントがPC計算より後）。該当なしは何も出さない。共有カレンダーの「更新・差枚の取得状況」に1行。読み込みに失敗して保存分を出すときはカードに「最新の読み込みに失敗・保存分」 | `eventCandidatesStatus`・`eventCandidatesNoticeHtml`、`eventCandidatesStatusOf`・`eventCandidatesNoticeText`・`EventCandidatesPendingNotice` |
+| ⑥ | 書き出しを `threading.Lock` で1本ずつにする（古い計算の上書き・履歴の重複を防ぐ） | `_RUN_LOCK` |
+| ⑦ | 同期フォルダへの書き出し失敗（設定してあるのに見つからない場合を含む）を `data/event-candidates/sync-pending` に覚え、1分ごとの定期確認で日次学習とは別にやり直す | `needs_sync`・`sync_existing`、`app.py` の `daily_check` |
+| ⑧ | 中身もイベント名も前回と同じなら書き直さない（Driveの書き換えを減らす）。P’s CUBE の保存は鍵の末尾の日付でSQL側から絞って読む | `_fingerprint`（`last-written.json`）・`load_source_data` |
+| ⑨ | 過去の対象日は出さない（今日と明日だけ）。後から作り直した候補を当時の候補と取り違えないため | `build_document` |
+
+- 試験：再発防止の試験を足した。PC `tests/test_event_candidates.py` 6→16件（①取り込み中は前回分を残す・app.py の受け渡し、②版の両方を残す、④日付の表記、⑤射影の上限、⑥並行実行で履歴1行、⑦同期の失敗の記憶とやり直し、⑧同じ中身は書き直さない・P’s CUBE の日付での絞り込み、⑨今日と明日だけ）。JS `tool/test_event_candidates.mjs` 4→7件（③＊付き・消したイベント、④入力日の表示、⑤'理由の1行と状態）。Flutter `test/event_candidates_test.dart` 4→6件（③④⑤'）。
+- 全体ゲート：`bash database_android/tool/check_before_build.sh`（Windows、`TZ=JST-9`、作業 `C:\w\cbw-ecfix`）**ALL PASSED**（終了コード0）。PC単体1,438件・UTCカレンダー31件・Flutter 945件・静的解析は情報34件のみ・JS 105ファイル失敗0未実行0。share-stage は20ファイル・版 `96d676ed63d7`。
+- 同じ作業コピーで、別の作業（`database/core.py`・`database/backup_status.py`・新規 `database/tests/test_output_coalesce.py`、7:55〜7:58に更新）が並行して進んでいる。PC試験（7:41に完了）はそれより前の状態で流れた。この作業のコミットには含めていない。
+- 未確認：実GASの応答（射影は変えていない）、iPhone実機・実際の夜の取り込みでの動き、実データでの処理時間。⑩（画面ごとの違い）・⑪（イベントの合わせ方の共通化）は手を付けていない。

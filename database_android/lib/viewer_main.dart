@@ -92,11 +92,7 @@ int historyDays(List<SlotRecord> all, String store, String day) {
 }
 
 class ViewerHome extends StatefulWidget {
-  const ViewerHome({
-    super.key,
-    this.initialData,
-    this.initialEventCandidates,
-  });
+  const ViewerHome({super.key, this.initialData, this.initialEventCandidates});
 
   /// 読み込み済みの内容で開く場合に指定する（通常はブラウザ内の保存内容を読む）。
   final ViewerData? initialData;
@@ -143,6 +139,9 @@ class _ViewerHomeState extends State<ViewerHome> {
 
   /// PC独立生成の店舗別・イベント別注目候補（参考・検証中）。未更新GASや未生成時は null。
   EventCandidatesDoc? _eventCandidates;
+
+  /// 最後の読み込みの状態（null は未読み込み。保存分だけを出している）。2026-12-05 レビュー⑤'。
+  EventCandidatesStatus? _eventCandidatesStatus;
 
   /// 本体と別に置いた🌈の印（端末の 'rainbow_marks'、2026-10-29）。起動時に読み、付け外し・共有の
   /// 取り込みで更新する。表示する内容には [_show] で必ず当てる（本体に前から入っている印とは
@@ -456,12 +455,19 @@ class _ViewerHomeState extends State<ViewerHome> {
     try {
       final raw = await fetchSharedEvents(url, 'event-candidates');
       final parsed = EventCandidatesDoc.tryParse(raw);
-      if (parsed != null) {
-        saveViewerSetting(eventCandidatesCacheKey, raw);
-        if (mounted) setState(() => _eventCandidates = parsed);
+      final status = eventCandidatesStatusOf(raw);
+      if (parsed != null) saveViewerSetting(eventCandidatesCacheKey, raw);
+      if (mounted) {
+        setState(() {
+          if (parsed != null) _eventCandidates = parsed;
+          _eventCandidatesStatus = status;
+        });
       }
     } on Object {
-      // 古いスクリプト・未生成・通信の失敗では何もしない。
+      // 古いスクリプト・未生成・通信の失敗では、保存分をそのまま出し、イベントのある日に理由を1行出す。
+      if (mounted) {
+        setState(() => _eventCandidatesStatus = EventCandidatesStatus.error);
+      }
     }
   }
 
@@ -1420,7 +1426,9 @@ class _ViewerHomeState extends State<ViewerHome> {
                   if (url == null) return Future.value('');
                   return fetchSharedEvents(url, 'event-candidates');
                 },
-                eventNameFor: (s, d) => data.dateEventFor(s, d)?.name,
+                // 無いときは ''（消したイベントも「変わった」と分かる。2026-12-05 レビュー③）。
+                eventNameFor: (s, d) => data.dateEventFor(s, d)?.name ?? '',
+                eventUpdatedAtFor: (s, d) => data.dateEventFor(s, d)?.updatedAt,
               ),
             ),
           ),
@@ -1676,7 +1684,10 @@ class _ViewerHomeState extends State<ViewerHome> {
               EventCandidatesCard(
                 hit: hit,
                 headingPrefix: '翌日',
-                currentEventName: data.dateEventFor(store, targetDay)?.name,
+                currentEventName:
+                    data.dateEventFor(store, targetDay)?.name ?? '',
+                viewDay: day,
+                stale: _eventCandidatesStatus == EventCandidatesStatus.error,
                 canTapRack: (rk) => dayRows.any((r) => r.rack == rk),
                 onTapRack: (rk) {
                   final rec = dayRows.where((r) => r.rack == rk).firstOrNull;
@@ -1686,6 +1697,22 @@ class _ViewerHomeState extends State<ViewerHome> {
                     _digest.where((e) => e.$1.key == rec.key).firstOrNull?.$2,
                   );
                 },
+              )
+            else if (eventCandidatesNoticeText(
+                  doc: _eventCandidates,
+                  status: _eventCandidatesStatus,
+                  store: store,
+                  targetDay: targetDay,
+                  eventName: data.dateEventFor(store, targetDay)?.name,
+                  eventUpdatedAt: data
+                      .dateEventFor(store, targetDay)
+                      ?.updatedAt,
+                )
+                case final notice?)
+              EventCandidatesPendingNotice(
+                text: notice,
+                targetDay: targetDay,
+                headingPrefix: '翌日',
               ),
           NextDayCandidatesCard(
             normalSeparated: true,

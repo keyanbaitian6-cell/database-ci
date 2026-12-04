@@ -152,10 +152,14 @@ class EventCandidatesDoc {
         if (d is! Map) continue;
         final target = d['target'];
         final stores = d['stores'];
-        if (target is! String || !_isoDayRe.hasMatch(target) || stores is! List) {
+        if (target is! String ||
+            !_isoDayRe.hasMatch(target) ||
+            stores is! List) {
           continue;
         }
-        final inputDay = d['input_day'] is String ? d['input_day'] as String : '';
+        final inputDay = d['input_day'] is String
+            ? d['input_day'] as String
+            : '';
         final generatedAt = d['generated_at'] is String
             ? d['generated_at'] as String
             : updatedAt;
@@ -184,7 +188,9 @@ class EventCandidatesDoc {
     final store = raw['store'];
     final sectionsRaw = raw['sections'];
     if (store is! String || store.isEmpty || sectionsRaw is! List) return null;
-    final eventName = raw['event_name'] is String ? raw['event_name'] as String : '';
+    final eventName = raw['event_name'] is String
+        ? raw['event_name'] as String
+        : '';
     final caveat = raw['caveat'] is String ? raw['caveat'] as String : '';
     final tags = <EventCandidateTag>[];
     if (raw['tags'] is List) {
@@ -275,7 +281,10 @@ class EventCandidatesDoc {
 
   static List<String> _stringList(Object? raw) {
     if (raw is! List) return const [];
-    return [for (final item in raw) if (item is String && item.isNotEmpty) item];
+    return [
+      for (final item in raw)
+        if (item is String && item.isNotEmpty) item,
+    ];
   }
 }
 
@@ -289,13 +298,23 @@ class EventCandidatesCard extends StatelessWidget {
     this.currentEventName,
     this.canTapRack,
     this.onTapRack,
+    this.viewDay,
+    this.stale = false,
   });
 
   final EventCandidateDayHit hit;
   final String headingPrefix;
+
+  /// 今のカレンダーのイベント名（無ければ ''）。null は「比べない」（2026-12-05 レビュー③）。
   final String? currentEventName;
   final bool Function(int rack)? canTapRack;
   final ValueChanged<int>? onTapRack;
+
+  /// 日の画面に出すとき、その画面の営業日。候補の入力日と違えば注記する（レビュー④）。
+  final String? viewDay;
+
+  /// 最新の読み込みに失敗し、保存分を出しているとき（レビュー⑤'）。
+  final bool stale;
 
   @override
   Widget build(BuildContext context) {
@@ -305,12 +324,24 @@ class EventCandidatesCard extends StatelessWidget {
     final evChanged =
         currentEventName != null &&
         _normEvent(currentEventName) != _normEvent(entry.eventName);
+    final evRemoved = evChanged && _normEvent(currentEventName).isEmpty;
+    final inputShort = _shortDay(hit.inputDay);
+    final otherInput =
+        viewDay != null && inputShort.isNotEmpty && hit.inputDay != viewDay;
     final caveatText = entry.caveat.isNotEmpty
         ? entry.caveat
         : '過去の記録に基づく参考候補です。既存の採点・翌日候補・日次学習の判定には入っていません。今後も続くとは限りません。';
-    final calcLabel = hit.generatedAt.isNotEmpty
-        ? '（PC計算 ${dailyTime(hit.generatedAt)}）'
-        : '';
+    final calcParts = [
+      if (hit.generatedAt.isNotEmpty) 'PC計算 ${dailyTime(hit.generatedAt)}',
+      if (inputShort.isNotEmpty) '$inputShortまでのデータ',
+      if (stale) '最新の読み込みに失敗・保存分',
+    ];
+    final calcLabel = calcParts.isEmpty ? '' : '（${calcParts.join('・')}）';
+    final staleText = evRemoved
+        ? '※カレンダーのイベントがPC計算のあとで消されています（次回のPC計算で更新）。'
+        : evChanged
+        ? '※カレンダーのイベント名がPC計算時から変更されています（次回のPC計算で更新）。'
+        : null;
 
     return Card(
       key: ValueKey('event-candidates-card-${entry.store}-${hit.target}'),
@@ -375,10 +406,18 @@ class EventCandidatesCard extends StatelessWidget {
                 ],
               ),
             ],
-            if (evChanged) ...[
+            for (final (key, text) in [
+              if (staleText != null)
+                ('event-candidates-stale-notice', staleText),
+              if (otherInput)
+                (
+                  'event-candidates-input-notice',
+                  '※この候補は$inputShortまでのデータで計算しています（この日のデータは使っていません）。',
+                ),
+            ]) ...[
               const SizedBox(height: 8),
               Container(
-                key: const ValueKey('event-candidates-stale-notice'),
+                key: ValueKey(key),
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
@@ -389,9 +428,12 @@ class EventCandidatesCard extends StatelessWidget {
                   border: Border.all(color: const Color(0xFFE8C97F)),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Text(
-                  '※カレンダーのイベント名がPC計算時から変更されています（次回PC同期で更新）。',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
+                child: Text(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF92400E),
+                  ),
                 ),
               ),
             ],
@@ -503,19 +545,13 @@ class _SectionBody extends StatelessWidget {
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: [
-              for (final m in section.metrics) _MetricBox(metric: m),
-            ],
+            children: [for (final m in section.metrics) _MetricBox(metric: m)],
           ),
         ],
         if (section.groups.isNotEmpty) ...[
           const SizedBox(height: 8),
           for (final g in section.groups)
-            _GroupBox(
-              group: g,
-              canTapRack: canTapRack,
-              onTapRack: onTapRack,
-            ),
+            _GroupBox(group: g, canTapRack: canTapRack, onTapRack: onTapRack),
         ],
         if (section.racks.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -567,7 +603,11 @@ class _ToneBadge extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: fg),
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
       ),
     );
   }
@@ -820,3 +860,101 @@ class _MiniTag extends StatelessWidget {
     ),
   );
 }
+
+/// Googleスクリプトからの読み込みの状態（2026-12-05 レビュー⑤'）。
+enum EventCandidatesStatus {
+  /// 読めた。
+  ok,
+
+  /// PCがまだ書き出していない。
+  none,
+
+  /// 読めない（通信・形式・古いスクリプト）。
+  error,
+}
+
+/// Googleスクリプトの返事の文字から状態を決める。
+EventCandidatesStatus eventCandidatesStatusOf(String? raw) {
+  if (EventCandidatesDoc.tryParse(raw) != null) return EventCandidatesStatus.ok;
+  try {
+    final decoded = jsonDecode(raw ?? '');
+    if (decoded is Map &&
+        decoded['error'] is String &&
+        (decoded['error'] as String).contains('まだありません')) {
+      return EventCandidatesStatus.none;
+    }
+  } on Object {
+    // 読めない返事は error。
+  }
+  return EventCandidatesStatus.error;
+}
+
+/// その日にイベントがあるのに注目候補のカードが無いときの理由（無ければ null）。
+/// 「該当なし」（PCが計算したうえで候補が無い）は null（2026-12-05 レビュー⑤'）。
+String? eventCandidatesNoticeText({
+  required EventCandidatesDoc? doc,
+  required EventCandidatesStatus? status,
+  required String store,
+  required String targetDay,
+  required String? eventName,
+  required String? eventUpdatedAt,
+}) {
+  if (eventName == null || eventName.trim().isEmpty) return null;
+  if (doc?.entryFor(store, targetDay) != null) return null;
+  if (status == EventCandidatesStatus.none) {
+    return 'PCがまだ注目候補を書き出していません。';
+  }
+  if (status == EventCandidatesStatus.error && doc == null) {
+    return '注目候補を読み込めませんでした（次に読み込むときにまた試します）。';
+  }
+  final eventAt = DateTime.tryParse(eventUpdatedAt ?? '');
+  final pcAt = DateTime.tryParse(doc?.updatedAt ?? '');
+  if (doc != null && eventAt != null && pcAt != null && eventAt.isAfter(pcAt)) {
+    return 'このイベントはPCの計算（${dailyTime(doc.updatedAt)}）より後に入力されました。'
+        'PCが次に計算すると、該当すれば注目候補が出ます。';
+  }
+  return null;
+}
+
+/// イベントがあるのに注目候補が無い理由の1行。
+class EventCandidatesPendingNotice extends StatelessWidget {
+  const EventCandidatesPendingNotice({
+    super.key,
+    required this.text,
+    required this.targetDay,
+    this.headingPrefix = '',
+  });
+
+  final String text;
+  final String targetDay;
+  final String headingPrefix;
+
+  @override
+  Widget build(BuildContext context) {
+    final day =
+        '${headingPrefix.isNotEmpty ? '$headingPrefix ' : ''}${dailyDateLabel(targetDay)}';
+    return Container(
+      key: const ValueKey('event-candidates-pending'),
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5F5F7),
+        border: Border.all(color: AppColors.hairline),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        'イベント別の注目候補（$day）：$text',
+        style: const TextStyle(
+          fontSize: 12.5,
+          height: 1.5,
+          color: AppColors.ash,
+        ),
+      ),
+    );
+  }
+}
+
+String _shortDay(String day) => _isoDayRe.hasMatch(day)
+    ? '${int.parse(day.substring(5, 7))}/${int.parse(day.substring(8, 10))}'
+    : '';

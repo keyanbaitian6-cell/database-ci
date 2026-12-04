@@ -35,6 +35,53 @@ export function eventCandidatesEntry(doc, store, targetDay) {
   return {target: day.target, inputDay: day.input_day ?? '', generatedAt: day.generated_at ?? valid.updated_at ?? '', entry};
 }
 
+/**
+ * Googleスクリプトの返事から読み込みの状態を決める（2026-12-05 レビュー⑤'）。
+ * ok：読めた／none：PCがまだ書き出していない／error：読めない（通信・形式・古いスクリプト）。
+ */
+export function eventCandidatesStatus(settled) {
+  if (!settled || settled.status !== 'fulfilled') return 'error';
+  const value = settled.value;
+  if (parseEventCandidates(value)) return 'ok';
+  if (value && typeof value.error === 'string' && value.error.includes('まだありません')) return 'none';
+  return 'error';
+}
+
+const parseTime = value => {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** 取得状況の欄に出す1行。 */
+export function eventCandidatesStatusLine(doc, status) {
+  const at = doc?.updated_at ? `PC計算 ${dailyTime(doc.updated_at)}` : '';
+  if (status === 'none') return 'イベント別の注目候補：PCがまだ書き出していません。';
+  if (status === 'error') return at
+    ? `イベント別の注目候補：最新の読み込みに失敗（保存分・${at}を表示）。`
+    : 'イベント別の注目候補：読み込めませんでした（次に開いたときにまた読みます）。';
+  return at ? `イベント別の注目候補：${at}。` : '';
+}
+
+/**
+ * その日にイベントがあるのに注目候補のカードが無いとき、理由を1行で出す（無ければ ''）。
+ * 「該当なし」（PCが計算したうえで候補が無い）は何も出さない。
+ */
+export function eventCandidatesNoticeHtml(doc, status, store, targetDay, event, {headingPrefix = '', inSheet = false} = {}) {
+  if (!event || !event.name || eventCandidatesEntry(doc, store, targetDay)) return '';
+  let text = '';
+  if (status === 'none') text = 'PCがまだ注目候補を書き出していません。';
+  else if (status === 'error' && !parseEventCandidates(doc)) text = '注目候補を読み込めませんでした（次に開いたときにまた読みます）。';
+  else {
+    const eventAt = Number.isFinite(event.at) ? event.at : parseTime(event.updated_at);
+    const pcAt = parseTime(parseEventCandidates(doc)?.updated_at);
+    if (eventAt != null && pcAt != null && eventAt > pcAt)
+      text = `このイベントはPCの計算（${dailyTime(doc.updated_at)}）より後に入力されました。PCが次に計算すると、該当すれば注目候補が出ます。`;
+  }
+  if (!text) return '';
+  const day = `${headingPrefix ? `${headingPrefix} ` : ''}${dailyDateLabel(targetDay)}`;
+  return `<p class="event-cand-pending${inSheet ? ' event-cand-pending-sheet' : ''}" data-event-candidates-pending role="status">イベント別の注目候補（${esc(day)}）：${esc(text)}</p>`;
+}
+
 /** カレンダー画面用：今日・明日のうち該当エントリがある日の配列を返す。 */
 export function upcomingEventCandidates(doc, store, todayDay) {
   const tomorrow = nextIsoDay(todayDay);
@@ -101,13 +148,22 @@ export function eventCandidatesCardHtml(doc, store, targetDay, {
   currentEventName = null,
   headingPrefix = '',
   inSheet = false,
+  viewDay = null,
+  stale = false,
 } = {}) {
   const hit = eventCandidatesEntry(doc, store, targetDay);
   if (!hit) return '';
-  const {entry, generatedAt} = hit;
+  const {entry, generatedAt, inputDay} = hit;
   const models = rackModelCodes(records, store);
   const linkDay = dailyRackLinkDay(store, targetDay, now);
+  // currentEventName：今のカレンダーのイベント名（無ければ ''）。null は「比べない」。
+  // 「＊」付きの表示名（eventLabel）は渡さない（2026-12-05 レビュー③。＊だけで「変更」と出ていた）。
   const evChanged = currentEventName != null && normEvent(currentEventName) !== normEvent(entry.event_name);
+  const evRemoved = evChanged && !normEvent(currentEventName);
+  const inputShort = ISO_DAY.test(inputDay ?? '') ? `${Number(inputDay.slice(5, 7))}/${Number(inputDay.slice(8, 10))}` : '';
+  // 日の画面Xの「翌日」カードが、Xより前のデータで計算されているとき（2026-12-05 レビュー④）。
+  const otherInput = viewDay && inputShort && inputDay !== viewDay
+    ? `<p class="event-cand-stale">※この候補は${esc(inputShort)}までのデータで計算しています（この日のデータは使っていません）。</p>` : '';
   const tagsHtml = (entry.tags ?? [])
     .map(t => `<span class="trend-tag tone-${safeTone(t.tone)}">${esc(t.label)}</span>`).join(' ');
   const sectionsHtml = entry.sections.map(sec => {
@@ -126,9 +182,11 @@ export function eventCandidatesCardHtml(doc, store, targetDay, {
       <p class="event-cand-kicker">イベント別の注目候補（参考）</p>
       <p class="event-cand-day">${esc(dayTitle)}${entry.event_name ? ` <span class="trend-event-name">${esc(displayMachineName(entry.event_name))}</span>` : ''}</p>
       ${tagsHtml ? `<div class="event-cand-tags">${tagsHtml}</div>` : ''}
-      ${evChanged ? '<p class="event-cand-stale">※カレンダーのイベント名がPC計算時から変更されています（次回PC同期で更新）。</p>' : ''}
+      ${evRemoved ? '<p class="event-cand-stale">※カレンダーのイベントがPC計算のあとで消されています（次回のPC計算で更新）。</p>'
+        : evChanged ? '<p class="event-cand-stale">※カレンダーのイベント名がPC計算時から変更されています（次回のPC計算で更新）。</p>' : ''}
+      ${otherInput}
     </div>
     ${sectionsHtml}
-    <p class="trend-caveat">${esc(entry.caveat || '過去の記録に基づく参考候補です。既存の採点・翌日候補・日次学習の判定には入っていません。')}${generatedAt ? `（PC計算 ${esc(dailyTime(generatedAt))}）` : ''}</p>
+    <p class="trend-caveat">${esc(entry.caveat || '過去の記録に基づく参考候補です。既存の採点・翌日候補・日次学習の判定には入っていません。')}${generatedAt || inputShort ? `（${[generatedAt ? `PC計算 ${esc(dailyTime(generatedAt))}` : '', inputShort ? `${esc(inputShort)}までのデータ` : '', stale ? '最新の読み込みに失敗・保存分' : ''].filter(Boolean).join('・')}）` : ''}</p>
   </section>`;
 }
