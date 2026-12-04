@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from file_io import atomic_writer
+from file_io import atomic_writer, retry_while_shared
 
 
 def status_path(data_dir, source):
@@ -172,7 +172,7 @@ def issue_ticket(data_dir, source):
 
 
 @contextmanager
-def output_turn(data_dir, source, ticket=None, *, full=None):
+def output_turn(data_dir, source, ticket=None, *, full=None, seen=None):
     """書き出しの順番。もっと新しい写しからの出力がもう始まっていれば False を渡す（書かずに戻る）。
 
     ``ticket`` は写しを取ったときの番号。本体DBをそのまま読んで書くとき（写しでない）は None で、
@@ -180,15 +180,117 @@ def output_turn(data_dir, source, ticket=None, *, full=None):
 
     メルヘンで full を渡す場合は (閲覧・直近・履歴, 全期間) の可否を返す。
     新しい軽量出力は、先に写した全期間バックアップを追い越しても、その出力枠までは消費しない。
+    ``seen``（dict）には、この出力の番号を ``ticket`` として入れる（書き出し済みの内容の記録に使う）。
     """
     with output_lock(data_dir, source):
         issued, written, full_written = _read_order(data_dir, source)
         if ticket is None:
             issued += 1
             ticket = issued
+        if seen is not None:
+            seen['ticket'] = ticket
         shared = ticket >= written
         complete = (full is None or full) and ticket >= full_written
         if shared or complete:
             _write_order(data_dir, source, max(issued, ticket),
                          ticket if shared else written, ticket if complete else full_written)
         yield shared if full is None else (shared, complete)
+
+
+# ---- 書き出し済みの内容（2026-12-05 同時取り込みの軽量化） ----
+# 一括取り込みの終わりには、窓を閉じたあとの書き出しと一括の終わりの書き出しが続けて3回走り、同じ内容の
+# 全期間・日別バックアップ（各約240MB）と閲覧用を書き直して、Googleドライブへも毎回送っていた（12/5 0:06・0:22、
+# output-runs.jsonl）。共有フォルダの今の中身を書いた出力を、範囲（shared＝閲覧・履歴・直近7日、full＝日別・全期間）
+# ごとに残し、窓の書き出しが次のどちらかに当たるときだけ省く（core._backup_from_snapshot）。
+#   1. 依頼の時点（request_mark）より後に写しを取った出力が、その範囲を書き終えて成功している（covered_since）。
+#      その写しは依頼の前の保存をすべて含み、日付・同期フォルダなどもその時点以降のもの。
+#   2. 写しのファイルが、今の中身を書いた出力の写しとバイト単位で同じで、日付と同期フォルダも同じ（unchanged_since）。
+# 書き始める前に記録を消し（begin_publish）、成功して書き終えたときだけ入れ直す（finish_publish）。途中で落ちた・
+# 一部失敗した出力のあとは記録が無いので、次の依頼は省かずに書く。どれも output_lock の中で呼ぶ（request_mark を除く）。
+PUBLISHED_SCOPES = ('shared', 'full')
+
+
+def _published_path(data_dir, source):
+    status_path(data_dir, source)
+    return Path(data_dir) / f'backup-output-{source}-published.json'
+
+
+def _read_published(data_dir, source):
+    try:
+        value = json.loads(_published_path(data_dir, source).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {scope: item for scope, item in value.items()
+            if scope in PUBLISHED_SCOPES and isinstance(item, dict) and type(item.get('ticket')) is int}
+
+
+def _write_published(data_dir, source, published):
+    with atomic_writer(_published_path(data_dir, source)) as out:
+        json.dump(published, out, ensure_ascii=False)
+
+
+def request_mark(data_dir, source):
+    """書き出しの依頼の時点。依頼のもとになった保存をすべて終えてから呼ぶ（鍵は要らない）。
+
+    これより大きい番号の写しは、この時点より後に取った写し（番号を出してから写すので）。
+    読めないとき（まだ一度も書き出していない・置き換えの最中など）は None（省かない）。0 にすると、
+    どの出力にも「後から写した」と誤って省いてしまう。"""
+    path = _order_path(data_dir, source)
+    try:
+        value = json.loads(retry_while_shared(lambda: path.read_text(encoding='utf-8')))
+        issued = value['issued']
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return issued if type(issued) is int and issued >= 0 else None
+
+
+def _scopes(shared, full):
+    return [scope for scope, wanted in (('shared', shared), ('full', full)) if wanted]
+
+
+def covered_since(data_dir, source, mark, *, shared=True, full=True):
+    """依頼の時点 ``mark`` より後に写しを取った出力が、求める範囲をすべて書き終えて成功しているか。
+
+    番号の記録が読めずに数え直しになった後（記録の番号が今の発行数より大きい）は、古い記録なので使わない。"""
+    if type(mark) is not int:
+        return False
+    issued = _read_order(data_dir, source)[0]
+    if mark > issued:
+        return False
+    published = _read_published(data_dir, source)
+    scopes = _scopes(shared, full)
+    return bool(scopes) and all(scope in published and mark < published[scope]['ticket'] <= issued
+                                for scope in scopes)
+
+
+def unchanged_since(data_dir, source, *, digest, day, folder, shared=True, full=True):
+    """共有フォルダの今の中身が、同じ写し（digest）・同じ日・同じ同期フォルダから書いたものか。"""
+    if not digest:
+        return False
+    published = _read_published(data_dir, source)
+    scopes = _scopes(shared, full)
+    return bool(scopes) and all(
+        scope in published and published[scope].get('digest') == digest and published[scope].get('day') == day
+        and published[scope].get('folder') == folder for scope in scopes)
+
+
+def begin_publish(data_dir, source, *, shared, full):
+    """これから書く範囲の記録を消す（書いている途中・失敗のあとは、中身が分からないので省かない）。"""
+    published = _read_published(data_dir, source)
+    if any(scope in published for scope in _scopes(shared, full)):
+        for scope in _scopes(shared, full):
+            published.pop(scope, None)
+        _write_published(data_dir, source, published)
+
+
+def finish_publish(data_dir, source, *, ticket, digest, day, folder, shared, full):
+    """成功して書き終えた範囲を残す。"""
+    scopes = _scopes(shared, full)
+    if not scopes:
+        return
+    published = _read_published(data_dir, source)
+    for scope in scopes:
+        published[scope] = dict(ticket=ticket, digest=digest, day=day, folder=folder)
+    _write_published(data_dir, source, published)

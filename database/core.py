@@ -1531,12 +1531,16 @@ def export_viewer(store, path, days=VIEWER_DAYS, only_store=None, split_stores=N
     return count
 
 
-def snapshot_store(path, order=None):
+def snapshot_store(path, order=None, *, unless_covered=None, digest=None):
     """本体DBを1つの時点で写し、その写しを開いた Store を渡す（with で使う）。
 
     ``order`` に (data_dir, 'meruhen') を渡すと、写しを取る間だけ出力の鍵を持ち、写しの番号を
     ``store.output_ticket`` に付ける。自動の出力（auto_backup）に渡す写しは必ず付ける
     （古い写しで新しい出力を上書きしないため。backup_status.output_turn）。
+
+    ``unless_covered``（order と一緒に使う）：依頼の時点（backup_status.request_mark）。それより後に写した出力が
+    閲覧用・全期間ともに書き終えていれば、写さずに None を渡す（2026-12-05、backup_status.covered_since）。
+    ``digest``：写しのファイルを読む関数（例 file_sha256）。開く前の写しに使い、``store.output_digest`` に付ける。
 
     export_backup はイベント・削除印を読んでから台を読む。その間に別の接続が台を消すと、
     台も削除印も入っていないバックアップになっていた（2026-11-01、Codexの洗い出し4）。
@@ -1549,22 +1553,41 @@ def snapshot_store(path, order=None):
     def opened():
         with tempfile.TemporaryDirectory(prefix='database-snapshot-') as directory:
             copy = Path(directory) / 'snapshot.sqlite3'
-            ticket = None
+            ticket, covered = None, False
             with ExitStack() as hold:
                 if order is not None:
-                    from backup_status import issue_ticket, output_lock
+                    from backup_status import covered_since, issue_ticket, output_lock
                     hold.enter_context(output_lock(*order))
-                    ticket = issue_ticket(*order)
-                with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as source, \
-                        closing(sqlite3.connect(copy)) as target:
-                    source.backup(target)
+                    covered = unless_covered is not None and covered_since(*order, unless_covered)
+                    if not covered:
+                        ticket = issue_ticket(*order)
+                if not covered:
+                    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as source, \
+                            closing(sqlite3.connect(copy)) as target:
+                        source.backup(target)
+            if covered:
+                yield None
+                return
+            # 写しを開く前のファイルで比べる（同じ中身の写しはバイト単位で同じ。backup_status.unchanged_since）。
+            value = digest(copy) if digest is not None else None
             store = Store(copy, recording=False)
             store.output_ticket = ticket
+            store.output_digest = value
             try:
                 yield store
             finally:
                 store.close()
     return opened()
+
+
+def file_sha256(path):
+    """ファイルの SHA-256（16進）。写し（約400MB）で1秒ほど。"""
+    import hashlib
+    hasher = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        while chunk := handle.read(1 << 22):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def backup_from_snapshot(db_path, data_dir, *, notices=None, bulk_window_id=None):
@@ -1593,7 +1616,11 @@ def backup_from_snapshot(db_path, data_dir, *, notices=None, bulk_window_id=None
 
 
 def _backup_from_snapshot(db_path, data_dir, notices, reason):
+    """取り込み窓を閉じたあと・一括取り込みの終わりの書き出し。この依頼のもとは窓の保存（本体DB）だけなので、
+    同じ内容をもう書き出してあれば省く（2026-12-05、backup_status の「書き出し済みの内容」）。
+    PC本体の画面からの書き出し（output_worker）は省かない（手動の更新・本体DB以外のファイルの変更があるため）。"""
     from contextlib import ExitStack, closing
+    from backup_status import request_mark
 
     with record_output(data_dir, [reason]) as metrics, ExitStack() as stack:
         try:
@@ -1604,10 +1631,21 @@ def _backup_from_snapshot(db_path, data_dir, notices, reason):
             error_log.record(data_dir, 'backup.shared_import', error)
             if notices is not None:
                 notices.append(f'共有のイベント履歴を取り込めませんでした（元の記録は保持）：{error}')
+        # 窓の保存はすべて終わっていて（run_session が保存の処理の終了を待つ）、共有の取り込みも済んだ時点。
+        mark = request_mark(data_dir, 'meruhen')
         with metrics.stage('meruhen_sqlite_snapshot') as written:
-            store = stack.enter_context(snapshot_store(db_path, order=(data_dir, 'meruhen')))
-            written(store.path)
-        result = auto_backup(store, data_dir, notices=notices, import_shared=False, metrics=metrics)
+            store = stack.enter_context(snapshot_store(db_path, order=(data_dir, 'meruhen'),
+                                                       unless_covered=mark, digest=file_sha256))
+            if store is not None:
+                written(store.path)
+        if store is None:
+            # この依頼より後に写した出力が、閲覧用・全期間ともに書き終えている。
+            metrics.results['meruhen'] = 'covered'
+            metrics.full_backup_completed = True
+            folder = resolve_sync_dir(data_dir)
+            return (Path(folder) / AUTO_BACKUP_NAME if folder else None), True
+        result = auto_backup(store, data_dir, notices=notices, import_shared=False, metrics=metrics,
+                             skip_unchanged=True)
         return result, metrics.full_backup_completed
 
 
@@ -2115,11 +2153,15 @@ def restore_backup(store, path):
     return dict(plan, forced=forced)
 
 
-def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=True, full=True, metrics=None):
-    from backup_status import BackupStatus, output_turn
+def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=True, full=True, metrics=None,
+                skip_unchanged=False):
+    """``skip_unchanged``：写し（snapshot_store の digest 付き）が、共有フォルダの今の中身を書いた出力の写しと
+    同じで、日付・同期フォルダも同じなら書かない（取り込み窓の書き出しだけが使う。backup_status.unchanged_since）。"""
+    from backup_status import BackupStatus, begin_publish, finish_publish, output_turn, unchanged_since
     metrics = OutputMetrics() if metrics is None else metrics
     status = BackupStatus(data_dir, 'meruhen', load_settings(data_dir).get('sync_dir'))
     publish_shared = True
+    digest = getattr(store, 'output_digest', None)
     try:
         names = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'}
         status.stores = [dict(name=names.get(place, place), day=day, count=count)
@@ -2128,14 +2170,26 @@ def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=Tr
         # 写し（snapshot_store の order 付き）は写しの番号、本体をそのまま読むときは今の番号で順番を取る。
         # 全期間と軽い出力それぞれで、より新しい写しからすでに始まった書き出しを上書きしない。
         status.step = '書き出しの順番待ち'
-        with output_turn(data_dir, 'meruhen', getattr(store, 'output_ticket', None), full=full) as (publish_shared, publish_full):
+        seen = {}
+        with output_turn(data_dir, 'meruhen', getattr(store, 'output_ticket', None), full=full,
+                         seen=seen) as (publish_shared, publish_full):
             if not (publish_shared or publish_full):
                 metrics.results['meruhen'] = 'superseded'
                 folder = resolve_sync_dir(data_dir)
                 return Path(folder) / AUTO_BACKUP_NAME if folder else None
+            # 日別バックアップの名前と、書き出し済みの内容の記録に同じ日を使う（日付をまたぐ書き出しでずれない）。
+            today = date.today()
+            if skip_unchanged and not import_shared and digest:
+                folder = resolve_sync_dir(data_dir)
+                if folder and unchanged_since(data_dir, 'meruhen', digest=digest, day=today.isoformat(),
+                                              folder=str(folder), shared=publish_shared, full=publish_full):
+                    metrics.results['meruhen'] = 'unchanged'
+                    metrics.full_backup_completed = publish_full
+                    return Path(folder) / AUTO_BACKUP_NAME
+            _note_published(data_dir, begin_publish, shared=publish_shared, full=publish_full)
             result = _auto_backup(store, data_dir, strict=strict, notices=notices,
                                   import_shared=import_shared, status=status, metrics=metrics,
-                                  publish_shared=publish_shared, publish_full=publish_full)
+                                  publish_shared=publish_shared, publish_full=publish_full, today=today)
             if not status.folder or not Path(status.folder).is_dir():
                 state, message = 'unavailable', ('同期フォルダ未設定' if not status.folder else
                                                  '同期フォルダが見つかりません。ドライブ・接続を確認してください。')
@@ -2145,6 +2199,12 @@ def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=Tr
                 state, message = 'partial', '\n'.join(status.problems)
             else:
                 state, message = 'success', ''
+            if state == 'success':
+                # 共有の取り込みを写しの後で本体へ入れた出力（import_shared）は、写しと中身が違うので digest を残さない。
+                _note_published(data_dir, finish_publish, ticket=seen['ticket'],
+                                digest=None if import_shared else digest, day=today.isoformat(), folder=status.folder,
+                                shared=publish_shared and {'viewer', 'history', 'recent'} <= set(status.completed),
+                                full=publish_full and {'snapshot', 'backup'} <= set(status.completed))
             saved = status.finish(state, message, keep_stores=not publish_shared)
     except Exception as error:
         metrics.results['meruhen'] = 'failed'
@@ -2160,8 +2220,19 @@ def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=Tr
     return result
 
 
+def _note_published(data_dir, action, **options):
+    """書き出し済みの内容の記録（backup_status）。記録のファイルを書けなくても、書き出しそのものは止めない。
+    消せずに古い記録が残っても、共有フォルダの中身はそれより新しい写しのものなので、その記録で省ける依頼は
+    今の中身にも入っている（同じハッシュの写しは中身が同じ）。"""
+    try:
+        action(data_dir, 'meruhen', **options)
+    except OSError as error:
+        import error_log
+        error_log.record(data_dir, 'backup.published', error)
+
+
 def _auto_backup(store, data_dir, *, strict, notices, import_shared, status, metrics,
-                 publish_shared, publish_full):
+                 publish_shared, publish_full, today=None):
     """Refresh backups after data changed; strict=True reports output failures.
 
     Also writes today's dated backup (see ``snapshot_backup``). The shared-folder
@@ -2178,7 +2249,7 @@ def _auto_backup(store, data_dir, *, strict, notices, import_shared, status, met
             status.step = '日別バックアップ'
             stats = {}
             with metrics.stage('meruhen_dated_backup') as written:
-                snapshot = snapshot_backup(store, data_dir, stats=stats)
+                snapshot = snapshot_backup(store, data_dir, today=today, stats=stats)
                 written(snapshot, shared=snapshot.parent.parent != Path(data_dir))
             unreadable = stats.get('unreadable', 0)
             if unreadable:

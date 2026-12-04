@@ -128,10 +128,11 @@ class AppShutdownTests(unittest.TestCase):
             save_settings(data, auto_sync_on_start=False, sync_dir=str(sync))
             original_tk, original_scored = tk.Tk, core.scored_rows
             entered = threading.Event()
-            errors, roots, workers, timing = [], [], [], {}
+            errors, roots, workers, timing, scored_at = [], [], [], {}, []
 
             def slow_scored(*args, **kwargs):
                 # 1機種0.4秒：最後まで作ると約5秒（実データ規模の10秒以上の代わり）。
+                scored_at.append(time.monotonic())
                 entered.set()
                 time.sleep(0.4)
                 return original_scored(*args, **kwargs)
@@ -180,7 +181,14 @@ class AppShutdownTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 self.assertTrue(workers[0].finished)
                 waited = timing['destroyed'] - timing['closed']
-                self.assertLess(waited, 2.5, f'close waited {waited:.2f}s for the history page')
+                # 待たなかったことは、閉じたあとに作り始めた機種の数で見る（止める確認は機種ごと。時間で見ると、
+                # 遅いCIでバックアップの書き出しだけで2.5秒を超えて落ちた：2026-12-04 CI 47219079054 の full で2.92秒）。
+                # 最後まで作るなら閉じたあとに11機種。止めれば、閉じる確認とすれ違った1機種まで。
+                after_close = [at for at in scored_at if at > timing['closed']]
+                self.assertLessEqual(len(after_close), 1,
+                                     f'history page kept building {len(after_close)} machines after close '
+                                     f'(close waited {waited:.2f}s)')
+                self.assertLess(len(scored_at), 12, 'history page was built to the end')
                 self.assertFalse((folder / 'reports' / 'database-history.html').exists())
                 backup = json.loads((sync / core.AUTO_BACKUP_NAME).read_text(encoding='utf-8'))
                 self.assertEqual(len(backup['records']), 12, 'backup is written in full before the window closes')
