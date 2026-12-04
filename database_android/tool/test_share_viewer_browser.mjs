@@ -90,6 +90,7 @@ const id = 'AKfycbTEST' + 'x'.repeat(40);
 
 responses.rainbow = {marks:[]};
 responses['event-history'] = {format:'database-event-history',version:1,base:{version:2,store:'nagamachiminami',symbols:['😀'],weeks:[]}};
+responses['event-candidates'] = {error: '指定できないファイルです。'};
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox']});
 try {
   for (const width of [320, 393, 1280]) {
@@ -119,7 +120,12 @@ try {
     assert.equal(new URL(page.url()).hash, '', 'リンクのIDと呼び名はアドレス欄から消す');
     const storage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])));
     assert.deepEqual(storage, {'database-viewer-remote': 'mine', 'database-share-script-id': id, 'database-share-name': 'himawari'});
-    assert.deepEqual(urls.slice().sort(), ['?file=event-history', '?file=events', '?file=pscube&check=1', '?file=pscube-events', '?file=rainbow', '?u=himawari&check=1&access=1'], '呼び名は最初の読み込みにだけ付ける（🌈のファイルも読む、2026-10-11）');
+    assert.deepEqual(urls.slice().sort(), [
+      '?file=event-candidates', '?file=event-history', '?file=events', '?file=pscube&check=1',
+      '?file=pscube-events', '?file=rainbow', '?u=himawari&check=1&access=1',
+    ], '呼び名は最初の読み込みにだけ付ける');
+    assert.equal(await page.locator('[data-event-candidates]').count(), 0, '旧GASでは注目候補を表示しない');
+    assert.equal(await page.getByText('指定できないファイルです。', {exact: false}).count(), 0, '旧GASのエラーを表示しない');
     // 長町南：半px補正後は +1417-1122 = +295、イベント（HTMLとして解釈しない）。
     const cell = page.locator(`[data-open="${d1}"]`);
     assert.match(await cell.innerText(), /半列<b>/);
@@ -370,8 +376,11 @@ try {
     if (process.env.SHARE_WEB_ROOT || process.env.SHARE_PUBLIC_URL) {
       // 公開するページは、読むファイルすべてに同じ版を付ける（古い版を覚えた端末でも新しい版を読む）。
       const names = [...new Set(modules)].map(m => /\/(\w+\.mjs)\?v=([0-9a-f]{12})$/.exec(m));
-      assert.ok(names.length === 9 && names.every(Boolean), `版の付いていない読み込み：${modules}`);
-      assert.deepEqual(names.map(n => n[1]).sort(), ['app.mjs', 'capture_health.mjs', 'daily_learning.mjs', 'data.mjs', 'event_history.mjs', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'viewer_parts.mjs']);
+      assert.ok(names.every(Boolean), `版の付いていない読み込み：${modules}`);
+      assert.deepEqual(names.map(n => n[1]).sort(), [
+        'app.mjs', 'capture_health.mjs', 'daily_learning.mjs', 'data.mjs', 'event_candidates.mjs',
+        'event_history.mjs', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'viewer_parts.mjs',
+      ]);
       assert.equal(new Set(names.map(n => n[2])).size, 1);
     }
     await context.close();
