@@ -1024,3 +1024,4 @@
 | PC全試験 | 済 | 1,455件 OK（380.7秒）、そのあとの小さな変更は関係する154件 OK |
 | 終了の試験を時間に頼らない形にする（中身は弱めない） | 済 | 止める処理を無効にすると「11機種」で落ちる |
 | 今夜の一括取り込みで、終わりの書き出しが減る | 未確認 | 次の晩の `output-runs.jsonl` の results（`covered`・`unchanged`）と回数 |
+- 12/5 8:2x 利用者「再起動おわり」（PCアプリを `start.cmd` から起動し直した）。Claudeの直接確認：8:20 に新しい版で書き出し（`data/event-candidates/last-written.json` あり）、対象日は 12/5・12/6 の2日だけ（⑨）、同期フォルダの `event-candidates.json` はローカルと同じ内容で `sync-pending` なし（⑦）、`errors.log` に event-candidates の記録なし。①（取り込み中の店を残す）は今夜の取り込みで未確認。
