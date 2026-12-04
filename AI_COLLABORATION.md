@@ -852,3 +852,55 @@
 | 整理して小さくなる・整合性・行数 | 済 | 509.0→403.3MB、integrity_check ok、行数一致 |
 | WAL になっている | 済 | スクリプトの表示 wal、ファイル先頭の欄 2・2 |
 | 起動し直したあとの動き・今夜の一括取り込みでの効果 | 未確認 | 上の「今夜の一括取り込みのあとに見るもの」 |
+
+### 2026-12-04 Gemini：店舗別・イベント別の注目候補（案2：PC独立生成＋両GAS＋iPhone閲覧ページ＋共有カレンダー）
+
+- 依頼：店舗別・イベント別（長町南バラエティ・4台構成・半列・4大おススメ、P-STATION 整列ドリラー取材・5の日/進撃・23日/RE evolution・スロセレ・機種名入り取材、幸町 30日/華の日・5の日・ゾロ目・土日注意）の注目候補を、既存の採点・翌日候補・日次学習・進行中の前向き検証へ影響を出さずに表示する仕組みの実装。利用者と方針を相談のうえ、**いきなり案2（PC独立生成 → Google Drive 経由 → 両 GAS 配信 → iPhone閲覧ページ＆共有カレンダー共通表示）** を選択。現行 Apple 風デザインを踏襲。
+- 基準コミット：`imakurudev-eng/database` `origin/main` `e63a2f4`（`keyanbaitian6-cell/database-ci` `main` `5fb28c6` が祖先であることを確認済み）。作業ブランチ：`cloud/20261204-viewer-event-candidates`。
+- 既存仕様・検証の保護（変更なし）：
+  - `database/daily_learning*.py`・`core.py` の採点/候補計算、`database_android/lib/scoring.dart`・`next_day_check.dart`（段階B4）・`main.dart`（Androidアプリ）は一切変更していない。
+  - `journal.sqlite3`（特に `outcomes`・`decisions`）は一切開かない。日次学習の公開用 `data/daily-learning.json` と、原本DB（`database.sqlite3`・`pscube.sqlite3`、完全読み取り専用 `?mode=ro`＋`PRAGMA query_only=ON`）・共有イベント・週イベント履歴（`event_history_data`）・500G未満控え（`site777-staging/*-low.json`）のみを参照。
+  - 各対象日 `target` の計算では必ず `day < target`（前日以前）の記録・週履歴セルだけを使い、未来情報を混ぜない。
+  - 公開前・GAS貼り替え前の古いスクリプト環境でも、`{error:...}` 応答を静かに `null` 扱いし、既存画面・日次学習・共有カレンダーに警告やエラーを出さない。
+- 変更・新規作成ファイル（20ファイル）：
+  - PC側生成・接続：
+    - 新規 `database/event_candidates.py`：3店舗のイベント別注目候補を独立生成し、`data/event-candidates.json` と同期フォルダ `<sync_dir>/event-candidates.json` へアトミック書き出し＋PCローカル振り返り用 `data/event-candidates/history.jsonl` へ重複なく追記。P-STATION の4・9欠番物理隣接判定・設置ちょうど3台抽出・3台並び密集窓（ジャグ/ハナは機種内完結のみ、AT・A/BTは機種跨ぎ許可）、長町南バラエティの島ブロック別（500番台／629〜660／677〜696）週内集計・週イベント履歴 `優/良` 考慮・AT島前日5,000G超マイナス警戒帯、幸町の30日/5の日/ゾロ目/土日注意、R3準拠の機種名一致を実装。出力機種名は全角カナへ正規化。
+    - 変更 `database/app.py`：`QuietDailyWorker.work()` の日次学習完了後、`reexport_shared()` 完了後、`retry_sync_export()` 後に例外完全隔離で `event_candidates.run` / `sync_existing` を呼び出し。
+    - 新規 `database/tests/test_event_candidates.py`（6件）。
+  - 両 Google Apps Script・通信許可リスト：
+    - 新規 `database_android/tool/event_candidates_projection.js`：公開項目ホワイトリスト `projectEventCandidates`・読み取り専用 `readEventCandidates`（書き込み系関数ゼロ）。
+    - 新規 `database_android/tool/build_event_candidates.mjs`：`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs` の `// BEGIN DAILY_LEARNING` 直前へ組み込む生成・照合ツール（既存の `build_daily_learning.mjs --check`・`build_event_history_share.mjs --check` と相互非干渉を確認）。
+    - 変更 `database_android/tool/viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`：`?file=event-candidates` 配信追加。
+    - 変更 `database_android/web/shared_events.mjs`：`SHARED_FILES` に `'event-candidates'` を追加。
+  - iPhone 閲覧ページ（Flutter Web）：
+    - 新規 `database_android/lib/event_candidates_card.dart`：`EventCandidatesDoc.tryParse`・`nextIsoDay`・現行 Apple 風 `EventCandidatesCard`（白 `Card`・1px `AppColors.hairline`・ピルバッジ・台番タイル・`ExpansionTile`・イベント名変更注意・全機種名 `displayMachineName` 適用）。
+    - 変更 `database_android/lib/daily_learning_page.dart`：任意の `eventCandidates`・`loadEventCandidates`・`eventNameFor` 引数（既定 `null` で Android・既存テスト無影響）を追加し、該当時のみ機種カード群の直上に `EventCandidatesCard` を表示。
+    - 変更 `database_android/lib/viewer_main.dart`：`_pullShared`（メルヘン・P’s CUBE両対応）で `?file=event-candidates` を非同期取得・`localStorage` キャッシュ。日の画面の `pscubeCalendarNoteWidgets` 直下・`NextDayCandidatesCard` 直上に該当時のみ表示（台タップで詳細遷移）。`DailyLearningPage` へも連携。
+    - 新規 `database_android/test/event_candidates_test.dart`（4件）。
+  - 共有カレンダー（`share_viewer/`）：
+    - 新規 `share_viewer/event_candidates.mjs`：一方向依存（`data.mjs` / `daily_learning.mjs` のみ import）のパーサー・Apple風HTML描画（半角カナ正規化・XSSエスケープ・メルヘン＆サイトセブン台番リンク）。
+    - 変更 `share_viewer/daily_learning.mjs`：`dailyPanel` / `openDailyLearning` へ任意の `extraTopHtml` / `extraTop`（既定空）を追加。
+    - 変更 `share_viewer/app.mjs`：`?file=event-candidates` 並行取得・オフライン保存（`auxStatus` 警告対象外）、カレンダー画面（今日・明日）・日の詳細シート（翌日）・日次学習シートへ表示。
+    - 変更 `share_viewer/index.html`・`share_viewer/sw.js`・`database_android/tool/stage_share_viewer.py`・`database_android/tool/test_share_android_entry.mjs`：スタイル追加・公開静的ファイル一覧＆参照版付け登録。
+    - 新規 `database_android/tool/test_event_candidates.mjs`（4件）。
+- 反映状況の区別：
+  - ソース：`imakurudev-eng/database` の一時ブランチ `cloud/20261204-viewer-event-candidates` へ push（`main` 直接 push・PR 作成なし）。
+  - PC 側ローカル取り込み・全体ゲート（`check_before_build.sh`・`numpy` 依存PC試験・Playwrightブラウザ試験）・`main` 送信：未実施（PC側ローカルAIへ引き継ぎ）。
+  - Google Apps Script 2本（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`）貼り替え＋「新バージョン」デプロイ：未実施（利用者の手動作業）。
+  - Web 公開（`database-viewer`・`database-share`）：未公開（PC側全体ゲート通過後に公開）。
+  - Android APK：未更新（利用者の指示待ち、`main.dart` 変更なし）。
+- 次の手順（PC側ローカルAI・利用者）：
+  1. PC側ローカルAIで `git fetch origin cloud/20261204-viewer-event-candidates` → `main` へ取り込み → `bash database_android/tool/check_before_build.sh` で `ALL PASSED` 確認 → `python tools/push_ci.py` で送信 → 一時ブランチ削除。
+  2. 利用者が Google Apps Script 2本（自分用 `viewer_drive_script.gs`・共有用 `viewer_drive_script_readonly.gs`）を貼り替えて「新バージョン」でデプロイ（URL 変更なし）。
+  3. PC アプリ起動（または `database/.venv/Scripts/python.exe database/event_candidates.py` 1回実行）で `event-candidates.json` を同期フォルダへ書き出し。
+  4. `stage_viewer.py`・`stage_share_viewer.py` で `database-viewer`・`database-share` を公開し、iPhone 実機で表示を確認。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| PC 新規・関連試験（イベント別候補・日次学習・UTCイベント・アプリ・履歴） | 済 | `test_event_candidates.py` 6件、`test_daily_learning*.py` 127件、`TZ=UTC test_event_calendar.py` 31件、`test_app_*.py`/`test_event_history*.py` 46件すべて OK |
+| PC 全単体試験（クラウド環境） | 一部環境依存除き済 | `python3 -m unittest discover -s tests` 1,415件中 1,378件 OK（失敗37件はクラウドVM未導入の `numpy` に依存する `test_site777_session.py` のみ。変更起因 0件） |
+| 12/2以前の実データ複製ドライラン（12/3結果は不参照） | 済 | 12/3向け長町南バラエティ＆P-STATION整列ドリラー生成（19,329B・半角カナ0文字・4/9欠番3台機種7種・3台並び密集抽出を確認） |
+| 両 GAS 生成ツール整合性・射影・共有カレンダー JS 試験 | 済 | `build_event_candidates.mjs`/`build_daily_learning.mjs`/`build_event_history_share.mjs --check` 通過、関連JS 12ファイル 142件＋Python連携2ファイル 51件すべて OK |
+| Flutter 全体静的解析・全136試験ファイル | 済 | `flutter analyze --no-pub --no-fatal-infos` エラー0・警告0、`flutter test --no-pub` 全136ファイル（850件＋残り18ファイル93件、重複1件除き942件）失敗0件、`half_width_kana_screens_test.dart`・`event_candidates_test.dart` 合格 |
+| Flutter Web ビルド・両公開ステージ検証 | 済 | `flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` 成功（72.1s）、`stage_viewer.py`・`stage_share_viewer.py`（20ファイル・版 `4ef59db8c2c4`）とも記録文字列・ID該当なし |
+| 実ブラウザ（Playwright）・`numpy` 含むPC全体ゲート・実GAS貼り替え・Web公開・実iPhone表示 | 未確認 | クラウドVMに Playwright・`numpy` 未導入。PC側ローカルAIの全体ゲートと利用者によるGAS貼り替え・公開後に確認 |

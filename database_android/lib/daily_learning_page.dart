@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import 'daily_learning_transport.dart';
+import 'event_candidates_card.dart';
 import 'list_views.dart' show displayMachineName;
 import 'models.dart' show SlotRecord;
 import 'rack_site_link.dart' show rackModelCodes, rackSiteUrl, site777Today;
@@ -228,6 +229,9 @@ class DailyLearningPage extends StatefulWidget {
     this.records = const [],
     this.now,
     this.openSite,
+    this.eventCandidates,
+    this.loadEventCandidates,
+    this.eventNameFor,
   });
   final Future<String> Function()? load;
   final String? store;
@@ -235,6 +239,10 @@ class DailyLearningPage extends StatefulWidget {
   final List<SlotRecord> records;
   final DateTime Function()? now;
   final bool Function(String url)? openSite;
+  // 閲覧ページから渡されるイベント別注目候補（PC独立生成・参考）。Androidアプリや既存利用では null のまま無影響。
+  final EventCandidatesDoc? eventCandidates;
+  final Future<String> Function()? loadEventCandidates;
+  final String? Function(String store, String day)? eventNameFor;
   @override
   State<DailyLearningPage> createState() => _DailyLearningPageState();
 }
@@ -244,9 +252,34 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
   late final _models = rackModelCodes(widget.records, _pstationStore);
   String? _target;
   late Future<Map<String, dynamic>> _data = _read();
+  EventCandidatesDoc? _eventDoc;
+
+  @override
+  void initState() {
+    super.initState();
+    _eventDoc = widget.eventCandidates;
+    _fetchEventCandidates();
+  }
+
+  Future<void> _fetchEventCandidates() async {
+    final loader = widget.loadEventCandidates;
+    if (loader == null) return;
+    try {
+      final parsed = EventCandidatesDoc.tryParse(await loader());
+      if (parsed != null && mounted) {
+        setState(() => _eventDoc = parsed);
+      }
+    } on Object {
+      // 未更新GAS・未生成・通信エラー時は静かに無視し、日次学習の表示を止めない。
+    }
+  }
+
   Future<Map<String, dynamic>> _read() async =>
       parseDailyLearning(await (widget.load?.call() ?? loadDailyDocument()));
-  void _refresh() => setState(() => _data = _read());
+  void _refresh() {
+    setState(() => _data = _read());
+    _fetchEventCandidates();
+  }
   Future<void> _configure() async {
     final controller = TextEditingController();
     final url = await showDialog<String>(
@@ -341,7 +374,12 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
         final muted = theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         );
-        // 4画面で同じ順：切り替え → 重要な注意 → 候補数 → 機種ごとの候補 → 開閉式の説明（2026-11-12）。
+        final eventHit = _eventDoc?.entryFor(_store, view.target);
+        final siteOpener = widget.openSite ?? openExternalUrl;
+        String? siteUrlFor(int rack) => linkRacks
+            ? rackSiteUrl(_store, rack, view.target, now, models: _models)
+            : null;
+        // 4画面で同じ順：切り替え → 重要な注意 → 候補数 → （該当時のみイベント別参考候補）→ 機種ごとの候補 → 開閉式の説明（2026-11-12）。
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
           children: [
@@ -378,20 +416,28 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
             ),
             Text('最終処理 ${dailyTime(view.updated)}（日本時間）', style: muted),
             const SizedBox(height: 8),
+            if (eventHit != null)
+              EventCandidatesCard(
+                hit: eventHit,
+                currentEventName: widget.eventNameFor?.call(_store, view.target),
+                canTapRack: linkRacks ? (rk) => siteUrlFor(rk) != null : (_) => false,
+                onTapRack: linkRacks
+                    ? (rk) {
+                        final u = siteUrlFor(rk);
+                        if (u != null && !siteOpener(u)) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('$rk番のサイトセブンのページを開けませんでした。')),
+                          );
+                        }
+                      }
+                    : null,
+              ),
             for (final g in view.groups)
               _DailyGroupCard(
                 g,
-                rackUrl: linkRacks
-                    ? (rack) => rackSiteUrl(
-                        _store,
-                        rack,
-                        view.target,
-                        now,
-                        models: _models,
-                      )
-                    : null,
+                rackUrl: linkRacks ? siteUrlFor : null,
                 linkDay: linkDay,
-                openSite: widget.openSite ?? openExternalUrl,
+                openSite: siteOpener,
               ),
             const SizedBox(height: 4),
             _DailyMore(

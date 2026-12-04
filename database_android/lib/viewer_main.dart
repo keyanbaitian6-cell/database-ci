@@ -20,6 +20,7 @@ import 'daily_net_page.dart';
 import 'daily_learning_page.dart';
 import 'date_events.dart';
 import 'event_calendar_page.dart';
+import 'event_candidates_card.dart';
 import 'event_history.dart';
 import 'event_name_dialog.dart';
 import 'pscube_calendar_note.dart';
@@ -91,10 +92,17 @@ int historyDays(List<SlotRecord> all, String store, String day) {
 }
 
 class ViewerHome extends StatefulWidget {
-  const ViewerHome({super.key, this.initialData});
+  const ViewerHome({
+    super.key,
+    this.initialData,
+    this.initialEventCandidates,
+  });
 
   /// 読み込み済みの内容で開く場合に指定する（通常はブラウザ内の保存内容を読む）。
   final ViewerData? initialData;
+
+  /// テスト・初期表示用：読み込み済みのイベント別注目候補（PC独立生成・参考）。
+  final EventCandidatesDoc? initialEventCandidates;
   @override
   State<ViewerHome> createState() => _ViewerHomeState();
 }
@@ -133,6 +141,9 @@ class _ViewerHomeState extends State<ViewerHome> {
   ({List<ProvisionalCandidate> candidates, int machines, int judged})?
   _candidates;
 
+  /// PC独立生成の店舗別・イベント別注目候補（参考・検証中）。未更新GASや未生成時は null。
+  EventCandidatesDoc? _eventCandidates;
+
   /// 本体と別に置いた🌈の印（端末の 'rainbow_marks'、2026-10-29）。起動時に読み、付け外し・共有の
   /// 取り込みで更新する。表示する内容には [_show] で必ず当てる（本体に前から入っている印とは
   /// 付け外しした時刻の新しい方）。読めなかったら [_deviceMarksError] に残し、上書きしない。
@@ -147,6 +158,9 @@ class _ViewerHomeState extends State<ViewerHome> {
     viewerRainbowEditor = _editRainbow;
     // 差枚の一覧で選んだ台番の末尾（rack_suffix.dart。閲覧ページだけ）。
     viewerSuffixPick = _suffixPick;
+    _eventCandidates =
+        widget.initialEventCandidates ??
+        EventCandidatesDoc.tryParse(loadViewerSetting(eventCandidatesCacheKey));
     if (widget.initialData case final data?) {
       _show(data);
       _loading = false;
@@ -438,6 +452,19 @@ class _ViewerHomeState extends State<ViewerHome> {
     _netData = null; // 次にカレンダーを開くとき、控えを読み直す。
   }
 
+  Future<void> _pullEventCandidates(String url) async {
+    try {
+      final raw = await fetchSharedEvents(url, 'event-candidates');
+      final parsed = EventCandidatesDoc.tryParse(raw);
+      if (parsed != null) {
+        saveViewerSetting(eventCandidatesCacheKey, raw);
+        if (mounted) setState(() => _eventCandidates = parsed);
+      }
+    } on Object {
+      // 古いスクリプト・未生成・通信の失敗では何もしない。
+    }
+  }
+
   /// 共有カレンダー（EVENT_CALENDAR.md）：ほかの端末で入れたイベントを取り込む。共有ファイルが
   /// 無い・古いスクリプト・通信の失敗では何もしない（次に読むときにまた試す）。
   Future<void> _pullShared(String url) async {
@@ -445,12 +472,17 @@ class _ViewerHomeState extends State<ViewerHome> {
     if (data == null) return;
     try {
       if (data.source == 'pscube') {
-        final text = await mergePscubeSharedEvents(
-          await fetchSharedEvents(url, 'pscube-events'),
-        );
-        if (text != null && mounted) {
-          setState(() => _show(ViewerData.parse(text)));
+        try {
+          final text = await mergePscubeSharedEvents(
+            await fetchSharedEvents(url, 'pscube-events'),
+          );
+          if (text != null && mounted) {
+            setState(() => _show(ViewerData.parse(text)));
+          }
+        } on Object {
+          // イベントが読めなくてもイベント別候補は読む。
         }
+        await _pullEventCandidates(url);
         return;
       }
       try {
@@ -482,6 +514,7 @@ class _ViewerHomeState extends State<ViewerHome> {
       } on Object {
         // 古いスクリプト（🌈を足す前）・通信の失敗では何もしない。
       }
+      await _pullEventCandidates(url);
     } on Object {
       // 表示中の内容はそのまま。
     }
@@ -1381,6 +1414,13 @@ class _ViewerHomeState extends State<ViewerHome> {
                   if (url == null) throw StateError('Driveの読み込み先を設定してください');
                   return fetchSharedEvents(url, 'daily-learning');
                 },
+                eventCandidates: _eventCandidates,
+                loadEventCandidates: () {
+                  final url = _remote;
+                  if (url == null) return Future.value('');
+                  return fetchSharedEvents(url, 'event-candidates');
+                },
+                eventNameFor: (s, d) => data.dateEventFor(s, d)?.name,
               ),
             ),
           ),
@@ -1631,6 +1671,22 @@ class _ViewerHomeState extends State<ViewerHome> {
           ],
           // P-STATION【20】スロだけ：翌日が5・15・25日・23日のときの暦の注記（2026-11-11、閲覧ページだけ）。
           ...pscubeCalendarNoteWidgets(store, day, dayRows),
+          if (nextIsoDay(day) case final targetDay?)
+            if (_eventCandidates?.entryFor(store, targetDay) case final hit?)
+              EventCandidatesCard(
+                hit: hit,
+                headingPrefix: '翌日',
+                currentEventName: data.dateEventFor(store, targetDay)?.name,
+                canTapRack: (rk) => dayRows.any((r) => r.rack == rk),
+                onTapRack: (rk) {
+                  final rec = dayRows.where((r) => r.rack == rk).firstOrNull;
+                  if (rec == null) return;
+                  _openRecord(
+                    rec,
+                    _digest.where((e) => e.$1.key == rec.key).firstOrNull?.$2,
+                  );
+                },
+              ),
           NextDayCandidatesCard(
             normalSeparated: true,
             store: store,

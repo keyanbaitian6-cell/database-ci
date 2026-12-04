@@ -930,6 +930,40 @@
   .trend-guide-sub.tone-caution { color: #92400e; }
   .trend-guide ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; color: var(--color-ink); }
   .trend-guide li { margin: 3px 0; overflow-wrap: anywhere; }
+
+  /* 店舗別・イベント別の注目候補（参考・検証中）。既存の card / daily-group の質感にそろえる。 */
+  .event-cand { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--color-hairline-silver); border-radius: 16px; background: #fff; }
+  .event-cand-sheet { margin-top: 10px; }
+  .event-cand-head { display: grid; gap: 4px; }
+  .event-cand-kicker { margin: 0; font-size: 12px; font-weight: 700; color: var(--color-apple-blue); }
+  .event-cand-day { margin: 0; font-size: 15px; font-weight: 700; color: var(--color-ink); }
+  .event-cand-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .event-cand-stale { margin: 4px 0 0; font-size: 12px; color: #92400e; background: #fff8e8; border: 1px solid #f0d394; border-radius: 8px; padding: 4px 8px; }
+  .event-cand-sec { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--color-hairline-silver); }
+  .event-cand-sec-title { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 14px; font-weight: 700; color: var(--color-ink); }
+  .event-cand-note { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--color-slate); overflow-wrap: anywhere; }
+  .event-cand-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+  .event-cand-metric { padding: 8px 10px; border-radius: 10px; background: #f5f5f7; border: 1px solid #e5e5ea; display: grid; gap: 2px; }
+  .event-cand-metric.tone-plus { background: #f1f8f4; border-color: #cbe7d6; }
+  .event-cand-metric.tone-minus { background: #fdf4f4; border-color: #f3d2d2; }
+  .event-cand-metric-label { font-size: 11.5px; color: var(--color-slate); }
+  .event-cand-metric-val { font-size: 13px; font-weight: 700; color: var(--color-ink); }
+  .event-cand-groups { display: grid; gap: 8px; margin-top: 8px; }
+  .event-cand-group { padding: 10px 12px; border-radius: 12px; background: #f8f8fa; border: 1px solid #e5e5ea; }
+  .event-cand-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+  .event-cand-group-title { font-size: 13.5px; font-weight: 700; color: var(--color-ink); overflow-wrap: anywhere; }
+  .event-cand-detail { margin: 3px 0 0; font-size: 12px; color: var(--color-slate); overflow-wrap: anywhere; }
+  .event-cand-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .event-cand-chip { display: inline-flex; align-items: center; min-height: 32px; padding: 2px 10px; border-radius: 8px; background: #e8e8ed; color: var(--color-ink); font-size: 13px; font-weight: 600; text-decoration: none; }
+  .event-cand-chip-link { background: #eaf1fb; color: var(--color-apple-blue); }
+  .event-cand-chip-link:active { background: #d6e6fa; }
+  .event-cand-racks { margin-top: 8px; }
+  .event-cand-rack-detail { font-size: 11.5px; line-height: 1.35; color: var(--color-slate); overflow-wrap: anywhere; }
+  .event-cand-mini-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+  .event-cand-mini-tag { display: inline-block; padding: 1px 6px; border-radius: 999px; background: #e8f1fd; color: #0066cc; font-size: 11px; font-weight: 600; }
+  .event-cand-more { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--color-hairline-silver); }
+  .event-cand-more > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13.5px; font-weight: 600; }
+  .event-cand-sec-body { margin-top: 6px; }
 </style>
 </head>
 <body>

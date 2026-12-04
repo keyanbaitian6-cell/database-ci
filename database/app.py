@@ -955,6 +955,14 @@ def main():
         tell('共有用ファイルの更新を受け付けました。書き出し完了までお待ちください。\n')
         def completed(result):
             shared_status.set_busy(False)
+            if not closing[0]:
+                def _export_event_candidates():
+                    try:
+                        import event_candidates
+                        event_candidates.run(DATA_DIR, sync=True)
+                    except Exception as error:  # noqa: BLE001 - 共有更新の完了を止めない
+                        error_log.note(DATA_DIR, 'event-candidates', f'{type(error).__name__}: {error}')
+                threading.Thread(target=_export_event_candidates, name='event-candidates', daemon=True).start()
         try:
             schedule_outputs(reason='手動で共有用ファイルを更新', backup=meruhen, pscube=pscube, done=completed, full=True)
         except Exception:
@@ -2369,6 +2377,13 @@ def main():
                         import error_log
                         error_log.note(self.data_dir, 'daily-learning', f'{type(error).__name__}: {error}')
                         self.results.put('日次学習で処理失敗。従来候補を利用できます。日次学習画面を確認してください。')
+                    # イベント別注目候補（参考・検証中）の独立書き出し。既存の採点・日次学習には影響させない。
+                    try:
+                        import event_candidates
+                        event_candidates.run(self.data_dir, sync=True)
+                    except Exception as error:  # noqa: BLE001 - イベント別候補の失敗で日次学習を止めない
+                        import error_log
+                        error_log.note(self.data_dir, 'event-candidates', f'{type(error).__name__}: {error}')
                     with self.lock:
                         if not self.again:
                             self.running = False
@@ -2528,6 +2543,11 @@ def main():
                     msg = retry_sync_export(DATA_DIR)
                     if msg:
                         daily_worker.results.put(msg)
+                    try:
+                        import event_candidates
+                        event_candidates.sync_existing(DATA_DIR)
+                    except Exception:  # noqa: BLE001 - 同期再試行の失敗で画面を止めない
+                        pass
                 except Exception:  # noqa: BLE001 - 同期再試行の失敗で画面を止めない
                     pass
                 finally:

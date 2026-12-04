@@ -1,6 +1,7 @@
 import {RECOMMENDATION_TYPE, recommendationPlans, recommendationDays, recommendationRows, recommendationFace, RECOMMENDATION_FACES, recommendationResult, recommendationResultKey, mergeRecommendationResults, recommendationNotOlder, recommendationEditMs} from './recommendations.mjs';
 import {updateStatusLines} from './capture_health.mjs';
 import {openDailyLearning, defaultDailyTarget} from './daily_learning.mjs';
+import {eventCandidatesCardHtml, nextIsoDay, parseEventCandidates, upcomingEventCandidates} from './event_candidates.mjs';
 import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, historyCell, historyEditKey, mergeHistoryCells, newHistoryCell} from './event_history.mjs';
 // 閲覧専用の共有ページ（お試し、2026-10-09。EVENT_CALENDAR.md「閲覧専用の共有ページ」）。
 // 読むだけのApps Script（database_android/tool/viewer_drive_script_readonly.gs）からDriveのファイルを読み、
@@ -52,12 +53,14 @@ document.addEventListener('click',event=>{
     void openDailyLearning({store:state.store,target:defaultDailyTarget(),stores:state.model?.stores??[state.store],
       load:()=>getJson(`https://script.google.com/macros/s/${state.id}/exec?file=daily-learning`),
       // P-STATIONの台番のリンク（サイトセブン）に使う機種の番号を、読み込み済みの台の記録から引く（2026-11-15）。
-      records:s=>[...(state.model?.byDay??new Map())].filter(([key])=>key.startsWith(`${s}|`)).flatMap(([,rows])=>rows)});
+      records:s=>[...(state.model?.byDay??new Map())].filter(([key])=>key.startsWith(`${s}|`)).flatMap(([,rows])=>rows),
+      extraTop:(s,target,rows)=>eventCandidatesCardHtml(state.eventCandidates,s,target,{
+        records:rows,currentEventName:eventLabel(state.model?.events?.get(`${s}|${target}`)),inSheet:true})});
   }
 });
 let statsObserver;
 const state = {id: null, name: null, model: null, store: null, year: 0, month: 0, loading: false, notice: '',
-  birthdays: new Map(), eventHistory: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:''};
+  birthdays: new Map(), eventHistory: null, eventCandidates: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:''};
 const HISTORY_LOCAL_KEY='database-share-history-edits:';
 const historySending=new Set();
 
@@ -156,6 +159,33 @@ function storeTrendGuideSection() {
   </details>`;
 }
 
+/** カレンダー画面に出す、今日・明日のイベント別注目候補（PC独立生成・参考）。無ければ ''。 */
+function upcomingEventCandidatesSection(todayDay) {
+  if (!state.eventCandidates || !state.model) return '';
+  const items = upcomingEventCandidates(state.eventCandidates, state.store, todayDay);
+  if (!items.length) return '';
+  const storeRows = [...state.model.byDay].filter(([key]) => key.startsWith(`${state.store}|`)).flatMap(([, rows]) => rows);
+  return items.map(it => eventCandidatesCardHtml(state.eventCandidates, state.store, it.target, {
+    records: storeRows,
+    currentEventName: eventLabel(state.model.events.get(`${state.store}|${it.target}`)),
+    headingPrefix: it.when,
+  })).join('');
+}
+
+/** 日の詳細シートに出す、翌日向けイベント別注目候補（該当時のみ）。無ければ ''。 */
+function nextDayEventCandidatesBox(day) {
+  if (!state.eventCandidates || !state.model) return '';
+  const target = nextIsoDay(day);
+  if (!target) return '';
+  const storeRows = [...state.model.byDay].filter(([key]) => key.startsWith(`${state.store}|`)).flatMap(([, rows]) => rows);
+  return eventCandidatesCardHtml(state.eventCandidates, state.store, target, {
+    records: storeRows,
+    currentEventName: eventLabel(state.model.events.get(`${state.store}|${target}`)),
+    headingPrefix: '翌日',
+    inSheet: true,
+  });
+}
+
 async function load() {
   if (state.loading) return;
   const loadingId = state.id;
@@ -189,8 +219,8 @@ async function load() {
 
 async function updateDocuments(loadingId) {
   const base = `https://script.google.com/macros/s/${loadingId}/exec`;
-  const [meruhen, pscube, events, pscubeEvents, rainbow, history] = await Promise.allSettled(
-    [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history']
+  const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates] = await Promise.allSettled(
+    [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates']
       .map((q, i) => i < 2 ? fetchViewerDocument(base + q, i === 0 ? 'meruhen' : 'pscube', getJson) : getJson(base + q)));
   const doc = (r) => (r.status === 'fulfilled' && r.value && !r.value.error ? r.value : null);
   const m = doc(meruhen), p = doc(pscube);
@@ -212,12 +242,15 @@ async function updateDocuments(loadingId) {
   if (!Array.isArray(fresh.rainbow?.marks)) fresh.rainbow = null;
   try { if (fresh.eventHistory) parsePrivateHistory(fresh.eventHistory); }
   catch { fresh.eventHistory = null; }
+  const freshEventCandidates = parseEventCandidates(doc(eventCandidates));
   const metadata = {};
   state.auxStatus = {};
   for (const key of ['events','pscubeEvents','rainbow','eventHistory']) {
     metadata[key] = fresh[key] || saved[key];
     state.auxStatus[key] = fresh[key] ? '' : saved[key] ? '更新失敗・保存済みデータを表示' : '更新失敗・保存データなし';
   }
+  // 未更新GASや未生成環境では警告を出さず静かに非表示にする。
+  metadata.eventCandidates = freshEventCandidates || parseEventCandidates(saved.eventCandidates) || null;
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
   for(const [site,value] of [['meruhen',m],['pscube',p]]) if(value) metadata.health[site]={
@@ -249,6 +282,7 @@ async function updateDocuments(loadingId) {
 
 function showDocuments(m, p, metadata = {}) {
   state.eventHistory = null;
+  state.eventCandidates = parseEventCandidates(metadata.eventCandidates);
   state.historyDocument = metadata.eventHistory??null;
   try {
     if (metadata.eventHistory) state.eventHistory = parsePrivateHistory(mergeHistoryCells(metadata.eventHistory,localHistoryEdits(),{strict:false}));
@@ -428,6 +462,7 @@ function render() {
         </div>
       </div>
       ${upcomingTrendSection(today.day)}
+      ${upcomingEventCandidatesSection(today.day)}
       ${storeTrendGuideSection()}
       ${healthDetails()}
       <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。＊＝前日までに入力した記録がないイベント。</p>
@@ -1128,6 +1163,7 @@ function openDay(first) {
       ${eventLine(view.day)}
       ${birthdayLines(view.day)}
       ${trendNotesBox(view.day)}
+      ${nextDayEventCandidatesBox(view.day)}
       ${net.total != null ? `<p class="total total-card total-${tone(net.total)}"><span class="label">総${netName}</span>
         <span class="value num ${tone(net.total)}">${signed(net.total)}</span>
         <span class="sub num">${netName}がわかった台 ${net.captured}/${net.racks}台${lowGamesNote(racks)}</span></p>` : ''}
