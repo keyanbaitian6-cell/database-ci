@@ -1138,3 +1138,37 @@
 | 別窓・再開で同営業日の空リンクだけを飛ばす | ローカルで済 | `208cc7b`、PC関連165件と代替リンクのブラウザー試験、実 WebView2 6窓13項目 |
 | 撤去有無の根拠を保存済みデータから調査 | 済 | 幸町863番台の12/3・12/4営業日分の表・グラフ。以降の設置状況は未確認 |
 | 正本への送信 | 利用者指定で未実施 | `tools/push_ci.py --dry-run` で12/5の送信先と両リポジトリの履歴包含を確認 |
+
+### 2026-12-05 Gemini（Antigravity・クラウド）：イベント別自動学習（段階1・2・3）の実装と一時ブランチ引き渡し
+
+- 依頼：利用者「1,2,3やって」「あと、githubactionとかでデータから毎日精度向上アクションみたいなのはできない？」。
+- 基準：`origin/main` `94bca9c`（`1d46004` のレビュー修正・書き出し間引き・PC再起動確認＋`94bca9c` 12/5 改善点分担記録を含む最新履歴。`database-ci` の `5fb28c6` はこれより古い履歴）。作業ブランチ：**`cloud/20261205-event-learning`**（`main` 直接 push・PR 作成はしていない）。
+- 対象サイトへ接続していない。原本実データ・`journal.sqlite3`（`outcomes`・`decisions`）・進行中の前向き検証6本の途中成績は開いていない。
+- **変更・新規ファイル（5ファイル＋共有記録）**：
+  - 新規 `database/event_learning.py`：イベント別自動学習の独立エンジン（段階1〜3＋独立状態 DB `data/event-learning/state.sqlite3`＋CLI）。
+  - 変更 `database/event_candidates.py`：段階1〜3の非破壊統合（既定 `learning=None` で単体呼び出し完全互換、`_run_locked` で例外完全隔離＋`skip_sources` 除外＋`finally: close()`、本番 `database/data` 時のみアナスロ長期分析 JSON 補完〔成熟済み `<= ref_day - 8` 限定〕でテスト一時フォルダへの実データ混入を遮断）。Claude のレビュー修正1〜9（`_keep_previous`・`content_hash`・`_label_input_day`・`conform_document`・`_RUN_LOCK`・`sync-pending`・`_fingerprint`・SQL日付絞り・今日/明日2日限定）をすべて保持。
+  - 新規 `database/run_event_learning.cmd`：PC 側でイベント学習＋候補書き出し・同期を手動1クリックまたは Windows タスクスケジューラ（`--scheduled` で無停止終了）から定時実行できる補助バッチ。
+  - 新規 `EVENT_LEARNING.md`：段階1〜3の数式・リーク防止・安全境界・限界・PC自動化と GitHub Actions の役割分担をまとめた仕様書。
+  - 新規 `database/tests/test_event_learning.py`：12件の単体・リーク・エンドツーエンド・実 GAS 射影（Node.js `vm`）検証テスト。
+- **実装した3段階の要点**：
+  1. **段階1（`Stage1EventTrendLearner`）**：店舗 × イベントキー × カテゴリ（16カテゴリ＋物理3連以上プラス塊過剰度）の直前28暦日比超過プラス率を忘却経験ベイズ（半減期120日・事前擬似日数6.0）で毎日更新。前日以前入力済みイベント（JST `updated_at < day`）と暦特定日のみ学習対象とし、当日入力（`＊`）・時刻不明は除外。有効1.5回以上で `note` へ学習注記を自動追記、`verdict == 'weak'` の既存セクションは `badge='最近弱め（学習）'`・`tone='caution'` へ自動降格、手書きルールに無い新規取材名（`ev_raw:*`、開催回数表記「第○回」「○回目」を正規化しつつ通常語は保護）で有意傾向を検出したときは「学習検出／学習注意」セクションを自動生成。
+  2. **段階2（`Stage2RuleWeightLearner`）**：各主要セクション対象台および長町南バラエティ4構成要素（`nm:var_daily` / `nm:var_500_unlucky` / `nm:var_500_rb` / `nm:var_at_unexploded`）を `state.sqlite3` の `rule_predictions` へ初回固定保存（`INSERT OR IGNORE`）、8日成熟後に `rule_outcomes` へ自動採点、忘却半減期90日・事前8.0からオンライン重み $W_r \in [0.50, 1.80]$ を算出。折りたたみでない主要候補セクション間を重み降順で安定ソートし、長町南バラエティの台スコアリングへ乗算（未学習時は `1.0` で従来と完全一致）。
+  3. **段階3（`EventAwareBlindModel`）**：基本11次元＋イベント文脈7次元（強ペナルティ2.0）＝18次元の条件付きランキングモデル（3忘却半減期 × 3正則化＝9エキスパート忘却 BMA・3ホライゾン行列共有＋`math.sumprod`＋1パス `fit_and_rank_many`＋非破壊スカラー減衰）。基準11次元モデルと並列で `model_predictions` / `model_outcomes` へ初回固定シャドー記録。過去日学習時の段階1参照も `as_of_day=next_d`（`<= next_d - 8`）で時間リークを完全排除し、学習・推論とも同じ履歴更新タイミングに統一。成熟14日以上かつイベント日5日以上で、イベント該当日／特定日に限り「イベント学習モデル注目台（参考・検証中）」を折りたたみ表示（`collapsed: true`）。
+- **既存資産への影響と配布**：
+  - `core.py`・`daily_learning*.py`・`journal.sqlite3`・前向き検証6本・GAS 2本・`database-viewer`・`database-share`・Android アプリ（`main.dart`）は**一切無変更**。
+  - 既存の `event-candidates.json` 公開スキーマ（`event_candidates_projection.js`）と完全互換のため、**GAS 再貼り替え・Web ページ再公開・APK 更新は不要**（APK は利用者の指示待ちで未更新）。PC 側へ取り込んでアプリを再起動すればそのまま iPhone 閲覧ページと共有カレンダーへ反映される。
+- **実行速度の最適化**：初版の合成ベンチマーク（240日×3店舗×120台・2日分・キャッシュ無）32.79秒を、`math.sumprod`・`lru_cache`・日次行列の1回算出＆3ホライゾン加算・1パス `fit_and_rank_many` により **7.97秒（4.1倍高速化）** まで短縮。
+- **GitHub Actions での毎日精度向上の整理**：実データ・原本 DB は PC 側にしかなく規約上 GitHub に置けないため、毎日の実データ学習は PC 側（`app.py` 自動実行＋必要に応じ `run_event_learning.cmd --scheduled` の Windows タスクスケジューラ登録）が担当し、GitHub Actions は既存 `regression.yml` によるリーク・過学習・回帰ガードを担当する役割分担を `EVENT_LEARNING.md` にも明記。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 段階1・2・3の単体・リーク防止・1パス等価性・独立DB分離・GAS実射影 | 済 | `database/tests/test_event_learning.py` 12件 OK（Node.js `vm` で `event_candidates_projection.js` の `projectEventCandidates` 実通過・半角カナ0文字・`journal.sqlite3` 未作成確認含む） |
+| 既存イベント候補（Claudeレビュー修正1〜9含む）・イベント履歴（JST / UTC） | 済 | `TZ=Asia/Tokyo python3 -m unittest discover -s tests -p 'test_event_*.py'` 98件 OK（10.75s）、`TZ=UTC` 同 98件 OK（10.75s） |
+| 既存の日次学習・アプリワーカー／起動／終了への無影響 | 済 | `test_daily_learning*.py` 127件 OK（14.74s）、`test_app_output_worker.py` / `test_app_shutdown.py` / `test_app_startup.py` 7件 OK（8.28s） |
+| 既存 GAS 射影・共有カレンダー JS 互換試験 | 済 | `node --test database_android/tool/test_event_candidates.mjs database_android/tool/test_daily_learning.mjs database_android/tool/test_viewer_drive_script_readonly.mjs` 20件 PASS（0.97s） |
+| 実運用規模の合成速度（240日×3店舗×120台・2日分・キャッシュ無） | 済 | 7.97秒（最適化前 32.79秒 → 4.1倍高速化） |
+| クラウド一時ブランチへの送信 | 済 | `imakurudev-eng/database` ブランチ `cloud/20261205-event-learning` へ push（`main` 直接 push・PR 作成なし） |
+| PC 全試験（`selenium` 含む）・実 PC 原本 DB での初回実行・Windows での `run_event_learning.cmd`・正本 `main` 送信 | 未確認（PC 側ローカル AI 引き継ぎ） | クラウド環境に実 DB・Windows 環境・`selenium` ブラウザが無いため未実施 |
+
+- 次の手順（PC 側ローカル AI）：①`git status` で別作業の混入が無いことを確認し `git fetch origin cloud/20261205-event-learning` ②`main` へ取り込み ③`cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests` で PC 全試験確認 ④`python tools/push_ci.py` で正本 `main` へ1回送信 ⑤送信後に `git push origin --delete cloud/20261205-event-learning` で一時ブランチ削除 ⑥利用者が `database/start.cmd` で PC アプリを起動し直し（または `run_event_learning.cmd` を1回試し）、`data/event-learning/state.sqlite3` 生成と iPhone 閲覧ページ／共有カレンダーの表示を確認。
+
