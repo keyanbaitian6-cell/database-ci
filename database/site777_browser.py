@@ -188,8 +188,9 @@ def safe_url(url) -> str:
 
 
 class DiagnosticLog:
-    def __init__(self, data_dir):
-        self.path = Path(data_dir).resolve() / 'logs' / 'site777-browser.log'
+    # name：data/logs の中のファイル名。メルヘンの取り込み窓も同じ形で meruhen-browser.log に残す（2026-12-06）。
+    def __init__(self, data_dir, name='site777-browser.log'):
+        self.path = Path(data_dir).resolve() / 'logs' / name
         self.lock = threading.Lock()
 
     def write(self, kind, **data):

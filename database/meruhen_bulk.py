@@ -112,10 +112,18 @@ class BulkWindow:
             if self.finished or bi.finished_path(data_dir, self.window_id).exists() or report.get('state') == 'done':
                 return 'done', self.finished or ''
             reason = report.get('message') if report.get('state') == 'stopped' else ''
+            if not reason and self.ended_unexpectedly(report):
+                reason = bi.UNEXPECTED_EXIT
             return 'stopped', reason or '窓が閉じられました'
         if report.get('state') not in bi.BULK_STATE_LABELS:
             return 'preparing', '取り込み窓を開いています'
         return report['state'], report.get('message') or ''
+
+    @staticmethod
+    def ended_unexpectedly(report):
+        """窓が自分で閉じた印（closed_at）を書く版の窓なのに、印が無いまま消えたか（2026-12-06）。
+        ×で閉じた・自動で閉じた窓は印を書いてから終わる。印を書かない古い版の窓（diagnostics なし）は決めつけない。"""
+        return bool(report.get('diagnostics')) and not report.get('closed_at') and report.get('state') != 'done'
 
     def auth_entered(self, data_dir):
         """窓が状態のファイルに書いた、人間認証待ちになった時刻（UNIX秒）。認証待ちでない・分からないときは None。"""

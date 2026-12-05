@@ -48,6 +48,11 @@ class BrowserConnection:
             self.document_status = None
             self.revision += 1
 
+    def is_document(self, url):
+        """url がいま開いている（開こうとしている）上の文書か。#以降は比べない（記録用、2026-12-06）。"""
+        with self.lock:
+            return unquote(str(url).split('#')[0]) == unquote(self.url.split('#')[0])
+
     def http_error(self, url, status):
         with self.lock:
             if status >= 400 and unquote(str(url).split('#')[0]) == unquote(self.url.split('#')[0]):
@@ -211,14 +216,36 @@ def is_youtube_request(url):
     return any(host == name or host.endswith('.' + name) for name in _YOUTUBE_HOSTS)
 
 
-def install_webview2_handlers(window, connection, failed, on_start=lambda: None):
+def process_failure(args):
+    """WebView2 の ProcessFailed の中身（記録用）。古い WebView2 に無い項目は空にする。"""
+    def text(name):
+        value = getattr(args, name, None)
+        return None if value is None else str(value)
+    code = getattr(args, 'ExitCode', None)
+    return {'process': text('ProcessFailedKind') or 'Unknown', 'reason': text('Reason'),
+            'exit_code': code if type(code) is int else None,
+            'description': (text('ProcessDescription') or '')[:80] or None}
+
+
+def install_webview2_handlers(window, connection, failed, on_start=lambda: None, observe=None):
     """Called on WinForms before_show, before the first site navigation.
 
     Native callbacks never wait for evaluate_js on the UI thread. Keep handler
     references alive for pythonnet, and do not change headers/UA/DNS or Cookies.
+    observe(kind, **data)：記録だけをする呼び出し（2026-12-06、メルヘンの取り込み窓）。読み込みの失敗
+    （navigation_failed）、表示中の文書の HTTP 400 以上（http_error）、WebView2 の部品の異常終了（process_failed）を渡す。
+    observe の失敗で取り込みは止めない。P’s CUBE は渡さない（今までどおり）。
     """
     control = window.native.webview
     handlers = []
+
+    def tell(kind, **data):
+        if observe is None:
+            return
+        try:
+            observe(kind, **data)
+        except Exception:  # noqa: BLE001 -- 記録できなくても取り込みは続ける
+            pass
 
     def started(sender, args):
         connection.start(str(args.Uri), args.NavigationId)
@@ -226,7 +253,12 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None)
             on_start()
 
     def completed(sender, args):
-        if connection.navigation_completed(args.NavigationId, args.IsSuccess, str(args.WebErrorStatus)):
+        error = str(args.WebErrorStatus)
+        if not args.IsSuccess and error != 'OperationCanceled':  # 取り消し＝次の移動に置き換わっただけ
+            status = getattr(args, 'HttpStatusCode', None)
+            tell('navigation_failed', error=error, status=status if type(status) is int else None,
+                 href=connection.url)
+        if connection.navigation_completed(args.NavigationId, args.IsSuccess, error):
             failed()
 
     def ready(sender, args):
@@ -234,8 +266,16 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None)
             attach(sender.CoreWebView2)
 
     def response(sender, args):
-        if args.Response is not None and connection.http_error(str(args.Request.Uri), args.Response.StatusCode):
+        if args.Response is None:
+            return
+        url, status = str(args.Request.Uri), args.Response.StatusCode
+        if connection.http_error(url, status):
             failed()
+        if observe is not None and status >= 400 and connection.is_document(url):
+            tell('http_error', status=status, href=url)
+
+    def process_failed(sender, args):
+        tell('process_failed', **process_failure(args))
 
     def youtube_request(sender, args):
         if is_youtube_request(args.Request.Uri):
@@ -243,6 +283,11 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None)
 
     def attach(core):
         core.WebResourceResponseReceived += response
+        if observe is not None:
+            try:
+                core.ProcessFailed += process_failed
+            except Exception:  # noqa: BLE001 -- 記録だけの受け手。付けられなくても取り込みは止めない
+                pass
         try:
             from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext as kinds
             # 古いWebView2にはAllが無い（anaslo_browser_host と同じ確認）。そのときは種類ごとに登録する。
@@ -257,7 +302,7 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None)
         except Exception:  # noqa: BLE001 -- 取り込みは止めない。枠はこれまでどおりJSで隠す
             pass
 
-    handlers.extend([started, completed, ready, response, youtube_request])
+    handlers.extend([started, completed, ready, response, youtube_request, process_failed])
     # Observe navigation before CoreWebView2 initialization starts the first load.
     control.NavigationStarting += started
     control.NavigationCompleted += completed

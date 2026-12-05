@@ -33,6 +33,7 @@ import error_log
 from file_io import atomic_writer, take_notice, write_notice
 from meruhen_bulk_registry import BulkRegistry, EmptyMachineTables
 from pscube_connection import BrowserConnection, install_webview2_handlers, present_connection_failure, reopen_page, retry_target
+from site777_browser import DiagnosticLog
 
 from collector import HEADERS, HEADERS_NO_MAX_HOLD, HOST, parse_table
 import pachinko
@@ -1138,6 +1139,46 @@ BULK_STATE_LABELS = {'preparing': '準備中', 'auth': '人間認証待ち', 'ru
                      'done': '完了', 'stopped': '中断'}
 BULK_FOLDER = 'meruhen-bulk'
 
+# 取り込み窓の記録（2026-12-06 利用者「AとBを入れて」）。12/5分の一括取り込みで6窓のうち4窓が「認証・確認の画面」の
+# まま閉じたが、サイトの確認画面・通信エラー・ブラウザの異常・×で閉じた、のどれかを記録から決められなかった。
+# 窓の状態の移り変わり、認証待ちに入ったページの場所（?以降の値は残さない）、読み込みの失敗、WebView2 の部品の
+# 異常終了、窓が自分で閉じたことを data/logs/meruhen-browser.log に残す。記録だけで、サイトへのアクセスは増えない。
+BROWSER_LOG = 'meruhen-browser.log'
+# WebView2 の部品のうち、落ちるとページが使えなくなるもの（それまでは何も出さずに止まっていた）。
+# 広告の枠（FrameRenderProcessExited）・GPU などは WebView2 が立て直すので、記録だけにする。
+BLOCKING_PROCESS_FAILURES = {'BrowserProcessExited': 'ブラウザが異常終了しました',
+                             'RenderProcessExited': 'ブラウザの表示部分が異常終了しました'}
+PROCESS_FAILURE_REASONS = {'Crashed': '異常', 'OutOfMemory': 'メモリ不足', 'Unresponsive': '応答なし',
+                           'Terminated': '外から終了', 'LaunchFailed': '起動失敗', 'ProfileDeleted': '保存場所の削除',
+                           'Unexpected': '不明'}
+# 窓が自分で閉じた印（状態のファイルの closed_at）が無いまま、窓のプロセスが消えたとき（親画面が出す）。
+UNEXPECTED_EXIT = '窓が予期せず終了しました（ブラウザかプログラムの異常の可能性）'
+
+
+def page_place(url):
+    """認証待ちの文と記録に出す、ページの場所（?・#以降は出さない）。メルヘンのサイトならパスだけ、
+    ほかのサイトならホストとパス、ブラウザの画面（data: など）なら種類だけ。"""
+    try:
+        parsed = urlparse(str(url or ''))
+    except ValueError:
+        return '不明'
+    if parsed.scheme not in ('http', 'https'):
+        return f'ブラウザの画面 {parsed.scheme}:' if parsed.scheme else '不明'
+    path = parsed.path or '/'
+    place = path if parsed.hostname == HOST else f'{parsed.hostname}{path}'
+    return place if len(place) <= 60 else place[:59] + '…'
+
+
+def browser_failure_message(info):
+    """WebView2 の部品の異常終了（pscube_connection.process_failure の形）のうち、ページが使えなくなるものの文。
+    それ以外は None（記録だけ）。"""
+    what = BLOCKING_PROCESS_FAILURES.get(info.get('process'))
+    if what is None:
+        return None
+    reason = info.get('reason')
+    detail = f'（理由：{PROCESS_FAILURE_REASONS.get(reason, reason)}）' if reason else ''
+    return (f'{what}{detail}。この窓を閉じてから一括取り込みをもう一度押すと、閉じた窓だけ開き直します。')
+
 
 def bulk_label(store, direction):
     """親画面・窓の題名に出す名前（例：幸町・下）。"""
@@ -1246,33 +1287,64 @@ class BulkStart:
         self._checked_at = None
         # 人間認証待ちになったらタスクバーを点滅させ、抜けたら止める（run_session が窓の題名で設定する）
         self.flash = None
+        # 状態の移り変わりを記録する note(kind, **data)（run_session が meruhen-browser.log へつなぐ、2026-12-06）
+        self.note = None
+        self._written_at = None
+        self._closed_at = None
+        self._write_lock = threading.Lock()
 
-    def report(self, state, message='', checked_cutoff=None, checked_list=None):
-        previous = self.state
+    @property
+    def last_message(self):
+        return self._written_status[1] if self._written_status else ''
+
+    def report(self, state, message='', checked_cutoff=None, checked_list=None, where=None):
+        """where：認証待ちに入ったページのURL（記録に場所だけ残す）。"""
+        previous, previous_message = self.state, self.last_message
         self.state = state
         if self.flash is not None and (state == 'auth') != (previous == 'auth'):
             try:
                 self.flash(state == 'auth')
             except Exception as error:  # noqa: BLE001 - 点滅は知らせだけ。失敗しても取り込みは続ける
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.flash', error)
+        if self.note is not None and (state != previous or (state == 'auth' and message != previous_message)):
+            try:
+                self.note('state', state=state, message=str(message)[:160],
+                          **({'href': where, 'place': page_place(where)} if where else {}))
+            except Exception:  # noqa: BLE001 - 記録できなくても取り込みは続ける
+                pass
         written = (state, message, checked_cutoff, checked_list)
         if written == self._written_status:
             return True
-        try:
-            with atomic_writer(self.status_path) as out:
-                json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
-                           'store': self.store, 'direction': self.direction, 'day': self.day, 'pid': os.getpid(),
-                           'at': datetime.now().astimezone().isoformat(timespec='seconds'),
-                           'checked_cutoff': checked_cutoff, 'checked_list': checked_list}, out, ensure_ascii=False)
-        except OSError as error:
-            error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
-            return False
-        self._written_status = written
-        return True
+        return self._write(written)
 
-    def _wait_for_auth(self, message):
+    def _write(self, written, at=None):
+        state, message, checked_cutoff, checked_list = written
+        at = at or datetime.now().astimezone().isoformat(timespec='seconds')
+        with self._write_lock:
+            try:
+                with atomic_writer(self.status_path) as out:
+                    # diagnostics：この版から closed_at（窓が自分で閉じた時刻）を書く。印の無い古い窓と見分ける。
+                    json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
+                               'store': self.store, 'direction': self.direction, 'day': self.day, 'pid': os.getpid(),
+                               'at': at, 'checked_cutoff': checked_cutoff, 'checked_list': checked_list,
+                               'diagnostics': 1, 'closed_at': self._closed_at}, out, ensure_ascii=False)
+            except OSError as error:
+                error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
+                return False
+            self._written_status, self._written_at = written, at
+            return True
+
+    def mark_closed(self):
+        """窓が自分で閉じた印を状態のファイルに足す（完了・×・中断のどれでも。2026-12-06）。印の無いまま窓の
+        プロセスが消えたら、親画面は「予期せず終了」と出す。状態・文・時刻（at）は最後に書いたままにする。"""
+        self._closed_at = datetime.now().astimezone().isoformat(timespec='seconds')
+        written = self._written_status or (self.state if self.state in BULK_STATE_LABELS else 'preparing', '',
+                                           None, None)
+        return self._write(written, at=self._written_at)
+
+    def _wait_for_auth(self, message, url=None):
         self._may_open_list = False
-        self.report('auth', message)
+        self.report('auth', message, where=url)
         return False
 
     def _waiting_for_check(self, window):
@@ -1356,13 +1428,20 @@ class BulkStart:
         # ページの読み込みが止まっていても、保存を伴わない完了通知は受け取れる。
         if self._finish_from_peer(bridge):
             return False
+        # ブラウザの表示部分が落ちたページは、何をしても進まない（それまでは最後の表示のまま黙って止まっていた。
+        # 2026-12-06）。次にページを開いたら（移動が始まったら）消える。
+        failure = getattr(bridge, '_browser_failure', None)
+        if failure is not None:
+            self.report('stopped', failure)
+            return False
 
         url = window.get_current_url()
         if not url or url == 'about:blank':
             return False  # 起動時の空白ページは入口の移動枠を消費しない
         kind = page_kind(url, self.store)
         if kind == 'outside':
-            return self._wait_for_auth('認証・確認の画面です。窓を選んで済ませてください（済んだら続けます）。')
+            return self._wait_for_auth(f'認証・確認の画面です［{page_place(url)}］。'
+                                       '窓を選んで済ませてください（済んだら続けます）。', url)
         if not bridge._overlay_ready.is_set():
             if self.state == 'running' and state['message'] == '保存処理中・完了待ち' and not any(
                     child.poll() is None for child in bridge._children):
@@ -1371,7 +1450,7 @@ class BulkStart:
 
         waiting = self._waiting_for_check(window)
         if waiting and '確認画面' in waiting:
-            return self._wait_for_auth('人間認証の画面です。窓を選んで済ませてください（済んだら続けます）。')
+            return self._wait_for_auth('人間認証の画面です。窓を選んで済ませてください（済んだら続けます）。', url)
         if kind not in ('list', 'capture'):
             if self._may_open_list and same_page_url(url, BROWSER_URLS[self.store]):
                 if not waiting:
@@ -1384,7 +1463,8 @@ class BulkStart:
                 document, deadline = self._list_navigation
                 if document == bridge._documents and monotonic() < deadline:
                     return False  # 移動直後に元の文書がまだ見えている
-            return self._wait_for_auth('機種一覧へ進めませんでした。必要な確認を済ませ、この店の機種一覧を開いてください。')
+            return self._wait_for_auth('機種一覧へ進めませんでした。必要な確認を済ませ、この店の機種一覧を開いてください。',
+                                       url)
 
         self._may_open_list = False
         self._list_navigation = None
@@ -1725,6 +1805,8 @@ class _Bridge:
         # 画面を開いたとき・自動取り込みをONにしたときに決める。
         self._fresh_since = datetime.now().astimezone()
         self._overlay_ready = threading.Event()
+        # WebView2 の部品が落ちてページが使えなくなったときの文（None＝無事）。次の移動の開始で消す（2026-12-06）。
+        self._browser_failure = None
         self._auto_display = None
         self._manual_continuation = True
         # 台帳への書き込みに失敗しても、自分の窓は先へ進める。
@@ -3044,11 +3126,20 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         if not BulkRegistry(data_dir / BULK_FOLDER).admits(key, window_id):
             return  # 起動元が台帳を確定できなかった窓はサイトを開かない
     take_finished_message(data_dir, window_id)  # 同じ窓IDの古い知らせが残っていれば消す（ほかの窓の分は消さない）
+    browser_log = DiagnosticLog(data_dir, BROWSER_LOG)
+    window_name = bulk_label(store, bulk['direction']) if bulk is not None else '単独'
+
+    def note(kind, **data):
+        browser_log.write(kind, window=window_name, id=window_id, **data)
+
+    note('start', store=store or 'nagamachiminami', day=bulk['day'] if bulk is not None else None,
+         direction=bulk['direction'] if bulk is not None else None, pid=os.getpid())
     starter = None
     window_detail = ''
     if bulk is not None:
         starter = BulkStart(store, bulk['day'], bulk['direction'], bulk_status_path(data_dir, window_id),
                             peers=bulk.get('peers', ()))
+        starter.note = note
         window_detail = f'{bulk_label(store, bulk["direction"])}・{bulk["day"]}・窓 {window_id}'
         starter.report('preparing', '取り込み窓を開いています')
     layout = load_browser_layout(data_dir, _desktop_rect())
@@ -3179,17 +3270,36 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                 bridge._render_auto()
         threading.Thread(target=show, name='meruhen-connection-error', daemon=True).start()
 
+    def navigation_started():
+        bridge._overlay_ready.clear()
+        bridge._browser_failure = None  # 新しいページを開き始めた＝表示部分は作り直される
+
+    def observe(kind, **data):
+        # WebView2 の UI の呼び出しの中なので、待つ処理はしない（記録と印だけ）。
+        if kind == 'process_failed':
+            message = browser_failure_message(data)
+            if message is not None:
+                bridge._browser_failure = message
+                error_log.note(data_dir, 'meruhen.browser.process_failed',
+                               f'{message}（{data.get("process")}・{window_detail or window_name}）')
+        note(kind, **data)
+
     def install_native():
         if starter is not None:
             install_bounded_webview2_evaluation(window)
         native_handlers.extend(install_webview2_handlers(
-            window, bridge._connection, failed, bridge._overlay_ready.clear))
+            window, bridge._connection, failed, navigation_started, observe=observe))
 
     if hasattr(window.events, 'before_show'):
         window.events.before_show += install_native
     window.events.loaded += install_overlay
     webview.start(func=watch_advance_signal, gui='edgechromium',
                   private_mode=False, storage_path=str(webview_storage(db_path)))
+    # ここまで来た＝窓が閉じた（自動で閉じた・×・中断のどれでも）。来ないまま消えたら、親画面は「予期せず終了」と出す。
+    if starter is not None:
+        starter.mark_closed()
+    note('closed', state=starter.state if starter is not None else None,
+         message=str(starter.last_message)[:160] if starter is not None else None)
     if bridge._layout['window'].get('x') is not None:
         save_browser_layout(Path(db_path).parent, bridge._layout)
     backup_after_session(bridge._children, db_path, bulk_window_id=window_id if bulk is not None else None)

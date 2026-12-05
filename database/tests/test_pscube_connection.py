@@ -205,7 +205,7 @@ class ConnectionTests(unittest.TestCase):
         failed = []
         started = []
         refs = install_webview2_handlers(window, self.c, lambda: failed.append(True), lambda: started.append(True))
-        self.assertEqual(len(refs), 5)
+        self.assertEqual(len(refs), 6)  # 2026-12-06：ProcessFailed の受け手（observe を渡したときだけ付ける）も保持
         control.NavigationStarting.items[0](control, types.SimpleNamespace(Uri=ROOT_URL, NavigationId=1))
         self.assertEqual(self.c.url, ROOT_URL)
         started.clear()

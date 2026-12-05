@@ -23,6 +23,7 @@
 - **送信・公開**：12/5 昼、Claude が Gemini の一時ブランチ `198fff0`（イベント別自動学習）と Codex の未送信4コミットを取り込んで正本 `main` へ送信（末尾「2026-12-05 昼 Claude（Opus 5.5）：Gemini の一時ブランチ…」）。`database-ci` は16日に追いつかせる。閲覧ページ `f2699ac`・共有カレンダー `0a643e6`（12/5、イベント別候補）を公開済みで、今回の送信では公開は要らない。
 - **イベント別自動学習（Gemini、12/5）**：PCアプリを起動し直したあとの実データでの初回実行（`data/event-learning/state.sqlite3` ができる・`errors.log` に `event-candidates` が出ない）は未確認。手で動かすバッチの安全策（12/5 午後 Claude）と Gemini の担当4・5は、12/6 0時台に全体ゲートのあと正本へ送信。閲覧ページ（`3d860e2`）・共有カレンダー（`54042be`）にも12/6 0時台に公開。末尾の節。
 - **今夜（12/5の夜）の取り込みのあとに見るもの**：担当表の6（Claude、12/6朝）。
+- **取り込み窓の記録（A）とポートの見張り（B）**（12/6 Claude）：PCアプリを起動し直したあとの晩に、`data/logs/meruhen-browser.log`・`data/logs/ports.log` で、止まった窓の理由と0時台のポートの使い手を確かめる。末尾の 12/6 朝の2節。
 - **Codex 担当1〜3**：文書7件の整理、CI試験の修正・時間依存一覧、メルヘンの空リンク共有はローカルで済。担当1の `AGENTS.md` の予定2行は利用者の確認待ち。4コミットは 12/5 昼に利用者の決定で正本へ送信した（Claude）。
 
 ### 2026-12-01 0時 Claude（Opus 5.5）：サイトセブンの窓に「読み込み待ち」のカードを足した
@@ -1519,3 +1520,57 @@
 | どのプログラムがポートを使い切ったか | 未確認 | 記録の仕組みが無い（案B） |
 | 4窓が止まった画面の中身 | 未確認 | URL・異常を記録していない（案A） |
 | コード・設定の変更 | 対象外 | 調べただけ |
+
+### 2026-12-06 朝 Claude（Opus 5.5）：取り込み窓が止まった理由の記録（A）と、取り込み中のポートの見張り（B）を実装
+
+- 依頼：上の節の改善案に、利用者「AとBを入れて」。基準 `fee5caa`。サイトへのアクセスは増えない（記録と、自分のPCの一覧を読むだけ）。
+- 完了の条件（着手前に利用者に見せたもの）：
+  - メルヘンの取り込み窓で、認証待ちに入ったページの場所（`?` 以降は残さない）・ブラウザの異常（`ProcessFailed`）・読み込みの失敗・窓の終わり方を記録する。
+  - PCアプリの一括取り込みの一覧で、「サイトの確認画面」「通信エラー」「ブラウザの異常」「窓の異常終了」を分けて出す。取り込み窓はPCアプリにしか無いので、表示はPCアプリだけ。
+  - 取り込み窓が開いている間、TCP・UDP の使用数とプログラム別の上位を記録する。
+- **A（`browser_import.py`・`meruhen_bulk.py`・`pscube_connection.py`・`site777_browser.py`・`app.py`）**
+  - 記録先 `data/logs/meruhen-browser.log`（サイトセブンと同じ JSON 1行ずつ、1MB×5世代。`site777_browser.DiagnosticLog` にファイル名の引数を足して共用）。1行ごとに窓の名前（例：幸町・下）と窓IDを付ける。
+    - `start`：窓を開いた（店・日・向き・PID）。
+    - `state`：状態が変わったとき（準備中→取り込み中→認証待ち…）。認証待ちは、ページの場所が変わるたびに1行。`href` は場所と項目名だけ（値は残さない、`safe_url`）、`place` は画面に出す場所。
+    - `navigation_failed`：ページの読み込みの失敗（`WebErrorStatus`。`OperationCanceled`＝次の移動に置き換わっただけ、は残さない）。
+    - `http_error`：開いている文書が HTTP 400 以上（画像などの部品は残さない）。
+    - `process_failed`：WebView2 の部品の異常終了（種類・理由・終了コード）。
+    - `closed`：窓が自分で閉じた（完了・×・中断のどれでも。最後の状態と文）。
+  - 画面の文：
+    - 認証・確認の画面（2店のページの外）は「認証・確認の画面です［/場所］。…」と場所を出す（メルヘンのサイトならパスだけ、ほかのサイトならホストとパス、`data:` などは「ブラウザの画面」）。
+    - WebView2 の表示部分（`RenderProcessExited`）・ブラウザ全体（`BrowserProcessExited`）が落ちたら、「中断（ブラウザの表示部分が異常終了しました（理由：メモリ不足 など）。この窓を閉じてから一括取り込みをもう一度押すと、閉じた窓だけ開き直します。）」と出して止まる。**それまでは最後の表示（例：保存処理中・完了待ち）のまま黙って止まっていた**（12/2・12/3・12/4分に「取り込み中」のまま更新されなかった窓と同じ見え方。ただしそれが原因だったかは未確認）。次の移動が始まると消える。広告の枠・GPU などほかの部品は WebView2 が立て直すので記録だけ。`errors.log` にも `meruhen.browser.process_failed` を1行。
+    - 窓は閉じるとき状態のファイルに `closed_at` を書く（`diagnostics: 1` と合わせて、この版の窓だと分かる）。印の無いまま窓のプロセスが消えたら、PCアプリの一覧に「中断（窓が予期せず終了しました（ブラウザかプログラムの異常の可能性））」と出し、`errors.log` に `meruhen.bulk.exit`。×で閉じた窓は今までどおり「窓が閉じられました」。古い版の窓（印を書かない）は決めつけない。
+    - 終了コードは使わなかった：PCアプリを起動し直すと、窓は台帳の記録（`Registration`）で見張るので終了コードが取れないため。
+  - `pscube_connection.install_webview2_handlers` に `observe` を足した（渡したときだけ `ProcessFailed` を付ける）。P’s CUBE は渡さないので今までどおり。
+- **B（`port_watch.py` 新規、`app.py`）**
+  - PCアプリが30秒ごとに、取り込み窓（メルヘン・サイトセブン・P’s CUBE）が開いている間と、最後に閉じてから5分（書き出しの分）、`netstat -anoq` を読んで `data/logs/ports.log` に1行残す。
+    - 中身：TCP の数・状態別（日本語の「バインド」は BOUND）・49152 以上の番号の使用数、UDP の数・使用数、TCP・UDP のプログラム別上位5（名前は `QueryFullProcessImageNameW`、読めない守られたプログラムは `tasklist`）、TIME_WAIT の相手（IP:ポート）上位5（TIME_WAIT は PID が 0 になるため）。
+    - 使用数が 16384 の75%を超えたら `errors.log` に `ports.high`（最多のプログラム名つき）。
+  - 数えるのは別の糸で、前の回が終わっていなければその回は飛ばす（画面は止めない）。このPCで1回 0.1〜0.8秒。Windows 以外では何もしない。
+- 試験：`tests/test_capture_diagnostics.py`（新規）25件。`test_pscube_connection.py` の保持する受け手の数を5→6（`ProcessFailed` の分）。
+  - 関係する既存の試験と合わせて 102件 OK（`test_capture_diagnostics`・`test_meruhen_bulk`・`test_pscube_connection`・`test_site777_browser`、`TZ=JST-9`）。
+  - わざと壊した7通り（ブラウザ異常で止めない・予期せず終了を出さない・閉じた印を書かない・場所を出さない・`ProcessFailed` を付けない・バインドを数えない・閉じた後は見ない）すべてで落ちることを確かめ、元に戻した。
+  - 書いている途中、試験で本当の誤りが1つ見つかった：異常の種類を `kind` という名前で渡し、記録の関数の引数 `kind` とぶつかって例外になっていた。項目名を `process` に直した。
+- **利用者がやること**：PCアプリを `database/start.cmd` から起動し直す（Bの見張りはPCアプリの起動で始まる。取り込み窓は開くたびに新しいコードを読む）。
+- 今夜の取り込みのあとに見るもの：`data/logs/meruhen-browser.log`（止まった窓の `state`・`navigation_failed`・`process_failed`・`closed` の有無）、`data/logs/ports.log`（0時台の使用数と上位のプログラム）、Windows の System ログの Tcpip 4231・4266。
+- 全体ゲート（1回目、`/c/w/cbw-diag`）の pc-tests で2件落ちた（1,521件中）。どちらもこの変更が原因。
+  1. `test_browser_cookies` の偽の WebView2 に `ProcessFailed` が無く、受け手を付けるときの例外で窓の起動が止まった。記録だけの受け手なので、付けられなくても止めないようにした（`try`）。再発試験 `test_a_core_without_process_failed_still_opens_the_window` を足し、直しを外すと落ちることを確かめた。
+  2. `test_undefined_names`（このリポジトリの未定義の名前の確認）が、`port_watch.summarize` の中の入れ子の関数の内包表記を読み違えた。入れ子をやめて `top_programs` に分けた。
+  - 落ちた2件と新しい試験は 35件 OK。決まり（落ちた項目だけの流し直し）に従い、PC試験の全体を流し直す。
+- 全体ゲートの結果（`/c/w/cbw-diag`、記録 `/c/w/cbw-diag-gate.log`）：113項目中112項目 OK、落ちたのは上の pc-tests（直す前、1,521件中2件）だけ。flutter-test 961件・flutter-analyze（info のみ）・viewer-build・viewer-stage・share-stage・pc-event-timezone-utc・JS 105ファイル OK。
+- 直したあとの PC試験の全体の流し直し：**1,522件 OK**（409秒、`cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests`、記録 `/c/w/cbw-diag-pc-rerun.log`）。決まりの「落ちた項目だけの流し直し」。直したのは `pscube_connection.py`・`port_watch.py`・試験だけで、Flutter・JS は読まないファイル。
+- APK・閲覧ページ・共有カレンダーは変えていない（PCアプリだけの変更）。APKは未更新（利用者の指示待ち）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 認証待ちのページの場所を記録・表示（値は残さない） | 済 | `test_outside_page_shows_where_and_logs_the_place_without_the_query` |
+| ブラウザの異常（`ProcessFailed`）を記録し、表示部分が落ちたら「中断（…異常終了）」 | 済 | `test_dead_page_stops_with_a_clear_message_until_the_next_navigation`・`ObserverTests` |
+| 読み込みの失敗・文書の HTTP エラーを記録 | 済 | `test_failed_loads_are_observed_but_replacements_are_not`・`test_document_http_errors_and_process_failures_are_observed` |
+| 窓の終わり方（自分で閉じた／予期せず終了）を分けて出す | 済 | `WindowEndingTests` 4件・`test_session_logs_start_states_and_closed_and_marks_the_status` |
+| 記録の失敗・受け手を付けられない WebView2 でも窓は止まらない | 済 | `test_observer_failure_never_stops_the_window`・`test_a_core_without_process_failed_still_opens_the_window` |
+| 取り込み中と閉じて5分のポートの記録（プログラム別上位・バインド・TIME_WAIT の相手） | 済 | `PortParseTests`・`PortWatchTests`、このPCで実際に1回 0.1〜0.8秒 |
+| P’s CUBE の動きは変えない | 済 | `test_pscube_connection` OK（受け手は observe を渡したときだけ） |
+| わざと壊すと落ちる | 済 | 8通りすべて |
+| 全体ゲート | 済（pc-tests は直したあと全体を流し直し） | 112/113 OK、PC 1,522件 OK |
+| サイトへのアクセスが増えない | 済 | 記録と `netstat`・`tasklist` だけ |
+| 実際の取り込みで記録が出る | 未確認 | PCアプリを起動し直したあとの晩の `meruhen-browser.log`・`ports.log` |

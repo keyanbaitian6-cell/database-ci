@@ -1129,6 +1129,20 @@ def main():
     capture_tracker = forward_validation.CaptureWindowTracker()
     forward_gate = forward_validation.ForwardWindowGate()
 
+    # 取り込み中の通信用の番号（ポート）の見張り（2026-12-06 利用者「AとBを入れて」、port_watch.py）。
+    # 取り込み窓が開いている間と閉じてから5分、30秒ごとに手元の一覧を数えて data/logs/ports.log へ。サイトには触れない。
+    import port_watch
+    ports = port_watch.PortWatch(DATA_DIR)
+
+    def port_tick():
+        try:
+            ports.tick(capture_tracker.has_open())
+        except Exception as error:  # noqa: BLE001 - 見張りの失敗で画面を止めない
+            error_log.record(DATA_DIR, 'ports.tick', error)
+        root.after(port_watch.INTERVAL_SECONDS * 1000, port_tick)
+
+    root.after(port_watch.INTERVAL_SECONDS * 1000, port_tick)
+
     def capture_open(source=None):
         """取り込み窓が開いているか（起動時確認は実プロセスの生存、終了判定は未処理窓の有無）。"""
         return capture_tracker.has_open(source) or (source in (None, 'meruhen') and bulk_capture_pending())
@@ -1574,6 +1588,9 @@ def main():
             if previous != state and state in ('auth', 'done', 'stopped'):
                 logbox.insert('end', line + '\n')
                 logbox.see('end')
+                if state == 'stopped' and meruhen_bulk.bi.UNEXPECTED_EXIT in line:
+                    # 窓が自分で閉じた印を書かずに消えた（2026-12-06）。詳しい流れは data/logs/meruhen-browser.log。
+                    error_log.note(DATA_DIR, 'meruhen.bulk.exit', f'{line}（窓 {window.window_id}）')
             bulk_shown[window.window_id] = state
             if not window.closed:
                 try:
