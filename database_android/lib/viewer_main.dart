@@ -27,6 +27,7 @@ import 'pscube_calendar_note.dart';
 import 'pscube_suffix.dart' show meruhenSuffixStores;
 import 'pscube_suffix_page.dart';
 import 'pscube_validation_page.dart';
+import 'rack_site_link.dart' show rackModelCodes, rackSiteUrl;
 import 'rack_suffix.dart';
 import 'rack_trend_check.dart';
 import 'rainbow_marks.dart';
@@ -91,14 +92,35 @@ int historyDays(List<SlotRecord> all, String store, String day) {
   }.length;
 }
 
+/// この閲覧ページが [store] のカレンダーイベントを保持しているか。
+/// メルヘン版とP-STATION版は別データのため、別サイトの店舗には空文字ではなく null（比較しない）を渡す（2026-12-05 レビュー⑩）。
+bool viewerHasEventsForStore(ViewerData data, String store) =>
+    data.source == 'pscube' ? isPscubeStore(store) : !isPscubeStore(store);
+
 class ViewerHome extends StatefulWidget {
-  const ViewerHome({super.key, this.initialData, this.initialEventCandidates});
+  const ViewerHome({
+    super.key,
+    this.initialData,
+    this.initialEventCandidates,
+    this.initialEventCandidatesStatus,
+    this.now,
+    this.openSite,
+  });
 
   /// 読み込み済みの内容で開く場合に指定する（通常はブラウザ内の保存内容を読む）。
   final ViewerData? initialData;
 
   /// テスト・初期表示用：読み込み済みのイベント別注目候補（PC独立生成・参考）。
   final EventCandidatesDoc? initialEventCandidates;
+
+  /// テスト用：イベント別注目候補の読み込み状態。
+  final EventCandidatesStatus? initialEventCandidatesStatus;
+
+  /// テスト用：現在時刻。null は端末の時刻。
+  final DateTime Function()? now;
+
+  /// テスト用：外部データサイトを開く関数。null はブラウザの新しいタブで開く。
+  final bool Function(String url)? openSite;
   @override
   State<ViewerHome> createState() => _ViewerHomeState();
 }
@@ -160,6 +182,7 @@ class _ViewerHomeState extends State<ViewerHome> {
     _eventCandidates =
         widget.initialEventCandidates ??
         EventCandidatesDoc.tryParse(loadViewerSetting(eventCandidatesCacheKey));
+    _eventCandidatesStatus = widget.initialEventCandidatesStatus;
     if (widget.initialData case final data?) {
       _show(data);
       _loading = false;
@@ -886,6 +909,85 @@ class _ViewerHomeState extends State<ViewerHome> {
     }
   }
 
+  void _recordEventCandidates(
+    String raw,
+    EventCandidatesDoc? parsed,
+    EventCandidatesStatus status,
+  ) {
+    if (parsed != null && raw.isNotEmpty) {
+      saveViewerSetting(eventCandidatesCacheKey, raw);
+    }
+    if (mounted) {
+      setState(() {
+        if (parsed != null) _eventCandidates = parsed;
+        _eventCandidatesStatus = status;
+      });
+    }
+  }
+
+  /// 閲覧ページのイベントカレンダー直下に出す、今日・明日（日本時間 AM6:00 切替）のイベント別注目候補。
+  List<Widget> _calendarEventCandidates(String calStore, DateTime today) {
+    final data = _data;
+    if (data == null) return const [];
+    final now = widget.now?.call() ?? today;
+    final todayDay = eventCandidatesTodayJst(now);
+    final tomorrowDay = nextIsoDay(todayDay);
+    final models = isPscubeStore(calStore)
+        ? rackModelCodes(data.records, calStore)
+        : const <int, String>{};
+    final opener = widget.openSite ?? openExternalUrl;
+    final widgets = <Widget>[];
+    for (final (label, targetDay) in [
+      ('今日', todayDay),
+      if (tomorrowDay != null) ('明日', tomorrowDay),
+    ]) {
+      final hit = _eventCandidates?.entryFor(calStore, targetDay);
+      if (hit != null) {
+        String? urlFor(int rk) =>
+            rackSiteUrl(calStore, rk, targetDay, now, models: models);
+        widgets.add(
+          EventCandidatesCard(
+            hit: hit,
+            headingPrefix: label,
+            currentEventName: viewerHasEventsForStore(data, calStore)
+                ? (data.dateEventFor(calStore, targetDay)?.name ?? '')
+                : null,
+            stale: _eventCandidatesStatus == EventCandidatesStatus.error,
+            canTapRack: (rk) => urlFor(rk) != null,
+            onTapRack: (rk) {
+              final u = urlFor(rk);
+              if (u != null && !opener(u)) {
+                final site = isPscubeStore(calStore) ? 'サイトセブン' : 'メルヘン';
+                _say('$rk番の$siteのページを開けませんでした。');
+              }
+            },
+          ),
+        );
+      } else if (eventCandidatesNoticeText(
+            doc: _eventCandidates,
+            status: _eventCandidatesStatus,
+            store: calStore,
+            targetDay: targetDay,
+            eventName: viewerHasEventsForStore(data, calStore)
+                ? data.dateEventFor(calStore, targetDay)?.name
+                : null,
+            eventUpdatedAt: viewerHasEventsForStore(data, calStore)
+                ? data.dateEventFor(calStore, targetDay)?.updatedAt
+                : null,
+          )
+          case final notice?) {
+        widgets.add(
+          EventCandidatesPendingNotice(
+            text: notice,
+            targetDay: targetDay,
+            headingPrefix: label,
+          ),
+        );
+      }
+    }
+    return widgets;
+  }
+
   /// メルヘンのイベントカレンダー（先の日にも入れられる、EVENT_CALENDAR.md）。
   /// 入れたイベントは端末に保存し、書き出したファイルでPC・Androidへ渡す。
   void _openEventCalendar(String store) => Navigator.of(context).push(
@@ -893,6 +995,7 @@ class _ViewerHomeState extends State<ViewerHome> {
       builder: (_) => EventCalendarPage(
         stores: storeNames,
         initialStore: store,
+        today: widget.now?.call(),
         eventFor: (store, day) => _data?.dateEventFor(store, day),
         namesFor: (store) =>
             dateEventNames(_data?.dateEvents.values ?? const [], store: store),
@@ -901,6 +1004,7 @@ class _ViewerHomeState extends State<ViewerHome> {
         netNote: dailyNetNote(store),
         recordsFor: _recordsFor,
         onOpenRecord: (record) => _openRecord(record, null),
+        afterCalendarBuilder: _calendarEventCandidates,
         actions: [
           IconButton(
             tooltip: 'イベントを書き出す',
@@ -927,6 +1031,7 @@ class _ViewerHomeState extends State<ViewerHome> {
             if (isPscubeStore(e.key)) e.key: e.value,
         },
         initialStore: store,
+        today: widget.now?.call(),
         eventFor: (store, day) => _data?.dateEventFor(store, day),
         namesFor: (store) => _data?.eventNames[store] ?? const [],
         onSave: _savePscubeEvents,
@@ -934,6 +1039,7 @@ class _ViewerHomeState extends State<ViewerHome> {
         netNote: dailyNetNote(store),
         recordsFor: _recordsFor,
         onOpenRecord: (record) => _openRecord(record, null),
+        afterCalendarBuilder: _calendarEventCandidates,
         note:
             'ここで入れたイベントは、この端末に保存し、Googleドライブの自動読み込みを設定していれば'
             '共有カレンダーにも送ります（PCは「カレンダー」を開いたときなどに取り込みます）。'
@@ -1342,6 +1448,10 @@ class _ViewerHomeState extends State<ViewerHome> {
                 deviceLines: [
                   '表示中の記録：${data.records.length}件・'
                       '${{for (final r in data.records) r.day}.length}日分',
+                  ?eventCandidatesStatusLine(
+                    _eventCandidates,
+                    _eventCandidatesStatus,
+                  ),
                   ...storage,
                 ],
               );
@@ -1420,15 +1530,23 @@ class _ViewerHomeState extends State<ViewerHome> {
                   if (url == null) throw StateError('Driveの読み込み先を設定してください');
                   return fetchSharedEvents(url, 'daily-learning');
                 },
+                now: widget.now,
+                openSite: widget.openSite,
                 eventCandidates: _eventCandidates,
+                eventCandidatesStatus: _eventCandidatesStatus,
                 loadEventCandidates: () {
                   final url = _remote;
                   if (url == null) return Future.value('');
                   return fetchSharedEvents(url, 'event-candidates');
                 },
-                // 無いときは ''（消したイベントも「変わった」と分かる。2026-12-05 レビュー③）。
-                eventNameFor: (s, d) => data.dateEventFor(s, d)?.name ?? '',
-                eventUpdatedAtFor: (s, d) => data.dateEventFor(s, d)?.updatedAt,
+                onEventCandidatesLoaded: _recordEventCandidates,
+                // 自サイトの店舗だけ比較する（無いときは ''）。別サイトの店舗はデータを持たないため null（比べない。2026-12-05 レビュー⑩）。
+                eventNameFor: (s, d) => viewerHasEventsForStore(data, s)
+                    ? (data.dateEventFor(s, d)?.name ?? '')
+                    : null,
+                eventUpdatedAtFor: (s, d) => viewerHasEventsForStore(data, s)
+                    ? data.dateEventFor(s, d)?.updatedAt
+                    : null,
               ),
             ),
           ),
@@ -1678,7 +1796,10 @@ class _ViewerHomeState extends State<ViewerHome> {
             const SizedBox(height: 10),
           ],
           // P-STATION【20】スロだけ：翌日が5・15・25日・23日のときの暦の注記（2026-11-11、閲覧ページだけ）。
-          ...pscubeCalendarNoteWidgets(store, day, dayRows),
+          // イベント別注目候補カードが出る日は内容が重複するため省く（2026-12-05 利用者決定）。
+          if (nextIsoDay(day) == null ||
+              _eventCandidates?.entryFor(store, nextIsoDay(day)!) == null)
+            ...pscubeCalendarNoteWidgets(store, day, dayRows),
           if (nextIsoDay(day) case final targetDay?)
             if (_eventCandidates?.entryFor(store, targetDay) case final hit?)
               EventCandidatesCard(

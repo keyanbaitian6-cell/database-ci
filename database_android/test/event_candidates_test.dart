@@ -8,6 +8,8 @@ import 'package:database_android/viewer_main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'pscube_viewer_test.dart' as ps_fixture;
+
 final _halfKana = RegExp(r'[｡-ﾟ]');
 
 String _sampleEventJson() => jsonEncode({
@@ -477,5 +479,412 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('最新の読み込みに失敗・保存分'), findsOneWidget);
+  });
+
+  // 2026-12-05 レビュー⑩⑪の再発防止（閲覧ページ）。
+  test('正規化・AM6時切替・店舗別入力日・取得状況の1行がPC/共有カレンダーと揃う', () {
+    expect(normEventName('整列ドリラー取材＊'), normEventName('整列ドリラー取材'));
+    expect(normEventName(' ＊4大おススメ＊ '), normEventName('4大オススメ'));
+    expect(normEventName('RE evolution'), normEventName('ｒｅ　ｅｖｏｌｕｔｉｏｎ'));
+    expect(normEventName('ﾏｲｼﾞｬｸﾞﾗｰⅤ'), normEventName('マイジャグラーV'));
+    expect(normEventName('華の日＊'), '華ノ日');
+    expect(normEventName('極＊'), '極');
+    expect(normEventName('  ＊＊  '), '');
+    expect(normEventName(null), '');
+    expect(normEventName('A+B'), isNot(normEventName('AB')));
+
+    // 日本時間 AM6:00 切替
+    expect(
+      eventCandidatesTodayJst(DateTime.parse('2026-12-05T05:59:59+09:00')),
+      '2026-12-04',
+    );
+    expect(
+      eventCandidatesTodayJst(DateTime.parse('2026-12-05T06:00:00+09:00')),
+      '2026-12-05',
+    );
+
+    // 店舗別 input_day / generated_at が日単位より優先されること
+    final raw = jsonDecode(_sampleEventJson()) as Map<String, dynamic>;
+    final stores = ((raw['days'] as List).first as Map)['stores'] as List;
+    (stores[1] as Map)['input_day'] = '2026-12-02';
+    (stores[1] as Map)['generated_at'] = '2026-12-03T23:50:00+09:00';
+    final doc = EventCandidatesDoc.tryParse(jsonEncode(raw))!;
+    final psHit = doc.entryFor('pscube:c740601:20', '2026-12-04')!;
+    final nmHit = doc.entryFor('nagamachiminami', '2026-12-04')!;
+    expect(psHit.inputDay, '2026-12-03');
+    expect(nmHit.inputDay, '2026-12-02');
+    expect(nmHit.generatedAt, '2026-12-03T23:50:00+09:00');
+
+    // 取得状況1行
+    expect(
+      eventCandidatesStatusLine(doc, EventCandidatesStatus.ok),
+      contains('PC計算'),
+    );
+    expect(
+      eventCandidatesStatusLine(doc, EventCandidatesStatus.error),
+      contains('最新の読み込みに失敗'),
+    );
+    expect(
+      eventCandidatesStatusLine(null, EventCandidatesStatus.error),
+      contains('次に読み込むときにまた試します'),
+    );
+    expect(
+      eventCandidatesStatusLine(null, EventCandidatesStatus.none),
+      contains('まだ書き出していません'),
+    );
+  });
+
+  testWidgets('EventCandidatesCard：タグ・バッジ・指標・ミニタグ・注意書きも displayMachineName を通る', (
+    tester,
+  ) async {
+    final doc = EventCandidatesDoc.tryParse(
+      jsonEncode({
+        'format': 'event-candidates',
+        'version': 1,
+        'updated_at': '2026-12-04T00:35:00+09:00',
+        'days': [
+          {
+            'target': '2026-12-04',
+            'input_day': '2026-12-03',
+            'generated_at': '2026-12-04T00:35:00+09:00',
+            'stores': [
+              {
+                'store': 'nagamachiminami',
+                'event_name': 'ﾊﾞﾗｴﾃｨ週',
+                'tags': [
+                  {'label': 'ﾊﾞﾗｴﾃｨﾀｸﾞ', 'tone': 'info'},
+                ],
+                'sections': [
+                  {
+                    'title': 'ﾊﾞﾗｴﾃｨ候補',
+                    'badge': 'ﾊﾞｯｼﾞﾃｽﾄ',
+                    'tone': 'strong',
+                    'note': 'ﾒﾓﾃｽﾄ',
+                    'collapsed': false,
+                    'metrics': [
+                      {'label': 'ｱｲﾃﾑ', 'value': 'ﾌﾟﾗｽ500', 'tone': 'plus'},
+                    ],
+                    'racks': [
+                      {
+                        'rack': 501,
+                        'machine': 'ﾏｲｼﾞｬｸﾞﾗｰV',
+                        'detail': 'ﾃﾞｰﾀﾃｽﾄ',
+                        'tags': ['ﾐﾆﾀｸﾞ'],
+                      },
+                    ],
+                    'groups': <Object>[],
+                  },
+                ],
+                'caveat': 'ﾁｭｳｲﾃｽﾄ',
+              },
+            ],
+          },
+        ],
+      }),
+    )!;
+    final hit = doc.entryFor('nagamachiminami', '2026-12-04')!;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ListView(
+            children: [
+              EventCandidatesCard(hit: hit, currentEventName: 'バラエティ週＊'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final t in _allRenderedTexts(tester)) {
+      expect(_halfKana.hasMatch(t), isFalse, reason: '半角カナが残存: $t');
+    }
+    expect(find.text('バラエティタグ'), findsOneWidget);
+    expect(find.text('バッジテスト'), findsOneWidget);
+    expect(find.text('ミニタグ'), findsOneWidget);
+    expect(find.textContaining('チュウイテスト'), findsOneWidget);
+    // 半角カナ・末尾＊の違いではズレ警告を出さない
+    expect(
+      find.byKey(const ValueKey('event-candidates-stale-notice')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('DailyLearningPage：メルヘン台番は外部リンクを開き、別サイト店切替で誤って「消された」を出さない', (
+    tester,
+  ) async {
+    final now = DateTime.parse('2026-12-04T07:00:00+09:00');
+    final opened = <String>[];
+    final loadedCallbacks = <EventCandidatesStatus>[];
+    final meruhenData = ViewerData.parse(
+      jsonEncode({
+        'format': 'database-backup',
+        'version': 1,
+        'exported_at': '2026-12-04T00:10:00+09:00',
+        'records': [
+          {
+            'store': 'nagamachiminami',
+            'day': '2026-12-03',
+            'machine': 'マイジャグラーV',
+            'rack': 501,
+            'games': 3500,
+            'bb': 10,
+            'rb': 14,
+            'max_hold': 900,
+            'jo_net': -700,
+          },
+        ],
+        'date_events': [
+          {
+            'store': 'nagamachiminami',
+            'day': '2026-12-04',
+            'name': 'バラエティ週',
+            'updated_at': '2026-12-03T20:00:00+09:00',
+          },
+        ],
+      }),
+    );
+    expect(viewerHasEventsForStore(meruhenData, 'nagamachiminami'), isTrue);
+    expect(viewerHasEventsForStore(meruhenData, 'pscube:c740601:20'), isFalse);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: DailyLearningPage(
+          store: 'nagamachiminami',
+          now: () => now,
+          openSite: (url) {
+            opened.add(url);
+            return true;
+          },
+          load: () async => _sampleDailyLearningJson(),
+          loadEventCandidates: () async => _sampleEventJson(),
+          onEventCandidatesLoaded: (_, _, st) => loadedCallbacks.add(st),
+          eventNameFor: (s, d) => viewerHasEventsForStore(meruhenData, s)
+              ? (meruhenData.dateEventFor(s, d)?.name ?? '')
+              : null,
+          eventUpdatedAtFor: (s, d) => viewerHasEventsForStore(meruhenData, s)
+              ? meruhenData.dateEventFor(s, d)?.updatedAt
+              : null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(loadedCallbacks, [EventCandidatesStatus.ok]);
+
+    // 長町南の501番タップ → メルヘン外部リンクを開く
+    final card = find.byKey(
+      const ValueKey('event-candidates-card-nagamachiminami-2026-12-04'),
+    );
+    await tester.tap(find.descendant(of: card, matching: find.text('501番')));
+    await tester.pump();
+    expect(opened, hasLength(1));
+    expect(
+      opened.first,
+      contains('meruhenworld.pt.teramoba2.com/nagamachiminami/standgraph/?rack_no=501&target_date=2026-12-04'),
+    );
+
+    // 店舗をP-STATIONへ切り替えても「消されています」誤警告が出ないこと
+    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('P-STATION').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(
+        const ValueKey('event-candidates-card-pscube:c740601:20-2026-12-04'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('event-candidates-stale-notice')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('ViewerHome：P-STATION日の画面は重複注記を隠し、取得状況・カレンダーにも注目候補を出す', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(393, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    // P-STATION 12/04 データ（翌日 12/05 は5のつく日 → 通常は pscubeCalendarNoteWidgets が出る）
+    final rawPs = ps_fixture.fixture(rate: '20');
+    final last = DateTime.parse('2026-12-04');
+    for (final r in (rawPs['records'] as List).cast<Map<String, dynamic>>()) {
+      final ago = DateTime(2026, 10, 1).difference(DateTime.parse(r['day'] as String)).inDays;
+      final day = last.subtract(Duration(days: ago)).toIso8601String().substring(0, 10);
+      final rack = r['rack'] as int;
+      r['day'] = day;
+      r['machine'] = 'ｺﾞｰｺﾞｰｼﾞｬｸﾞﾗｰ3';
+      r['detail_url'] =
+          'https://www.pscube.jp/dedamajyoho-P-townDMMpachi/c740601/cgi-bin/nc-v06-001.php?cd_dai=$rack#${day.replaceAll('-', '')}';
+    }
+    ((rawPs['machines'] as List).first as Map<String, dynamic>)['machine'] =
+        'ｺﾞｰｺﾞｰｼﾞｬｸﾞﾗｰ3';
+    final psData = ViewerData.parse(jsonEncode(rawPs));
+    expect(viewerHasEventsForStore(psData, 'pscube:c740601:20'), isTrue);
+    expect(viewerHasEventsForStore(psData, 'nagamachiminami'), isFalse);
+
+    // 1) 12/05 のイベント別候補があるとき：pscubeCalendarNoteWidgets（旧暦注記）は重複させず非表示
+    final psDoc = EventCandidatesDoc.tryParse(
+      jsonEncode({
+        'format': 'event-candidates',
+        'version': 1,
+        'updated_at': '2026-12-05T00:35:00+09:00',
+        'days': [
+          {
+            'target': '2026-12-05',
+            'input_day': '2026-12-04',
+            'generated_at': '2026-12-05T00:35:00+09:00',
+            'stores': [
+              {
+                'store': 'pscube:c740601:20',
+                'event_name': '5のつく日',
+                'tags': [
+                  {'label': '5のつく日', 'tone': 'strong'},
+                ],
+                'sections': [
+                  {
+                    'title': 'ゴーゴージャグラー3注目',
+                    'badge': '最優先',
+                    'tone': 'strong',
+                    'note': '5のつく日候補',
+                    'collapsed': false,
+                    'metrics': <Object>[],
+                    'racks': [
+                      {
+                        'rack': 1301,
+                        'machine': 'ゴーゴージャグラー3',
+                        'detail': '前日 5,000G',
+                        'tags': ['最優先'],
+                      },
+                    ],
+                    'groups': <Object>[],
+                  },
+                ],
+                'caveat': '参考候補です。',
+              },
+            ],
+          },
+        ],
+      }),
+    )!;
+
+    final opened = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ViewerHome(
+          initialData: psData,
+          initialEventCandidates: psDoc,
+          initialEventCandidatesStatus: EventCandidatesStatus.ok,
+          now: () => DateTime.parse('2026-12-05T05:30:00+09:00'),
+          openSite: (u) {
+            opened.add(u);
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(
+        const ValueKey('event-candidates-card-pscube:c740601:20-2026-12-05'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('pscube-calendar-note-0')), findsNothing);
+
+    // 2) 「更新・差枚の取得状況」にイベント別候補の1行が出ること
+    await tester.tap(find.text('更新・差枚の取得状況'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('イベント別の注目候補：PC計算'), findsOneWidget);
+    await tester.tap(find.text('閉じる'));
+    await tester.pumpAndSettle();
+
+    // 3) イベントカレンダーを開くと、AM6時前（12/05 05:30）は12/04が「今日」、12/05が「明日」としてカードが出る
+    await tester.tap(find.text('イベントカレンダー'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('明日 12月5日'), findsOneWidget);
+
+    // 4) イベント別候補が無いときは従来の pscubeCalendarNoteWidgets が出る
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('app-ps-no-ec'),
+        theme: buildAppTheme(),
+        home: ViewerHome(
+          key: const ValueKey('viewer-ps-no-ec'),
+          initialData: psData,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pscube-calendar-note-0')), findsOneWidget);
+  });
+
+  testWidgets('ViewerHome：メルヘンのイベントカレンダーでAM6時切替と外部リンクが動く', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(393, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final meruhenData = ViewerData.parse(
+      jsonEncode({
+        'format': 'database-backup',
+        'version': 1,
+        'exported_at': '2026-12-04T00:10:00+09:00',
+        'records': [
+          {
+            'store': 'nagamachiminami',
+            'day': '2026-12-03',
+            'machine': 'マイジャグラーV',
+            'rack': 501,
+            'games': 3500,
+            'bb': 10,
+            'rb': 14,
+            'max_hold': 900,
+            'jo_net': -700,
+          },
+        ],
+      }),
+    );
+    final doc = EventCandidatesDoc.tryParse(_sampleEventJson())!;
+    final opened = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ViewerHome(
+          initialData: meruhenData,
+          initialEventCandidates: doc,
+          initialEventCandidatesStatus: EventCandidatesStatus.ok,
+          now: () => DateTime.parse('2026-12-04T06:00:00+09:00'),
+          openSite: (u) {
+            opened.add(u);
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('イベントカレンダー'));
+    await tester.pumpAndSettle();
+    final card = find.byKey(
+      const ValueKey('event-candidates-card-nagamachiminami-2026-12-04'),
+    );
+    final rackFinder = find.descendant(of: card, matching: find.text('501番'));
+    await tester.scrollUntilVisible(
+      rackFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('今日 12月4日'), findsOneWidget);
+    await tester.tap(rackFinder);
+    await tester.pump();
+    expect(opened, hasLength(1));
+    expect(
+      opened.first,
+      contains('meruhenworld.pt.teramoba2.com/nagamachiminami/standgraph/?rack_no=501&target_date=2026-12-04'),
+    );
   });
 }

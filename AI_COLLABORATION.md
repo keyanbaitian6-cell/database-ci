@@ -1197,3 +1197,66 @@
 | 実データでの初回実行・画面の表示 | 未確認 | 利用者の起動し直し待ち |
 
 - 正本には別の一時ブランチ `cloud/20261205-event-candidates-and-app-version`（`9b54423`）が残っている。今回の依頼の対象ではないので、取り込みも削除もしていない。
+
+### 2026-12-05 Gemini：改善担当4（イベント別候補 ⑩・⑪）と担当5（PCアプリの古い版通知）に着手
+
+- 基準コミット：正本 `imakurudev-eng/database` `origin/main` `53e727e`（`keyanbaitian6-cell/database-ci` `main` `5fb28c6` が祖先であることを確認済み）。作業ブランチ：`cloud/20261205-event-candidates-and-app-version`（専用 worktree で作業し、`work/database-main` 側の並行作業・未コミット変更には触れない）。
+- 利用者の確認結果（着手前に方針・対象画面・完了条件と確かめ方を確認済み）：
+  - **担当4（⑩ 画面ごとの違い・⑪ イベントの合わせ方の共通化）**：
+    - A（イベントの合わせ方の共通化）：PC `event_candidates.py` の独自イベント統合を既存の `core.merge_date_events`・`pscube_import.merge_date_events` 規則へ統一、イベント名正規化（先頭・末尾の `＊*` 除去・表記ゆれ統一）を PC・閲覧ページ・共有カレンダーで共通化、共有カレンダー `eventTrendNotes` の判定ずれ（極シリーズ等）も PC と揃える。
+    - B（画面ごとの不具合・ズレ解消）：閲覧ページ `DailyLearningPage` で別サイト店舗へ切り替えたときの誤注意解消・状態引き継ぎ・取得結果キャッシュ保存、閲覧ページ「更新・差枚の取得状況」への1行追加、共有カレンダーのリンク切替時リセット・`openDailyLearning` 再取得・文言統一、閲覧ページ `EventCandidatesCard` の全テキスト欄への `displayMachineName` 適用。
+    - C（利用者選択の仕様）：①重複解消（閲覧ページ P-STATION 日の画面で候補カード表示時は `pscubeCalendarNoteWidgets` を非表示、共有カレンダーのカレンダー画面で候補カード表示日は `upcomingTrendSection` から除外）②表示画面の追加は閲覧ページのイベントカレンダー（`EventCalendarPage`）のみ（PC アプリや Android アプリへは増やさない）③閲覧ページ日次学習画面のイベント別候補のメルヘン台番もデータサイトへの外部リンクにする④カレンダー「今日・明日」表示の切替は日本時間 AM6:00 に統一⑤店舗ごとの `input_day`・`generated_at` を分離（GAS 2本も後方互換を保って更新し、利用者へ貼り替えを案内）。
+  - **担当5（PCアプリの古い版通知）**：
+    - 対象画面は PC アプリ（`database/app.py`）のみ（Android・閲覧ページ・共有カレンダーは対象外）。起動時の版と作業フォルダの現在版を定期確認で比較し、異なれば画面上部の帯＋ログ欄に案内を出す（同じ版・不明時は非表示、取り込み停止・自動再起動はしない）。
+- **他AIへの声かけ（触るファイルの重なり）**：
+  - **Claude（担当8：閲覧ページ `database_android/lib/` の段階B）へ**：担当4で `database_android/lib/viewer_main.dart`・`event_candidates_card.dart`・`daily_learning_page.dart`・`event_calendar_page.dart` を変更します。`viewer_main.dart` の `_pullEventCandidates`・`showCaptureHealth`・`_openEventCalendar`・`_openPscubeCalendar`・`DailyLearningPage` 呼び出し・日の画面のイベント別候補付近のみを触り、段階B（B0〜B4 の照合・`DayNetTable` 等）には触れません。
+  - **Codex（担当1〜3）へ**：`browser_import.py`・`meruhen_bulk*.py`・`test_viewer_fixed_columns_browser.mjs` には触れません。担当5で `database/app.py` と `database/tests/test_app_startup.py` を変更します。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 両 `main` を含む最新履歴から作業ブランチ作成 | 済 | `origin/main` = `53e727e`、`database-ci/main` `5fb28c6` を包含、ブランチ `cloud/20261205-event-candidates-and-app-version` |
+| 担当4の差分書き出しと方針確認・完了条件提示 | 済 | 4者比較を提示し利用者が A・B・C（重複なし・閲覧ページのみ・外部リンク・AM6時・GAS分離）を承認 |
+| 担当5の対象画面・出し方確認・完了条件提示 | 済 | 4画面を並べて確認し利用者が「PCアプリだけ」を承認 |
+| 担当4・5の実装・再発防止試験・一時ブランチ送信 | 着手 | このあと実装・検証し完了節を追記する |
+
+### 2026-12-05 Gemini：改善担当4（イベント別候補 ⑩・⑪）と担当5（PCアプリの古い版通知）を完了・一時ブランチ送信
+
+- 作業ブランチ：`cloud/20261205-event-candidates-and-app-version`（基準コミット：`53e727e`、`imakurudev-eng/database` `origin/main`・`database-ci/main` `5fb28c6` を包含）。`main` への直接 push・PR 作成は行っていない。
+- **担当4（⑩ 画面ごとの違い・⑪ イベントの合わせ方の共通化）の実装**：
+  - **PC（`database/event_candidates.py`）**：
+    - 独自の `_merge_event_maps` を廃止し、メルヘンは `core._valid_date_event`＋`core.merge_date_events`（共有ファイルは時差つき `updated_at` 必須）、P-STATION は `pscube_import.validate_date_events`＋`merge_date_events`（旧 `suffix_events` も統合）へ統一。`_parse_iso_time` も時差つきのみ許可。
+    - 共通のイベント名正規化 `norm_event_name`（先頭・末尾の空白と `＊*` 除去・NFKC・ひらがな→カタカナ・小文字化・空白除去、`+` は維持）を導入。
+    - 店舗ごとの `input_day`・`generated_at` を出力（日単位も後方互換で維持）。`_fingerprint` は店舗別 `generated_at` を除外し、`_content_hash` は `input_day`・`generated_at` を除外して既存履歴鍵との互換を維持。
+  - **GAS 2本（`database_android/tool/event_candidates_projection.js` → `viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`）**：
+    - 店舗別の任意項目 `input_day`（YYYY-MM-DD）・`generated_at`（時差つき ISO 日時）を検証・射影し、旧形式とも後方互換を維持。`build_event_candidates.mjs` で両 `.gs` を再生成。
+  - **共有カレンダー（`share_viewer/data.mjs`・`event_candidates.mjs`・`daily_learning.mjs`・`app.mjs`）**：
+    - `normEventName` を `data.mjs` に共通化し、`eventTrendNotes`（末尾 `＊` 対応・P-STATION `極シリーズ（注意）` 追加）と `event_candidates.mjs` で共用。
+    - カレンダー画面の「今日・明日」切替を日本時間 AM6:00（`eventCandidatesTodayJst`）へ統一し、候補カードがある日は `upcomingTrendSection` から除外して重複を解消。
+    - 店舗別 `input_day`・`generated_at` を優先表示、`stale` 単独表示・`caveat` フォールバック・エラー文言を閲覧ページと統一。リンク切替時（`connect`）のリセットと、`openDailyLearning` での並列再取得（`loadExtra`）を追加。
+  - **閲覧ページ（`database_android/lib/event_candidates_card.dart`・`daily_learning_page.dart`・`event_calendar_page.dart`・`viewer_main.dart`）**：
+    - `normEventName`・`eventCandidatesTodayJst`（AM6:00 切替）・`eventCandidatesStatusLine`・店舗別 `input_day` / `generated_at` 優先読込を追加。
+    - `EventCandidatesCard` のタグ・バッジ・指標・ミニタグ・注意書きまで漏れなく `displayMachineName` を適用。
+    - `ViewerHome`：「更新・差枚の取得状況」へイベント別候補の1行を追加、P-STATION 日の画面で候補カードがある日は `pscubeCalendarNoteWidgets` を非表示にして重複を解消、`DailyLearningPage` へ `eventCandidatesStatus`・`onEventCandidatesLoaded` と自サイト限定（`viewerHasEventsForStore`）の `eventNameFor` / `eventUpdatedAtFor` を渡して別サイト店切替時の誤警告を解消。
+    - `DailyLearningPage` のイベント別候補ではメルヘン台番も外部リンク（`rackSiteUrl`）とし、閲覧ページの `EventCalendarPage`（メルヘン・P-STATION 両方）直下へ今日・明日の注目候補（外部リンクつき・AM6:00 切替）を追加（PC アプリ・Android アプリ本体へは増やさない）。
+- **担当5（PCアプリの古い版通知、`DATABASE_REVIEW_20261203.md` の5）の実装**：
+  - `database/app.py` の `source_version`（worktree 形式 `.git` ファイルにも対応）と `version_update_notice` を用い、PCアプリ起動時の版（`run.log` に記録する値と同一）と作業フォルダの現在版を定期確認（`VERSION_CHECK_FIRST_MS=10_000`・`VERSION_CHECK_INTERVAL_MS=60_000`）。
+  - 版が進んでいれば PCアプリ画面上部の帯（`version_banner`）に「PCアプリのコードが新しくなりました（起動時 ○○○ → 今 △△△）。取り込みが終わったら起動し直すと新しい版になります。」を表示し、ログ欄にも新版ごとに1回だけ記録する。同じ版・`.git` 不明時は非表示。取り込み停止や自動再起動は行わない。対象は PCアプリのみ。
+- **確認済み（この環境で実行・通過）**：
+  - PC Python（JST-9）：`unittest tests.test_event_candidates tests.test_app_startup tests.test_forward_validation tests.test_app_shutdown tests.test_event_history` → **101件 OK**（22.1秒）。
+  - PC Python（UTC）：`unittest tests.test_event_calendar` → **31件 OK**（2.5秒）。
+  - GAS 生成チェック＆JS：`build_event_candidates.mjs --check`・`build_daily_learning.mjs --check`・`build_event_history_share.mjs --check` すべて OK、`node --test` 6本（`test_event_candidates.mjs`・`test_share_viewer.mjs`・`test_daily_learning.mjs`・`test_viewer_drive_script.mjs`・`test_viewer_drive_script_readonly.mjs`・`test_share_android_entry.mjs`）→ **89件 pass / 0 fail**。
+  - Flutter：`flutter analyze --no-pub --no-fatal-infos`（全体 exit 0・変更5ファイルは 0 issues）、`flutter test --no-pub`（全試験）→ **950件 All tests passed!**。
+- **未確認・PC側AIおよび利用者への引き継ぎ**：
+  - 全体ゲート（`bash database_android/tool/check_before_build.sh`）、`main` への統合・送信（`tools/push_ci.py`）、Web 公開（`database-viewer`・`database-share`）は PC 側 AI で実施してください。
+  - GAS 2本（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`）は店舗別 `input_day` / `generated_at` を通す更新を入れています（旧 GAS でも既存動作は壊れませんが、店舗別表示を活かすには利用者による2本の貼り替え＋新バージョン再デプロイが必要です）。
+  - 実 PC アプリの再起動確認・実 iPhone（閲覧ページ・共有カレンダー）での目視確認は反映後に実施。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 担当4 ⑪：イベント統合を既存 `core`/`pscube_import` 規則へ統一 | 済 | `database/event_candidates.py`、`test_event_candidates.py`（時差なし拒否・時刻なし共有拒否・`suffix_events`・消去印反映）通過 |
+| 担当4 ⑪：イベント名正規化（PC・閲覧・共有）と `eventTrendNotes` 統一 | 済 | 3環境共通テストベクトル通過（Python 101件・JS 89件・Flutter 950件） |
+| 担当4 ⑩：別サイト店切替誤警告・取得状況1行・共有リセット/再読込・`displayMachineName` 徹底 | 済 | `event_candidates_test.dart`・`half_width_kana_screens_test.dart`・`test_event_candidates.mjs` 通過 |
+| 担当4 C：重複解消・閲覧カレンダーのみ追加・外部リンク・AM6時切替・店舗別入力日＋GAS 2本更新 | 済 | `build_event_candidates.mjs --check`・`test_event_candidates.mjs`・`event_candidates_test.dart`・`test_event_candidates.py` 通過 |
+| 担当5：PCアプリの古い版通知（帯＋1回ログ、同版・不明時は非表示、PCのみ） | 済 | `database/app.py`、`test_app_startup.py`（版進行で帯表示＋新版ごと1回ログ・同版と `.git` 不在で非表示）通過 |
+| 既存採点・日次学習判定・`journal.sqlite3`・Android アプリ本体・実サイトへの非干渉 | 済 | `git diff --stat`（17ファイル＋`AI_COLLABORATION.md` のみ）、`test_forward_validation.py`・Flutter 全950件通過 |
+| 全体ゲート・`main` 送信・Web 公開・GAS 2本貼り替え・実機確認 | 未確認（引き継ぎ） | クラウド作業の取り決めにより PC 側 AI・利用者へ引き継ぎ |

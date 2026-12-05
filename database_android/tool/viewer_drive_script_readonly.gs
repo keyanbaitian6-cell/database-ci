@@ -269,7 +269,10 @@ function projectEventCandidates(raw) {
         return {title:str(sec.title,200),badge:str(sec.badge,40),tone:sec.tone,
           note:str(sec.note,600),collapsed:sec.collapsed,metrics,racks,groups};
       });
-      return {store:s.store,event_name:str(s.event_name??'',200),tags,sections,caveat:str(s.caveat??'',400)};
+      const out={store:s.store,event_name:str(s.event_name??'',200),tags,sections,caveat:str(s.caveat??'',400)};
+      if(s.input_day!=null){if(!iso.test(s.input_day)) throw Error('店舗の入力日が不正です');out.input_day=s.input_day;}
+      if(s.generated_at!=null) out.generated_at=stamp(s.generated_at);
+      return out;
     });
     return {target:d.target,input_day:d.input_day,generated_at,stores:list};
   });

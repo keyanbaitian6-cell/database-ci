@@ -66,18 +66,41 @@ def source_version(root=None):
     """起動したソースの版（git のコミットの先頭7文字）。分からなければ「不明」。git コマンドは使わない（2026-11-23）。"""
     git = Path(root or ROOT).parent / '.git'
     try:
+        if git.is_file():
+            pointer = git.read_text(encoding='utf-8').strip()
+            if pointer.startswith('gitdir:'):
+                raw = pointer[7:].strip()
+                git = Path(raw) if Path(raw).is_absolute() else (git.parent / raw).resolve()
         head = (git / 'HEAD').read_text(encoding='utf-8').strip()
         if not head.startswith('ref: '):
             return head[:7] or '不明'
         ref = head[5:].strip()
+        if not ref:
+            return '不明'
         if (git / ref).is_file():
             return (git / ref).read_text(encoding='utf-8').strip()[:7] or '不明'
-        for line in (git / 'packed-refs').read_text(encoding='utf-8').splitlines():
+        common = git
+        if (git / 'commondir').is_file():
+            rel = (git / 'commondir').read_text(encoding='utf-8').strip()
+            common = Path(rel) if Path(rel).is_absolute() else (git / rel).resolve()
+            if (common / ref).is_file():
+                return (common / ref).read_text(encoding='utf-8').strip()[:7] or '不明'
+        for line in (common / 'packed-refs').read_text(encoding='utf-8').splitlines():
+            if line.startswith('#') or line.startswith('^'):
+                continue
             if line.endswith(' ' + ref):
-                return line[:7]
+                return line[:7] or '不明'
     except OSError:
         pass
     return '不明'
+
+
+def version_update_notice(started, current):
+    """起動時の版と今の作業フォルダの版が違うときだけ、PCアプリに出す案内文を返す（同じ・不明は None）。"""
+    if not started or not current or started == '不明' or current == '不明' or started == current:
+        return None
+    return (f'PCアプリのコードが新しくなりました（起動時 {started} → 今 {current}）。'
+            '取り込みが終わったら起動し直すと新しい版になります。')
 
 
 MACHINE_DEFAULT = ''
@@ -89,6 +112,9 @@ PSCUBE_KEY = 'pscube'
 PSCUBE_LABEL = 'P-STATION'
 # 同期フォルダの知らせ（画面上の帯）を出し直す間隔。
 SYNC_BANNER_INTERVAL_MS = 30000
+# 作業フォルダの git 版が進んでいないか確かめる間隔（DATABASE_REVIEW_20261203.md の5、2026-12-05）。
+VERSION_CHECK_FIRST_MS = 10_000
+VERSION_CHECK_INTERVAL_MS = 60_000
 PSCUBE_VIEWER_URL = 'https://keyanbaitian6-cell.github.io/database-viewer/pscube/'
 # 起動中に同期フォルダのAndroidのP’s CUBEを確かめる間隔（poll_pscube_from_sync）。最初は起動の15秒後。
 PSCUBE_SYNC_FIRST_MS = 15_000
@@ -461,6 +487,13 @@ def main():
     daily_status.pack(side='left', fill='x', expand=True)
     daily_run_button = ttk.Button(daily_bar, text='今すぐ日次学習')
     daily_run_button.pack(side='right', padx=(6, 8), pady=4)
+    # 作業フォルダの main が進んだときの知らせ（2026-12-05、DATABASE_REVIEW_20261203.md の5）。
+    # sync_banner より後ろに作る（既存試験が frame 内で最初の tk.Frame＋tk.Label を sync_banner として探すため）。
+    version_banner = tk.Frame(frame, background='#FFF4DC', padx=12, pady=8)
+    version_banner_text = tk.StringVar()
+    tk.Label(version_banner, textvariable=version_banner_text, justify='left', anchor='w', wraplength=760,
+             font=('Yu Gothic UI', 10, 'bold'), background='#FFF4DC', foreground='#1c1917').pack(
+        side='left', fill='x', expand=True)
     notebook = ttk.Notebook(frame)
     notebook.pack(fill='both', expand=True)
     # 取り込みタブも縦にスクロールできるようにする（2026-11-28 利用者「機能加えたら見切れてる」。
@@ -2612,11 +2645,43 @@ def main():
         except Exception as error:  # noqa: BLE001 - 1分ごとの確認に任せる
             error_log.record(DATA_DIR, 'forward.on_start', error)
 
+    started_version = source_version()
+
     def note_app_start():
         # PCアプリの起動を run.log に残す（2026-11-23。夜に動いていたのがどの版か・いつ起動したかが分からなかった）。
         from daily_learning_runtime import trace
-        trace(DATA_DIR, f'PCアプリを起動しました（版 {source_version()}）')
+        trace(DATA_DIR, f'PCアプリを起動しました（版 {started_version}）')
     note_app_start()
+
+    version_notified = [None]
+
+    def refresh_version_banner():
+        """起動時の版から作業フォルダの git 版が進んでいたら、帯と記録欄で知らせる（取り込みは止めない）。"""
+        if closing[0] or started_version == '不明':
+            return
+        try:
+            current = source_version()
+            if current == '不明':
+                return
+            msg = version_update_notice(started_version, current)
+            if msg is None:
+                if version_banner.winfo_ismapped():
+                    version_banner.pack_forget()
+                version_notified[0] = None
+                return
+            version_banner_text.set(msg)
+            if not version_banner.winfo_ismapped():
+                version_banner.pack(fill='x', pady=(0, 10), before=notebook)
+            if version_notified[0] != current:
+                version_notified[0] = current
+                tell(msg + '\n')
+        except Exception as error:  # noqa: BLE001 - 版確認の不具合で本体を止めない
+            error_log.record(DATA_DIR, 'version_banner', error)
+
+    def version_check_loop():
+        refresh_version_banner()
+        if not closing[0]:
+            root.after(VERSION_CHECK_INTERVAL_MS, version_check_loop)
 
     def switch_to_wal():
         # 本体DBを WAL にする（2026-12-04、案⑤）。保存と書き出し前の写しなどの読み込みが互いを待たなくなる。
@@ -2640,6 +2705,8 @@ def main():
     root.after(5_000, daily_on_start)
     root.after(10_000, daily_tick)
     root.after(10_000, daily_results_poll)
+    if started_version != '不明':
+        root.after(VERSION_CHECK_FIRST_MS, version_check_loop)
     root.after(400, auto_sync_on_start)
     root.after(PSCUBE_SYNC_FIRST_MS, poll_pscube_from_sync)
     # 翌日候補の比較用の検証記録は、操作ごとに接続を閉じても起動中は送り続ける（input_versions.hold）。

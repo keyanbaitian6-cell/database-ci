@@ -21,6 +21,7 @@ import unicodedata
 import core
 import event_learning
 from file_io import atomic_writer
+import pscube_import
 
 JST = timezone(timedelta(hours=9))
 FORMAT = 'event-candidates'
@@ -80,10 +81,19 @@ def fold_text(value: str | None) -> str:
     return unicodedata.normalize('NFKC', str(value or '')).replace(' ', '').replace('\u3000', '')
 
 
+def _to_katakana(text: str) -> str:
+    return ''.join(chr(ord(c) + 0x60) if '\u3041' <= c <= '\u3096' else c for c in text)
+
+
 def norm_event_name(name: str | None) -> str:
-    """共有カレンダー normTrendEventName と同一のイベント名正規化。"""
-    s = re.sub(r'^[＊*]+', '', str(name or ''))
-    return fold_text(s)
+    """PC・閲覧ページ・共有カレンダーで共通のイベント名正規化（2026-12-05 レビュー⑪）。
+
+    先頭・末尾の空白と ＊/* を外し、NFKC・ひらがな→カタカナ・英字小文字化・空白除去する。
+    """
+    s = re.sub(r'^[\s\u3000＊*]+|[\s\u3000＊*]+$', '', str(name or ''))
+    s = unicodedata.normalize('NFKC', s)
+    s = _to_katakana(s).lower()
+    return re.sub(r'[\s\u3000]+', '', s)
 
 
 def machine_identity(name: str | None) -> str:
@@ -130,13 +140,14 @@ def is_gogo3(machine: str) -> bool:
 
 
 def _parse_iso_time(value: str | None) -> datetime | None:
+    """時差つきの ISO 日時だけを読む（core._event_time・GAS・閲覧ページ・共有カレンダーと同じ規則）。"""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
         dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=JST)
+    return dt if dt.tzinfo is not None else None
 
 
 def _signed(val: int | None) -> str:
@@ -207,41 +218,60 @@ def _implausible(row: dict) -> bool:
     return games > 20000 or bb > 500 or rb > 500 or out > 100000
 
 
-def _merge_event_maps(maps: list[list[dict]], *, pscube: bool = False) -> dict[tuple[str, str], dict]:
-    merged: dict[tuple[str, str], dict] = {}
-    for items in maps:
-        for raw in items or ():
-            if not isinstance(raw, dict):
-                continue
-            day = raw.get('day')
-            if not isinstance(day, str) or not _ISO_DAY_RE.match(day):
-                continue
-            if pscube:
-                st = str(raw.get('store') or '')
-                rate = str(raw.get('rate') or '20')
-                if st.startswith('pscube:'):
-                    store = st
-                elif st == 'c740601' and rate == '20':
-                    store = PSTATION_STORE
-                else:
+def _merge_meruhen_events(db_events: list[dict], shared_events: list[dict]) -> dict[tuple[str, str], dict]:
+    """メルヘンのイベントを既存の core.merge_date_events と同じ規則で統合する（2026-12-05 レビュー⑪）。
+
+    DB 由来は有効な全件（時刻なしも含む）、共有ファイル由来は core.pull_shared_events と同じく
+    時差つき時刻のある有効件のみ採用する。消した印（name None）も新しい時刻なら反映し、最後に除外する。
+    """
+    stored = [e for e in (db_events or ()) if core._valid_date_event(e)]
+    incoming = [e for e in (shared_events or ()) if core._valid_date_event(e) and 'updated_at' in e]
+    merged, _, _ = core.merge_date_events(stored, incoming)
+    return {
+        (e['store'], e['day']): e
+        for e in merged
+        if e.get('store') in ('nagamachiminami', 'saiwaichou') and e.get('name')
+    }
+
+
+def _valid_pscube_events(raw_events, legacy_suffix=None) -> list[dict]:
+    """pscube_import.validate_date_events と同じ規則で有効なイベントだけを取り出す。"""
+    if raw_events is None and legacy_suffix is None:
+        return []
+    try:
+        return pscube_import.validate_date_events(raw_events, legacy_suffix)
+    except ValueError:
+        valid: list[dict] = []
+        if isinstance(legacy_suffix, list):
+            for item in legacy_suffix:
+                try:
+                    valid = pscube_import.merge_date_events(valid, pscube_import.validate_date_events(None, [item]))
+                except ValueError:
                     continue
-            else:
-                store = str(raw.get('store') or '')
-                if store not in ('nagamachiminami', 'saiwaichou'):
+        if isinstance(raw_events, list):
+            for item in raw_events:
+                try:
+                    valid = pscube_import.merge_date_events(valid, pscube_import.validate_date_events([item]))
+                except ValueError:
                     continue
-            name = raw.get('name')
-            clean_name = name.strip() if isinstance(name, str) and name.strip() else None
-            updated = raw.get('updated_at')
-            at = _parse_iso_time(updated)
-            key = (store, day)
-            old = merged.get(key)
-            if old is None:
-                merged[key] = {'store': store, 'day': day, 'name': clean_name, 'updated_at': updated, '_at': at}
-                continue
-            old_at = old['_at']
-            if at is not None and (old_at is None or at >= old_at):
-                merged[key] = {'store': store, 'day': day, 'name': clean_name, 'updated_at': updated, '_at': at}
-    return {k: v for k, v in merged.items() if v.get('name')}
+        return valid
+
+
+def _merge_pscube_events(db_events, shared_events, *, legacy_suffix=None) -> dict[tuple[str, str], dict]:
+    """P-STATION のイベントを既存の pscube_import.merge_date_events と同じ規則で統合する（2026-12-05 レビュー⑪）。"""
+    stored = _valid_pscube_events(db_events, legacy_suffix)
+    incoming = _valid_pscube_events(shared_events)
+    merged = pscube_import.merge_date_events(stored, incoming)
+    out: dict[tuple[str, str], dict] = {}
+    for e in merged:
+        if e.get('store') == 'c740601' and e.get('rate') == '20' and e.get('name'):
+            out[(PSTATION_STORE, e['day'])] = {
+                'store': PSTATION_STORE,
+                'day': e['day'],
+                'name': e['name'],
+                'updated_at': e['updated_at'],
+            }
+    return out
 
 
 def _read_ro_sqlite(path: Path):
@@ -255,8 +285,11 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
     """原本DB（読み取り専用）・共有イベント・週イベント履歴・500G未満控え・日次学習公開JSONを読む。"""
     data_dir = Path(data_dir)
     rows: list[dict] = []
-    meruhen_event_lists: list[list[dict]] = []
-    pscube_event_lists: list[list[dict]] = []
+    meruhen_db_events: list[dict] = []
+    meruhen_shared_events: list[dict] = []
+    pscube_db_events = None
+    pscube_legacy_suffix = None
+    pscube_shared_events = None
     history_weeks: dict[str, list[dict]] = {'nagamachiminami': [], 'saiwaichou': []}
 
     meruhen_db = data_dir / 'database.sqlite3'
@@ -288,7 +321,9 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
             ev_row = db.execute("SELECT value FROM app_state WHERE state_key='date_events'").fetchone()
             if ev_row and ev_row[0]:
                 try:
-                    meruhen_event_lists.append(json.loads(ev_row[0]))
+                    parsed_ev = json.loads(ev_row[0])
+                    if isinstance(parsed_ev, list):
+                        meruhen_db_events = parsed_ev
                 except ValueError:
                     pass
             hist_row = db.execute("SELECT value FROM app_state WHERE state_key='event_history_edits'").fetchone()
@@ -327,7 +362,13 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
             ev_row = db.execute("SELECT value FROM state WHERE key='date_events'").fetchone()
             if ev_row and ev_row[0]:
                 try:
-                    pscube_event_lists.append(json.loads(ev_row[0]))
+                    pscube_db_events = json.loads(ev_row[0])
+                except ValueError:
+                    pass
+            sf_row = db.execute("SELECT value FROM state WHERE key='suffix_events'").fetchone()
+            if sf_row and sf_row[0]:
+                try:
+                    pscube_legacy_suffix = json.loads(sf_row[0])
                 except ValueError:
                     pass
         finally:
@@ -335,18 +376,22 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
 
     # 同期フォルダにある共有イベント・共有履歴編集も読み取り専用で重ねる（最新入力優先）。
     if sync_dir is not None and Path(sync_dir).is_dir():
-        for fname, target_list, is_ps in (
-            ('database-events-shared.json', meruhen_event_lists, False),
-            ('pscube-events-shared.json', pscube_event_lists, True),
-        ):
-            p = Path(sync_dir) / fname
-            if p.is_file():
-                try:
-                    doc = json.loads(p.read_text(encoding='utf-8-sig'))
-                    if isinstance(doc, dict) and isinstance(doc.get('events'), list):
-                        target_list.append(doc['events'])
-                except (OSError, ValueError):
-                    pass
+        mp = Path(sync_dir) / 'database-events-shared.json'
+        if mp.is_file():
+            try:
+                doc = json.loads(mp.read_text(encoding='utf-8-sig'))
+                if isinstance(doc, dict) and isinstance(doc.get('events'), list):
+                    meruhen_shared_events = doc['events']
+            except (OSError, ValueError):
+                pass
+        pp = Path(sync_dir) / 'pscube-events-shared.json'
+        if pp.is_file():
+            try:
+                doc = json.loads(pp.read_text(encoding='utf-8-sig'))
+                if isinstance(doc, dict) and isinstance(doc.get('events'), list):
+                    pscube_shared_events = doc['events']
+            except (OSError, ValueError):
+                pass
 
     # 週イベント履歴（長町南・幸町）をマテリアライズ（読めなくても続行）。
     try:
@@ -407,8 +452,8 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
             pass
 
     events = {}
-    events.update(_merge_event_maps(meruhen_event_lists, pscube=False))
-    events.update(_merge_event_maps(pscube_event_lists, pscube=True))
+    events.update(_merge_meruhen_events(meruhen_db_events, meruhen_shared_events))
+    events.update(_merge_pscube_events(pscube_db_events, pscube_shared_events, legacy_suffix=pscube_legacy_suffix))
 
     return {
         'rows': rows,
@@ -460,6 +505,7 @@ def _extract_event_machine_matches(event_name: str, machines: list[str]) -> list
     if not ev:
         return []
     ev_lower = ev.lower()
+    generic_norm = tuple(norm_event_name(g) for g in _GENERIC_EVENT_WORDS)
     matched: list[str] = []
     for m in sorted(set(machines)):
         nfkc_m = unicodedata.normalize('NFKC', str(m or '')).strip()
@@ -468,7 +514,7 @@ def _extract_event_machine_matches(event_name: str, machines: list[str]) -> list
         # 機種名の先頭記号（スマスロ/パチスロ/L/S/P/e）と末尾の型式コードだけを外す。
         stripped = re.sub(r'^(?:スマスロ|パチスロ)\s*', '', nfkc_m)
         stripped = re.sub(r'^[LSPe](?=\s|[^\x00-\x7F])\s*', '', stripped)
-        core_m = fold_text(stripped)
+        core_m = _to_katakana(fold_text(stripped))
         core_m = re.sub(r'[A-Za-z0-9]{2,4}$', '', core_m) or core_m
         tokens = [t for t in re.split(r'[^一-龥ァ-ヶーa-zA-Z0-9]+', core_m) if t]
         if core_m and core_m not in tokens:
@@ -485,7 +531,7 @@ def _extract_event_machine_matches(event_name: str, machines: list[str]) -> list
                     sub_l = tl[i:i + length]
                     if sub_l not in ev_lower:
                         continue
-                    if any(sub == g or sub in g for g in _GENERIC_EVENT_WORDS):
+                    if any(sub_l == g or sub_l in g for g in generic_norm):
                         continue
                     kanji_count = sum('\u4e00' <= ch <= '\u9fff' for ch in sub)
                     if kanji_count >= 2 or len(sub) >= 4:
@@ -999,7 +1045,7 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
     is_variety = 'バラエティ' in ev
     is_four = '4台構成' in ev
     is_half = '半列' in ev
-    is_osusume = '4大おススメ' in ev or '4大オススメ' in ev
+    is_osusume = '4大オススメ' in ev
 
     day_rows = [r for r in store_rows if r.get('day') == input_day and not _implausible(r)]
     if not day_rows:
@@ -1335,7 +1381,7 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
     dt = date.fromisoformat(target)
     m_num, d_num = dt.month, dt.day
     ev = norm_event_name(event_name)
-    is_hana_day = d_num == 30 or '華の日' in ev
+    is_hana_day = d_num == 30 or '華ノ日' in ev
     is_day5 = d_num in (5, 15, 25)
     is_zorome = d_num in (11, 22) or m_num == d_num
     is_weekend = dt.weekday() in (5, 6)
@@ -1770,6 +1816,8 @@ def build_document(source: dict, *, now: datetime | None = None,
             )
 
             if entry is not None:
+                entry['input_day'] = input_day
+                entry['generated_at'] = iso_stamp
                 _label_input_day(entry, target, input_day)
                 store_entries.append(entry)
                 used_inputs.append(input_day)
@@ -1868,8 +1916,13 @@ def conform_document(doc: dict) -> dict:
                     break
             if not sections:
                 continue
-            stores.append({'store': s['store'], 'event_name': _fit(s.get('event_name'), 200), 'tags': tags,
-                           'sections': sections, 'caveat': _fit(s.get('caveat'), 400)})
+            item = {'store': s['store'], 'event_name': _fit(s.get('event_name'), 200), 'tags': tags,
+                    'sections': sections, 'caveat': _fit(s.get('caveat'), 400)}
+            if isinstance(s.get('input_day'), str) and _ISO_DAY_RE.match(s['input_day']):
+                item['input_day'] = s['input_day']
+            if isinstance(s.get('generated_at'), str) and _parse_iso_time(s['generated_at']) is not None:
+                item['generated_at'] = s['generated_at']
+            stores.append(item)
         if stores:
             days.append({'target': d['target'], 'input_day': d['input_day'],
                          'generated_at': d['generated_at'], 'stores': stores})
@@ -1878,8 +1931,9 @@ def conform_document(doc: dict) -> dict:
 
 
 def _content_hash(store_entry: dict) -> str:
-    """店1つ分の候補の中身（時刻を除く）のハッシュ。"""
-    return hashlib.sha256(_encoded(store_entry).encode('utf-8')).hexdigest()[:16]
+    """店1つ分の候補の中身（入力日・時刻を除く）のハッシュ。旧履歴の _history_key と同じ基準にそろえる。"""
+    body = {k: v for k, v in store_entry.items() if k not in ('input_day', 'generated_at')}
+    return hashlib.sha256(_encoded(body).encode('utf-8')).hexdigest()[:16]
 
 
 def _history_key(rec: dict) -> tuple[str, str, str, str, str]:
@@ -1916,9 +1970,11 @@ def _append_history(data_dir: Path, doc: dict) -> int:
     lines: list[str] = []
     for day in doc.get('days') or ():
         target = day.get('target', '')
-        input_day = day.get('input_day', '')
-        gen_at = day.get('generated_at', '')
+        day_input = day.get('input_day', '')
+        day_gen = day.get('generated_at', '')
         for st in day.get('stores') or ():
+            input_day = st.get('input_day') or day_input
+            gen_at = st.get('generated_at') or day_gen
             content = _content_hash(st)
             key = (target, st.get('store', ''), input_day, st.get('event_name', ''), content)
             # 同じ中身でも、間に別の版をはさんで元に戻ったときは、最後に表示した版が分かるよう記録し直す。
@@ -1927,11 +1983,11 @@ def _append_history(data_dir: Path, doc: dict) -> int:
             seen.add(key)
             last_by_slot[(target, key[1])] = key
             lines.append(json.dumps({
+                **st,
                 'target': target,
                 'input_day': input_day,
                 'generated_at': gen_at,
                 'content_hash': content,
-                **st,
             }, ensure_ascii=False, separators=(',', ':')) + '\n')
             added += 1
     if lines:
@@ -1988,13 +2044,24 @@ def _keep_previous(doc: dict, previous: dict | None, stores: set[str], targets: 
         old = kept.get(target, [])
         if not fresh and not old:
             continue
-        inputs = [base['input_day']] if base and fresh else []
-        inputs += [x[1] for x in old if x[1]]
+        old_entries = []
+        for s, d_in, d_gen in old:
+            s_in = s.get('input_day') or d_in
+            s_gen = s.get('generated_at') or d_gen or doc['updated_at']
+            item = dict(s)
+            if isinstance(s_in, str) and _ISO_DAY_RE.match(s_in):
+                item['input_day'] = s_in
+            if isinstance(s_gen, str) and _parse_iso_time(s_gen) is not None:
+                item['generated_at'] = s_gen
+            old_entries.append((item, s_in, s_gen))
+        inputs = [s.get('input_day') or (base or {}).get('input_day', '') for s in fresh]
+        inputs += [x[1] for x in old_entries if x[1]]
+        inputs = [x for x in inputs if x]
         out.append({
             'target': target,
             'input_day': max(inputs) if inputs else (base or {}).get('input_day', ''),
-            'generated_at': (base or {}).get('generated_at') or (old[0][2] if old else doc['updated_at']),
-            'stores': sorted(fresh + [x[0] for x in old], key=lambda s: STORES.index(s['store'])),
+            'generated_at': (base or {}).get('generated_at') or (old_entries[0][2] if old_entries else doc['updated_at']),
+            'stores': sorted(fresh + [x[0] for x in old_entries], key=lambda s: STORES.index(s['store'])),
         })
     return {**doc, 'days': out}
 
@@ -2003,7 +2070,13 @@ def _fingerprint(doc: dict, events: dict, targets) -> str:
     """時刻を除いた中身と、出力の対象日のイベント名の組。同じなら書き直さない（2026-12-05 レビュー⑧）。"""
     targets = set(targets) | {d["target"] for d in doc["days"]}
     body = {
-        'days': [{k: v for k, v in d.items() if k != 'generated_at'} for d in doc['days']],
+        'days': [
+            {
+                **{k: v for k, v in d.items() if k not in ('generated_at', 'stores')},
+                'stores': [{k: v for k, v in s.items() if k != 'generated_at'} for s in d.get('stores') or ()],
+            }
+            for d in doc['days']
+        ],
         'events': sorted([st, day, str(e.get('name') or '')] for (st, day), e in events.items() if day in targets),
     }
     return hashlib.sha256(_encoded(body).encode('utf-8')).hexdigest()
