@@ -1469,3 +1469,13 @@
 | ほかの公開を巻き戻さない | 済 | 直前の公開元 `420f0ce`・`3118742` はどちらも `4d18e57` の祖先 |
 | Pages の配信 | 済（成功） | 47537440902・47537462497 とも成功 |
 | iPhone で担当4・5の表示を見る | 未確認 | 利用者 |
+
+### 2026-12-06 Claude（Opus 5.5）：共有カレンダーの「最新を読む」が、iPhoneの時計・電波の帯の裏に隠れる件の修正
+
+- 依頼：利用者が iPhone の画面写真を送り、「共有カレンダーの最新を読むが上に隠れてしまっている」。対象は共有カレンダー（`share_viewer/`、PC・Android・閲覧ページ（Flutter）は別の実装で、この件の対象外）。基準：`39d42fe`。
+- 原因：`share_viewer/index.html` は `viewport-fit=cover` で、上のバー（`.local-nav`、sticky・高さ52px）に `env(safe-area-inset-top)` の余白が無い。iPhone の Safari では、バーが時計・電波の帯の下まで上がり、右上の「最新を読む」が帯の裏になる。写真でもバーの文字が帯の下でぼやけている。
+- 直し：`.local-nav` の高さを `calc(52px + env(safe-area-inset-top, 0px))`、上の余白を同じ値にした（`padding` の一括指定より後に書く）。バーの下に貼り付く `.history-navigation` の `top` も同じだけ下げた。帯の無い端末では 0 なので見た目は変わらない。
+- 試験：`test_share_viewer.mjs` に再発防止の1件（上の3点と、書く順）を足した。ステージした共有ページに対して、共有ページ関係の試験を全部流した：`test_share_viewer.mjs` 46件、`test_event_candidates.mjs` 9件、`test_share_*`（ブラウザ試験・`test_share_android_entry` 3件・`test_share_icon_assets` 2件・`test_share_long_history_browser` 3件ほか）すべて OK。
+- 全体ゲートは流していない：直前の全体ゲート（`b349f02`、ALL PASSED）のあとの、CSS だけの小さな修正のため（AGENTS.md「全体ゲートのあとの小さな修正」）。
+- 実機の確認は未実施：実際の帯の裏の位置は iPhone でしか確かめられない（PCのブラウザには帯が無い）。公開後に利用者が確かめる。
+- 公開：共有カレンダーのみ（閲覧ページの Flutter 画面は別物で、写真は共有カレンダー）。利用者の許可を得てから。

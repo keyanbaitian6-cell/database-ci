@@ -951,3 +951,12 @@ test('共有カレンダー専用のイベント・特定日参考メモ：3店�
 
 
 
+
+test('上のバー（最新を読む）は、iPhoneの時計・電波の帯の分だけ下げる（2026-12-06 再発防止）', () => {
+  const html = readFileSync(new URL('../../share_viewer/index.html', import.meta.url), 'utf-8');
+  assert.match(html, /viewport-fit=cover/);
+  const nav = html.match(/\.local-nav \{([^}]*)\}/)[1];
+  assert.match(nav, /height: calc\(52px \+ env\(safe-area-inset-top/);
+  assert.ok(nav.lastIndexOf('padding-top: env(safe-area-inset-top') > nav.indexOf('padding: 0 max('), 'padding の一括指定より後に書く（先だと打ち消される）');
+  assert.match(html, /\.history-navigation \{ position: sticky; top: calc\(48px \+ env\(safe-area-inset-top/);
+});
