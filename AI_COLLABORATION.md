@@ -1092,3 +1092,24 @@
 | 段階Bの次の選択を利用者に出す | 済（選択待ち） | この節の8 |
 | 幸町のB4の一致 | 未確認 | 利用者の診断待ち |
 | 担当6（12/6朝の確認） | 未実施 | 12/5夜の取り込み待ち |
+
+### 2026-12-05 Gemini：改善担当4（イベント別候補 ⑩・⑪）と担当5（PCアプリの古い版通知）に着手
+
+- 基準コミット：正本 `imakurudev-eng/database` `origin/main` `53e727e`（`keyanbaitian6-cell/database-ci` `main` `5fb28c6` が祖先であることを確認済み）。作業ブランチ：`cloud/20261205-event-candidates-and-app-version`（専用 worktree で作業し、`work/database-main` 側の並行作業・未コミット変更には触れない）。
+- 利用者の確認結果（着手前に方針・対象画面・完了条件と確かめ方を確認済み）：
+  - **担当4（⑩ 画面ごとの違い・⑪ イベントの合わせ方の共通化）**：
+    - A（イベントの合わせ方の共通化）：PC `event_candidates.py` の独自イベント統合を既存の `core.merge_date_events`・`pscube_import.merge_date_events` 規則へ統一、イベント名正規化（先頭・末尾の `＊*` 除去・表記ゆれ統一）を PC・閲覧ページ・共有カレンダーで共通化、共有カレンダー `eventTrendNotes` の判定ずれ（極シリーズ等）も PC と揃える。
+    - B（画面ごとの不具合・ズレ解消）：閲覧ページ `DailyLearningPage` で別サイト店舗へ切り替えたときの誤注意解消・状態引き継ぎ・取得結果キャッシュ保存、閲覧ページ「更新・差枚の取得状況」への1行追加、共有カレンダーのリンク切替時リセット・`openDailyLearning` 再取得・文言統一、閲覧ページ `EventCandidatesCard` の全テキスト欄への `displayMachineName` 適用。
+    - C（利用者選択の仕様）：①重複解消（閲覧ページ P-STATION 日の画面で候補カード表示時は `pscubeCalendarNoteWidgets` を非表示、共有カレンダーのカレンダー画面で候補カード表示日は `upcomingTrendSection` から除外）②表示画面の追加は閲覧ページのイベントカレンダー（`EventCalendarPage`）のみ（PC アプリや Android アプリへは増やさない）③閲覧ページ日次学習画面のイベント別候補のメルヘン台番もデータサイトへの外部リンクにする④カレンダー「今日・明日」表示の切替は日本時間 AM6:00 に統一⑤店舗ごとの `input_day`・`generated_at` を分離（GAS 2本も後方互換を保って更新し、利用者へ貼り替えを案内）。
+  - **担当5（PCアプリの古い版通知）**：
+    - 対象画面は PC アプリ（`database/app.py`）のみ（Android・閲覧ページ・共有カレンダーは対象外）。起動時の版と作業フォルダの現在版を定期確認で比較し、異なれば画面上部の帯＋ログ欄に案内を出す（同じ版・不明時は非表示、取り込み停止・自動再起動はしない）。
+- **他AIへの声かけ（触るファイルの重なり）**：
+  - **Claude（担当8：閲覧ページ `database_android/lib/` の段階B）へ**：担当4で `database_android/lib/viewer_main.dart`・`event_candidates_card.dart`・`daily_learning_page.dart`・`event_calendar_page.dart` を変更します。`viewer_main.dart` の `_pullEventCandidates`・`showCaptureHealth`・`_openEventCalendar`・`_openPscubeCalendar`・`DailyLearningPage` 呼び出し・日の画面のイベント別候補付近のみを触り、段階B（B0〜B4 の照合・`DayNetTable` 等）には触れません。
+  - **Codex（担当1〜3）へ**：`browser_import.py`・`meruhen_bulk*.py`・`test_viewer_fixed_columns_browser.mjs` には触れません。担当5で `database/app.py` と `database/tests/test_app_startup.py` を変更します。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 両 `main` を含む最新履歴から作業ブランチ作成 | 済 | `origin/main` = `53e727e`、`database-ci/main` `5fb28c6` を包含、ブランチ `cloud/20261205-event-candidates-and-app-version` |
+| 担当4の差分書き出しと方針確認・完了条件提示 | 済 | 4者比較を提示し利用者が A・B・C（重複なし・閲覧ページのみ・外部リンク・AM6時・GAS分離）を承認 |
+| 担当5の対象画面・出し方確認・完了条件提示 | 済 | 4画面を並べて確認し利用者が「PCアプリだけ」を承認 |
+| 担当4・5の実装・再発防止試験・一時ブランチ送信 | 着手 | このあと実装・検証し完了節を追記する |
