@@ -16,7 +16,6 @@ if exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 set "RC=%ERRORLEVEL%"
-if not "%RC%"=="0" (
-    if "%NO_PAUSE%"=="0" pause
-)
+rem 手で押したときは、結果（PCアプリに任せた案内を含む）を読めるよう最後に止まる（2026-12-05）。
+if "%NO_PAUSE%"=="0" pause
 exit /b %RC%

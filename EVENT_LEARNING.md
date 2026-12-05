@@ -55,8 +55,15 @@
 
 | 役割 | 実行場所 | 内容・理由 |
 |---|---|---|
-| **毎日の実データ学習・候補更新** | **PC 側**（`app.py` 自動実行 ＋ `database/run_event_learning.cmd`） | 原本 DB（`database.sqlite3`・`pscube.sqlite3`）とイベント履歴は PC にしかなく、プロジェクト規約上 **実データ・秘密情報を GitHub に置かない** ため。PC アプリの取り込み完了後・定期確認時に自動で回り、必要なら Windows タスクスケジューラへ `run_event_learning.cmd --scheduled` を毎日登録可能。 |
+| **毎日の実データ学習・候補更新** | **PC 側**（`app.py` 自動実行 ＋ `database/run_event_learning.cmd`） | 原本 DB（`database.sqlite3`・`pscube.sqlite3`）とイベント履歴は PC にしかなく、プロジェクト規約上 **実データ・秘密情報を GitHub に置かない** ため。PC アプリの日次学習のあと（定期確認・取り込み窓を閉じたとき）と「共有用ファイルを更新」のあとに、取り込み中の店を飛ばして自動で回る。`run_event_learning.cmd` は手で1回動かす補助（下の「手で動かすとき」）。 |
 | **コードの品質・リーク・回帰ガード** | **GitHub Actions**（既存 `.github/workflows/regression.yml`） | コード変更時の自動試験（リーク防止・過学習ガード・GAS 射影互換・半角カナ検査）を担当。非公開リポジトリの無料枠を消費しないよう、毎日定時の cron（`schedule:`）は追加しない。 |
+
+### 手で動かすとき（`run_event_learning.cmd`、2026-12-05 Claude）
+
+- **PC アプリの起動中は計算しない。** 案内を出して終わる。取り込み中の窓を正しく知っているのは PC アプリだけで（一括でない1つだけのメルヘン窓は PC アプリの中にしか記録が無い）、PC アプリと同時に `state.sqlite3`・候補ファイルへ書かないため。PC アプリは起動中ずっと `data/pc-app.lock` の鍵を持ち（`process_lock.hold_app`）、バッチはこの鍵で見分ける。今すぐ動かしたいときは、PC アプリの同期タブの「共有用ファイルを更新」を押す。
+- **PC アプリが閉じているときは、開いている取り込み窓の店を飛ばす。** メルヘンの一括取り込みの台帳（`data/meruhen-bulk`）とサイトセブンの窓の状態ファイル（`data/site777-windows`）を、プロセス番号と起動時刻で確かめる（`event_candidates.open_capture_sources`）。飛ばした店は前回の候補を残す。確かめられないときは取り込み中として扱う。
+- **書き出しは、プロセスをまたいで1本ずつ。** `event_candidates.run`・`sync_existing` は `data/event-candidates.lock` の鍵を取ってから書く。別のプロセスが書いている間は最大10分待ち、待ちきれなければ前回の候補を残す（PC アプリは `errors.log` の `event-candidates` に残す）。
+- 手で押したときは最後に止まり、結果を読める。`--scheduled` を付けると止まらない。PC アプリが日次学習のあとに自動で回すので、タスクスケジューラへの登録は要らない。
 
 ## 5. 限界と注意事項
 

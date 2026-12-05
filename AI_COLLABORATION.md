@@ -21,7 +21,7 @@
 - 月替わりや旬替わりで過去記録を `ai_collaboration/` へ移しても見落とさないよう、直近の未完了事項だけを短く置き、完了したら消す（恒久ルール・長期の期日は `AGENTS.md` が正）。
 - **担当表（12/5 Claude）**：末尾の「2026-12-05 Claude（Opus 5.5）：改善点の洗い出しと3AIの担当分け」の表（8件）。済んだ担当は、ここと表の行に「済」と書く。
 - **送信・公開**：12/5 昼、Claude が Gemini の一時ブランチ `198fff0`（イベント別自動学習）と Codex の未送信4コミットを取り込んで正本 `main` へ送信（末尾「2026-12-05 昼 Claude（Opus 5.5）：Gemini の一時ブランチ…」）。`database-ci` は16日に追いつかせる。閲覧ページ `f2699ac`・共有カレンダー `0a643e6`（12/5、イベント別候補）を公開済みで、今回の送信では公開は要らない。
-- **イベント別自動学習（Gemini、12/5）**：PCアプリを起動し直したあとの実データでの初回実行（`data/event-learning/state.sqlite3` ができる・`errors.log` に `event-candidates` が出ない）は未確認。
+- **イベント別自動学習（Gemini、12/5）**：PCアプリを起動し直したあとの実データでの初回実行（`data/event-learning/state.sqlite3` ができる・`errors.log` に `event-candidates` が出ない）は未確認。手で動かすバッチの安全策（12/5 午後 Claude）は手元でコミット済み・未送信。末尾の節。
 - **今夜（12/5の夜）の取り込みのあとに見るもの**：担当表の6（Claude、12/6朝）。
 - **Codex 担当1〜3**：文書7件の整理、CI試験の修正・時間依存一覧、メルヘンの空リンク共有はローカルで済。担当1の `AGENTS.md` の予定2行は利用者の確認待ち。4コミットは 12/5 昼に利用者の決定で正本へ送信した（Claude）。
 
@@ -1260,3 +1260,34 @@
 | 担当5：PCアプリの古い版通知（帯＋1回ログ、同版・不明時は非表示、PCのみ） | 済 | `database/app.py`、`test_app_startup.py`（版進行で帯表示＋新版ごと1回ログ・同版と `.git` 不在で非表示）通過 |
 | 既存採点・日次学習判定・`journal.sqlite3`・Android アプリ本体・実サイトへの非干渉 | 済 | `git diff --stat`（17ファイル＋`AI_COLLABORATION.md` のみ）、`test_forward_validation.py`・Flutter 全950件通過 |
 | 全体ゲート・`main` 送信・Web 公開・GAS 2本貼り替え・実機確認 | 未確認（引き継ぎ） | クラウド作業の取り決めにより PC 側 AI・利用者へ引き継ぎ |
+
+### 2026-12-05 午後 Claude（Opus 5.5）：イベント別候補を手で動かすバッチに、取り込み中の店を飛ばす仕組みと PCアプリとの排他を足した
+
+- 依頼：利用者「足してほしい」。上の 12/5 昼の節の「気づいたこと」（`run_event_learning.cmd` が取り込み中の店も計算し、PCアプリと同時に書ける）を直す。
+- 基準：`6dc5619`。作業中の 12:52 に、別のセッションが Gemini の一時ブランチ `9b54423` を手元 `main` へ取り込んだ（`3151982`、未送信）。今回のコミットはその上に乗る。ファイルの重なりは無い。
+- **調べたこと**：PCアプリの取り込み中の判定（`app.open_sources`）は、アプリが開いた窓の一覧（`forward_validation.CaptureWindowTracker`、アプリの中だけ）が中心で、別プロセスのバッチからは読めない。別プロセスから分かるのは、メルヘンの一括取り込みの台帳（`data/meruhen-bulk/windows.sqlite3`、プロセス番号と起動時刻）と、サイトセブンの窓の状態ファイル（`data/site777-windows/*.json`、同じ）だけ。一括でない1つだけのメルヘン窓は、アプリの中にしか記録が無い。PCアプリを閉じても開いた窓は動き続ける（閉じるときの確認文「開いた窓の取り込みは続きます」）。
+- **変えたこと**：
+  - 新規 `database/process_lock.py`：プロセスをまたぐ鍵（ファイルの1バイト目。`backup_status.output_lock` と同じ作り。落ちたプロセスの鍵は残らない）。`held`（待ってから入る）・`is_locked`・`hold_app`／`release_app`／`app_running`（`data/pc-app.lock`）。
+  - `database/app.py`：`mainloop` の間だけ `data/pc-app.lock` を持ち、閉じたら手放す（`finally` で `release_app`）。日次学習などの予約は `mainloop` の中でしか動かないので、これで足りる。
+  - `database/event_candidates.py`：`run`・`sync_existing` は、`_RUN_LOCK`（同じプロセスの中）に加えて `data/event-candidates.lock`（プロセスをまたぐ）を取ってから書く。最大600秒待ち、待ちきれなければ `TimeoutError`（PCアプリは今までどおり `errors.log` の `event-candidates` に残し、前回の候補が残る）。新しく `open_capture_sources`（上の台帳と状態ファイルで開いている窓の原本。確かめられないときは取り込み中として扱う）と `run_manual`（手で動かすときの入口）。`main` は `run_manual` を通す。
+  - `database/event_learning.py`：`main`（`run_event_learning.cmd` が動かす）も `run_manual` を通す。
+  - `database/run_event_learning.cmd`：手で押したときは、成功しても最後に止まる（以前は失敗したときだけ止まり、結果を読む前に窓が閉じた）。`--scheduled` では止まらない。
+  - `EVENT_LEARNING.md`：4章に「手で動かすとき」を足し、タスクスケジューラへの登録の勧めを外した。
+- **動き**：PCアプリの起動中は計算せず、「PCアプリが日次学習のあとに自動で計算する。今すぐなら同期タブの『共有用ファイルを更新』」と出して終わる。PCアプリが閉じているときは、開いている窓の原本（メルヘン（長町南・幸町）・P-STATION）を飛ばして前回の候補を残す。別のバッチが書いている間は「待っています」と出して待つ。
+- **限界**：一括でない1つだけのメルヘン窓を、PCアプリを閉じたあとも開いたままにしていると、バッチは見分けられない。今動いているPCアプリ（起動し直す前の版）は鍵を持たないので、起動し直すまではバッチを押さない（押すと計算してしまう）。
+- **試験**（`cd database`、`TZ=JST-9`、UTC差 +09:00）：
+  - 新規 `tests/test_event_manual_run.py` 16件 OK。別プロセスが持つPCアプリの鍵を見分ける・プロセスが終われば消える、書き出しが別の書き手を待つ／待ちきれなければ計算しない（`sync_existing` も）、PCアプリの起動中は計算しない、サイトセブンの窓・メルヘンの一括で該当の原本を飛ばす、閉じた窓の残りファイルでは飛ばさない、台帳が読めないときは取り込み中扱い、台帳を読むだけで作らない、2つのコマンドの入口が `run_manual` を通す、`app.main()` が `mainloop` の間だけ鍵を持つ。
+  - `-p 'test_event_*.py'` 119件 OK。`test_undefined_names`・`test_app_startup`・`test_app_shutdown`・`test_app_output_worker` 12件 OK。
+  - PC全試験 `-m unittest discover -s tests`：**1496件中1件失敗**（524秒）。落ちたのは `test_daily_status.AppWiringTest.test_app_start_close_and_deferral_are_written_to_the_run_log`。`9b54423`（別のセッションが取り込んだ Gemini の分）が `app.py` の起動の記録を `{source_version()}` から `{started_version}` に変えたため、試験が探す文字列が無い（`git log -L` で確認）。今回の変更はこの行に触れていない。取り込んだセッションの作業なので直していない。
+- `run_event_learning.cmd` は実データで押していない（今動いているPCアプリが鍵を持たない古い版で、押すと計算してしまうため）。CRLF のまま。
+- **送信していない**：手元 `main` には、この試験が落ちる `3151982`（未送信）が先にあり、送ると一緒に出て CI が落ちるため。送り方は利用者に確かめる。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| PCアプリの起動中はバッチが計算しない | 済 | `test_leaves_the_work_to_the_pc_app_while_it_runs`、別プロセスの鍵の試験 |
+| PCアプリが閉じているとき、開いている取り込み窓の店を飛ばす | 済（1つだけのメルヘン窓は見分けられない） | `test_skips_pstation_while_a_site777_window_is_open`・`test_skips_meruhen_while_the_bulk_capture_is_active` |
+| PCアプリとバッチが同時に書かない | 済 | `test_run_does_not_compute_while_another_process_writes`・`test_run_waits_for_the_other_writer_then_computes` |
+| PCアプリは起動中だけ鍵を持つ | 済 | `test_the_pc_app_holds_the_lock_only_while_it_runs` |
+| PC全試験 | 1件失敗（今回の変更以外） | 1496件中 `test_daily_status` 1件。原因は `9b54423` の `app.py` の行 |
+| 実データでバッチを押す | 未確認 | PCアプリの起動し直しのあと |
+| 正本への送信 | 未実施 | `3151982` の試験の失敗の扱いを利用者に確かめる |

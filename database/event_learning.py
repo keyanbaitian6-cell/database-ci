@@ -1749,8 +1749,10 @@ def main() -> int:
     parser.add_argument('--no-sync', action='store_true')
     args = parser.parse_args()
     import event_candidates
-    result = event_candidates.run(args.data_dir, sync=not args.no_sync)
-    print(f'イベント学習と候補書き出しが完了しました（対象{result["days"]}日・同期{"済" if result["synced"] else "未"}）')
+    # PCアプリの起動中は計算しない・取り込み中の店は飛ばす（2026-12-05。event_candidates.run_manual）。
+    result = event_candidates.run_manual(args.data_dir, sync=not args.no_sync)
+    if result is not None:
+        print(f'イベント学習と候補書き出しが完了しました（対象{result["days"]}日・同期{"済" if result["synced"] else "未"}）')
     return 0
 
 

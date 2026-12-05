@@ -21,6 +21,7 @@ import unicodedata
 import core
 import event_learning
 from file_io import atomic_writer
+import process_lock
 import pscube_import
 
 JST = timezone(timedelta(hours=9))
@@ -2004,11 +2005,16 @@ def _encoded(doc: dict) -> str:
 # 書き出しは1本ずつ（2026-12-05 レビュー⑥）。手動の共有更新と日次学習のあとの書き出しが重なると、
 # 先に始めた古い計算が後から上書きし、履歴にも同じ行が2回入ることがあった。
 _RUN_LOCK = threading.Lock()
+# 別のプロセス（PCアプリと run_event_learning.cmd）どうしも1本ずつにする鍵（2026-12-05）。_RUN_LOCK は
+# 同じプロセスの中しか止めないため、PCアプリの書き出し中にバッチを押すと、state.sqlite3・候補ファイルへ同時に書けた。
+RUN_LOCK_NAME = 'event-candidates.lock'
+RUN_WAIT_SECONDS = 600
 # 取り込み窓の原本の名前（app.open_sources・日次学習の skip_sources）と、その原本の店。
 SOURCE_STORES = {
     'meruhen': ('nagamachiminami', 'saiwaichou'),
     'pscube': (PSTATION_STORE,),
 }
+SOURCE_LABELS = {'meruhen': 'メルヘン（長町南・幸町）', 'pscube': 'P-STATION'}
 SYNC_PENDING_FILE = 'sync-pending'
 FINGERPRINT_FILE = 'last-written.json'
 
@@ -2100,15 +2106,23 @@ def needs_sync(data_dir: str | Path) -> bool:
 
 
 def run(data_dir: str | Path, *, sync: bool = True, clock=None, target_days: list[str] | None = None,
-        skip_sources=(), include_archive: bool | None = None) -> dict:
+        skip_sources=(), include_archive: bool | None = None, on_wait=None) -> dict:
     """原本から event-candidates.json を生成し、ローカルと同期フォルダへ書き出す。
 
     skip_sources：取り込み中の原本（'meruhen'・'pscube'）。その店は計算し直さず前回の候補を残す。
     include_archive：既定 None は本番 data フォルダ時のみアナスロ長期分析JSONを読み取り専用で補完する。
+    on_wait：別のプロセスの書き出しを待ち始めたときに1回だけ呼ぶ（手で動かすときの表示用）。
     """
-    with _RUN_LOCK:
+    with _RUN_LOCK, _process_turn(Path(data_dir), on_wait):
         return _run_locked(Path(data_dir), sync=sync, clock=clock, target_days=target_days,
                            skip_sources=skip_sources, include_archive=include_archive)
+
+
+def _process_turn(data_dir: Path, on_wait=None):
+    """別のプロセスの書き出しが終わるまで待つ。待ちきれなければ TimeoutError（呼び出し側が errors.log に残す）。"""
+    return process_lock.held(
+        data_dir / RUN_LOCK_NAME, RUN_WAIT_SECONDS, on_wait=on_wait,
+        message='別のイベント別候補の書き出しが終わらないため、順番を待ちきれませんでした。前回の候補を残します。')
 
 
 def _run_locked(data_dir: Path, *, sync, clock, target_days, skip_sources,
@@ -2225,7 +2239,7 @@ def _write_sync(data_dir: Path, sync_path: Path | None) -> bool:
 def sync_existing(data_dir: str | Path) -> bool:
     """ローカルに保存済みの event-candidates.json を同期フォルダへ書き直す（原本DBは開かない）。"""
     data_dir = Path(data_dir)
-    with _RUN_LOCK:
+    with _RUN_LOCK, _process_turn(data_dir):
         if _read_local(data_dir) is None:
             return False
         folder = core.resolve_sync_dir(data_dir)
@@ -2241,13 +2255,59 @@ def _sync_configured(data_dir: Path) -> bool:
         return False
 
 
+def open_capture_sources(data_dir: str | Path) -> tuple[str, ...]:
+    """PCアプリの外から分かる、開いている取り込み窓の原本（'meruhen'・'pscube'）。手で動かすときに使う。
+
+    メルヘンは一括取り込みの台帳（data/meruhen-bulk）、サイトセブンは窓の状態ファイル（data/site777-windows）。
+    どちらもプロセス番号と起動時刻で、窓が今も動いているかを見る。確かめられなければ取り込み中として扱う。
+    一括でない1つだけのメルヘン窓は PCアプリの中にしか記録が無いので、PCアプリの起動中は run_manual が計算しない。
+    """
+    data_dir = Path(data_dir)
+    sources = []
+    try:
+        from meruhen_bulk_registry import BulkRegistry
+        if BulkRegistry(data_dir / 'meruhen-bulk').has_active_capture():
+            sources.append('meruhen')
+    except (OSError, sqlite3.Error):
+        sources.append('meruhen')
+    try:
+        import site777_session
+        if site777_session.open_windows(data_dir):
+            sources.append('pscube')
+    except OSError:
+        sources.append('pscube')
+    return tuple(sources)
+
+
+def run_manual(data_dir: str | Path, *, sync: bool = True, out=print) -> dict | None:
+    """手で動かすとき（run_event_learning.cmd・このファイルの main）の入口（2026-12-05）。計算しなかったら None。
+
+    PCアプリの起動中は計算しない。取り込み中の窓を正しく知っているのはPCアプリだけで、PCアプリは日次学習のあと・
+    「共有用ファイルを更新」のあとに、取り込み中の店を飛ばして計算する。PCアプリが閉じているときは、
+    open_capture_sources で分かる取り込み中の店を飛ばし、前回の候補を残す。
+    """
+    data_dir = Path(data_dir)
+    if process_lock.app_running(data_dir):
+        out('PCアプリが起動中なので、ここでは計算しません（PCアプリと同時に書かないため）。\n'
+            'PCアプリが、日次学習のあとに取り込み中の店を飛ばして自動で計算します。\n'
+            '今すぐ動かすときは、PCアプリの同期タブの「共有用ファイルを更新」を押してください。')
+        return None
+    skip = open_capture_sources(data_dir)
+    if skip:
+        names = '・'.join(SOURCE_LABELS[s] for s in skip)
+        out(f'取り込み窓が開いている{names}は計算し直さず、前回の候補を残します。')
+    return run(data_dir, sync=sync, skip_sources=skip,
+               on_wait=lambda: out('別のイベント別候補の書き出しが終わるのを待っています…'))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, default=Path(__file__).with_name('data'))
     parser.add_argument('--no-sync', action='store_true')
     args = parser.parse_args()
-    result = run(args.data_dir, sync=not args.no_sync)
-    print(f'イベント別候補を書き出しました（対象{result["days"]}日・同期{"済" if result["synced"] else "未"}）')
+    result = run_manual(args.data_dir, sync=not args.no_sync)
+    if result is not None:
+        print(f'イベント別候補を書き出しました（対象{result["days"]}日・同期{"済" if result["synced"] else "未"}）')
     return 0
 
 

@@ -2807,9 +2807,18 @@ def main():
         if output_poll[0] is None:
             poll_outputs()
     root.protocol('WM_DELETE_WINDOW', close_app)
+    # 起動中ずっと data/pc-app.lock の鍵を持つ（2026-12-05）。手で動かす run_event_learning.cmd は、この鍵で
+    # PCアプリの起動中を見分けて計算をPCアプリに任せる（取り込み中の窓を知っているのはPCアプリだけのため）。
+    # 日次学習などの予約は mainloop の中でしか動かないので、mainloop の間だけ持てば足りる。
+    import process_lock
+    try:
+        process_lock.hold_app(DATA_DIR)
+    except OSError as error:
+        error_log.record(DATA_DIR, 'app.presence_lock', error)
     try:
         root.mainloop()
     finally:
+        process_lock.release_app(DATA_DIR)
         output_worker.finish()
         if output_worker.thread is not None:
             output_worker.thread.join()
