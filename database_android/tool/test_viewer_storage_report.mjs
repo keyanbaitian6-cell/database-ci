@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import {DIAG_KEY, DRIVE_HOLD_MS, CHECK_HOLD_MS, CALENDAR_HOLD_MS, driveHold, checkHold, calendarHold, recordCheck, recordCalendar, recordSaveFailure, recordScores, scoresHold, SCORES_HOLD_MS, recordTrend, trendHold, TREND_HOLD_MS, recordNextDay, nextDayHold, NEXTDAY_HOLD_MS, phaseStarted, phaseFinished, storageReportLines} from '../web/storage_report.mjs';
+import {DIAG_KEY, DRIVE_HOLD_MS, CHECK_HOLD_MS, CALENDAR_HOLD_MS, driveHold, checkHold, calendarHold, recordCheck, recordCalendar, recordSaveFailure, recordScores, scoresHold, SCORES_HOLD_MS, recordTrend, trendHold, TREND_HOLD_MS, recordNextDay, nextDayHold, NEXTDAY_HOLD_MS, recordVariety, varietyHold, VARIETY_HOLD_MS, phaseStarted, phaseFinished, storageReportLines} from '../web/storage_report.mjs';
 
 function memoryStorage(initial = {}) {
   const items = new Map(Object.entries(initial));
@@ -323,4 +323,31 @@ test('段階B4の翌日候補・★の照合：別に止め・控え、画面に
   assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算（窓内の比較）：一致しない 1件（長町南・11/30の1日。例：nagamachiminami 11/30 日の画面の候補 3番目 今の計算［ジャグラー 7番・★］・日別［ジャグラー 7番］）')), lines().join(' | '));
   recordNextDay({status: 'no-cache'}, {storage});
   assert.ok(lines().some(l => l.startsWith('翌日候補・★の日別計算（窓内の比較）：日別キャッシュが無いので照合していません')), lines().join(' | '));
+});
+
+test('段階B5のバラエティ・イベントの画面の照合：別に止め・控え、画面に出す（2026-12-05）', () => {
+  const storage = memoryStorage();
+  const lines = () => storageReportLines({log: JSON.parse(storage.getItem(DIAG_KEY) || '{"version":1,"phases":{}}'), databases: null});
+  assert.ok(!lines().some(l => l.includes('バラエティ・イベント')), '記録が無いうちは行を出さない');
+  phaseStarted('variety', {storage, now: at('2026-12-05T07:00:00Z')});
+  phaseStarted('open', {storage, now: at('2026-12-05T07:10:00Z')});
+  assert.equal(varietyHold({storage, now: at('2026-12-05T07:10:00Z')}), '2026-12-06T07:00:00.000Z');
+  assert.equal(nextDayHold({storage, now: at('2026-12-05T07:10:00Z')}), null, 'B4は止めない');
+  assert.equal(trendHold({storage, now: at('2026-12-05T07:10:00Z')}), null, 'B3は止めない');
+  assert.equal(VARIETY_HOLD_MS, 24 * 3600 * 1000);
+  phaseFinished('open', {storage});
+  phaseStarted('variety', {storage, now: at('2026-12-06T08:00:00Z')});
+  phaseFinished('variety', {storage, now: at('2026-12-06T08:00:02Z')});
+  assert.equal(varietyHold({storage, now: at('2026-12-06T08:00:03Z')}), null);
+  recordVariety({status: 'match', days: 125, records: 93000, store: 'saiwaichou', targets: ['2026-11-20', '2026-12-04'], summary_days: 125, idle: 6, week: 31, rainbow: 62, recommend: 0, mismatched: 0, examples: [], extra: 1}, {storage});
+  assert.equal(JSON.parse(storage.getItem(DIAG_KEY)).variety.extra, undefined);
+  assert.ok(lines().some(l => l.startsWith('バラエティ・イベントの画面の日別計算：一致（幸町・11/20・12/04の2日・全125日の集計・入替・低稼働6台・🌈の週表31台・本日の🌈62台）')), lines().join(' | '));
+  assert.ok(lines().some(l => l.startsWith('バラエティ・イベントの画面の日別計算と照合：最後まで終わった1回・前回2秒・最長2秒・途中で終わった1回')), lines().join(' | '));
+  recordVariety({status: 'match', store: 'nagamachiminami', targets: ['2026-12-04'], summary_days: 125, idle: 3, recommend: 12, mismatched: 0, examples: []}, {storage});
+  assert.ok(lines().some(l => l.startsWith('バラエティ・イベントの画面の日別計算：一致（長町南・12/04の1日・全125日の集計・入替・低稼働3台・4大おすすめ12機種）')), lines().join(' | '));
+  recordVariety({status: 'mismatch', store: 'saiwaichou', targets: ['2026-12-04'], summary_days: 125, idle: 6, week: 31, rainbow: 62, mismatched: 1,
+    examples: [{store: 'saiwaichou', day: '2026-12-04', what: '🌈の週表 3番目', old: '…・🌈', next: '…'}]}, {storage});
+  assert.ok(lines().some(l => l.startsWith('バラエティ・イベントの画面の日別計算：一致しない 1件（幸町・12/04の1日。例：saiwaichou 12/04 🌈の週表 3番目 今の計算［…・🌈］・日別［…］）')), lines().join(' | '));
+  recordVariety({status: 'no-cache'}, {storage});
+  assert.ok(lines().some(l => l.startsWith('バラエティ・イベントの画面の日別計算：日別キャッシュが無いので照合していません')), lines().join(' | '));
 });

@@ -51,6 +51,11 @@ Future<String?> checkViewerNextDay({
   String? from,
 }) async => null;
 
+Future<String?> checkViewerVariety({
+  required void Function(String rowsJson) onDay,
+  required String Function() finish,
+}) async => null;
+
 Future<String?> backupFromRemote(
   String url, {
   String? unlessExportedAt,
