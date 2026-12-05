@@ -1308,3 +1308,14 @@
 | 合格させるために試験を弱めない | 済 | 後片づけで待つだけ。確かめる中身は同じ |
 | 直したことの確認 | 済 | 遅らせた条件・UTC・日本時間・`test_tk_threads`（UTC） |
 | CI での確認 | 未確認 | 次の送信の CI |
+
+### 2026-12-05 午後 Claude（Opus 5.5）：Gemini の一時ブランチ（担当4・5）を取り込み、全体ゲートと公開の準備
+
+- 依頼：利用者が貼った Gemini の引き渡し（`cloud/20261205-event-candidates-and-app-version`、先端 `9b54423`、基準 `53e727e`）。取り込み→全体ゲート→`tools/push_ci.py` で送信→閲覧ページ・共有カレンダーの公開→一時ブランチの削除。
+- 取り込み：手元 `main` `6dc5619`（作業コピーは変更なし。`database-ci` の main `5fb28c6` を含む）へ `git merge --no-ff` → `3151982`。両側で変わったのは `AI_COLLABORATION.md`（末尾の追記どうし。両方の節を残した）と `database/event_candidates.py`（自動で合わさった。昼の段階1〜3と今回のイベントの合わせ方の統一）。取り込み直後に `TZ=JST-9` で `test_event_candidates`・`test_event_learning`・`test_app_startup`・`test_event_calendar` 70件 OK。
+- 全体ゲート1回目（`3151982`、`C:\w\cbw-evcand`）：**pc-tests だけ1件失敗**（1480件中）。`test_daily_status.AppWiringTest.test_app_start_close_and_deferral_are_written_to_the_run_log`。`9b54423` が `app.py` の起動の記録を `{source_version()}` から `{started_version}`（起動時に1回だけ読み、版の知らせと同じ値を使う）に変えたのに、`app.py` の文字列を探すこの試験が古いまま（Gemini の報告の試験一覧に `test_daily_status` は無かった）。ほかの項目は通過：UTC 31件・Flutter 950件・analyze（情報34件、エラー・警告0）・viewer-build・viewer-stage・share-stage（20ファイル・版 `7111d4774e3e`）・JS 全項目。
+- 直し：`e3dd7f8`。試験が `started_version = source_version()` と `trace(DATA_DIR, f'PCアプリを起動しました（版 {started_version}）')` の2つを探すようにした（確かめる中身は弱めていない）。
+- 同じ時間に、別のセッション（Claude）が手元 `main` の `3151982` の上に2コミット（`9db1854` 手で動かすバッチの排他・取り込み中の店を飛ばす、`d6184e5` 試験の後片づけで書き出しを待つ）を積んだ。そのセッションも上の1件に気づき、「送ると CI が落ちるので送らない・送り方は利用者に確かめる」と記録している（上の節）。`e3dd7f8` はその上に乗る。
+- PC試験全体の流し直し（`9db1854`・`d6184e5`・試験の直しを含む作業コピー、`-m unittest discover -s tests`）：**1496件 OK**（386秒）。
+- 別のセッションのコードは Python で、Python を呼ぶ JS 試験も多いため、今の `main`（`e3dd7f8`）で全体ゲートを流し直す（2回目、`C:\w\cbw-evcand2`）。
+- 公開の準備（`../outputs/evcand-publish-20261205/`）：`database-viewer`（公開中 `f2699ac`）・`database-share`（公開中 `0a643e6`）を複製し、`stage_viewer.py`・`stage_share_viewer.py` の出力が1回目のゲートの viewer-stage・share-stage と全ファイル同じ（`diff -rq`）ことを確かめた。改行を除いて中身が変わったのは、閲覧ページは `main.dart.js` だけ、共有カレンダーは9ファイル（`android.html`・`app.mjs`・`daily_learning.mjs`・`data.mjs`・`event_candidates.mjs`・`index.html`・`manifest-android.json`・`manifest.json`・`sw.js`、版 `7111d4774e3e`）。まだ公開していない。
