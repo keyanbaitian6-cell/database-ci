@@ -1192,6 +1192,8 @@
 | Codex の未送信4コミットの扱い | 済（利用者の決定） | 「Codexの4つも一緒に送る」 |
 | 一時ブランチを `main` へ取り込む | 済 | `77baddb`、重なりは共有記録の末尾だけ（両方残した） |
 | PC 側の全試験 | 済 | 上のコマンドで 1472件 OK（493秒、+09:00） |
-| 正本 `main` へ1回で送信 | このコミットで送る | `python tools/push_ci.py`（結果は次の追記） |
-| 一時ブランチの削除 | 送信のあと | `git push origin --delete cloud/20261205-event-learning` |
+| 正本 `main` へ1回で送信 | 済 | `tools/push_ci.py`（12:33）で正本 `53e727e..6ed4aa3`。CI [47473937251](https://github.com/imakurudev-eng/database/actions/runs/47473937251)（Regression checks）は送信直後に実行中で、結果は未確認 |
+| 一時ブランチの削除 | 済 | `198fff0` が `6ed4aa3` に含まれることを確かめてから `git push origin --delete cloud/20261205-event-learning` |
 | 実データでの初回実行・画面の表示 | 未確認 | 利用者の起動し直し待ち |
+
+- 正本には別の一時ブランチ `cloud/20261205-event-candidates-and-app-version`（`9b54423`）が残っている。今回の依頼の対象ではないので、取り込みも削除もしていない。
