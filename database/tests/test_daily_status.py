@@ -302,7 +302,9 @@ class QuietDailyWorkerTest(Folder):
 class AppWiringTest(unittest.TestCase):
     def test_app_start_close_and_deferral_are_written_to_the_run_log(self):
         source = APP.read_text(encoding='utf-8')
-        self.assertIn("trace(DATA_DIR, f'PCアプリを起動しました（版 {source_version()}）')", source)
+        # 起動時の版は1回だけ読んで run.log と古い版の知らせで同じ値を使う（2026-12-05、担当5）。
+        self.assertIn('started_version = source_version()', source)
+        self.assertIn("trace(DATA_DIR, f'PCアプリを起動しました（版 {started_version}）')", source)
         self.assertIn("trace(DATA_DIR, 'PCアプリを閉じます')", source)
         self.assertIn("trace(self.data_dir, '依頼を受けました（実行中のため、終わったあとにもう一度動かします）')", source)
         self.assertIn('root.after(10_000, daily_results_poll)', source)
