@@ -157,7 +157,7 @@ export function dailyPanel(doc, store, target, now=Date.now(), stores=Object.key
     <p class="daily-footer">毎日学習しても、毎日の改善を保証しません。設定確率・勝率・期待収支を示すものではありません。</p>`;
 }
 
-export async function openDailyLearning({load,store,target,stores,records=()=>[],extraTop=null}) {
+export async function openDailyLearning({load,store,target,stores,records=()=>[],extraTop=null,loadExtra=null}) {
   const dialog=document.createElement('dialog');
   dialog.className='daily-sheet';
   dialog.setAttribute('aria-labelledby','daily-title');
@@ -168,7 +168,10 @@ export async function openDailyLearning({load,store,target,stores,records=()=>[]
   dialog.append(content); document.body.append(dialog); dialog.showModal();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   try {
-    const doc=await load();
+    const [doc]=await Promise.all([
+      load(),
+      typeof loadExtra==='function' ? Promise.resolve().then(loadExtra).catch(()=>{}) : null,
+    ]);
     let current={store,target};
     // 店ごとの台の記録は、開いている間は変わらないので1回だけ集める（日・店を切り替えるたびに全記録をたどらない。2026-11-15 レビュー）。
     const recordCache=new Map();

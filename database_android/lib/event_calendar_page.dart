@@ -76,6 +76,7 @@ class EventCalendarPage extends StatefulWidget {
     this.recordsFor,
     this.onOpenRecord,
     this.loadBirthdays = loadCharacterBirthdays,
+    this.afterCalendarBuilder,
   });
 
   final Map<String, String> stores;
@@ -105,6 +106,10 @@ class EventCalendarPage extends StatefulWidget {
 
   /// キャラ誕生日の読み込み（ふつうはアセット。試験で差し替える）。失敗してもカレンダーは使える。
   final Future<Map<String, List<CharacterBirthday>>> Function() loadBirthdays;
+
+  /// カレンダーの下に差し込む任意ウィジェット（閲覧ページのイベント別注目候補など）。Androidアプリでは null。
+  final List<Widget> Function(String store, DateTime today)?
+  afterCalendarBuilder;
 
   @override
   State<EventCalendarPage> createState() => _EventCalendarPageState();
@@ -403,6 +408,8 @@ class _EventCalendarPageState extends State<EventCalendarPage> {
               ),
             ),
           const SizedBox(height: 12),
+          if (widget.afterCalendarBuilder != null)
+            ...widget.afterCalendarBuilder!(_store, _today),
           if (widget.netFor != null && widget.netNote != null)
             Notice(text: widget.netNote!),
           const Notice(text: eventLateNote),

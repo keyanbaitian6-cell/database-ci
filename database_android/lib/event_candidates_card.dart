@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'daily_learning_page.dart' show dailyDateLabel, dailyTime;
-import 'list_views.dart' show displayMachineName, foldForSearch;
+import 'list_views.dart' show displayMachineName;
 import 'theme.dart';
 
 /// 端末の localStorage に控えるキャッシュ鍵（小さい公開JSONのみ）。
@@ -25,9 +25,56 @@ String? nextIsoDay(String day) {
       '${next.day.toString().padLeft(2, '0')}';
 }
 
-String _normEvent(String? name) {
-  final stripped = (name ?? '').replaceFirst(RegExp(r'^[＊*]+'), '');
-  return foldForSearch(stripped).replaceAll(RegExp(r'[\s\u3000]+'), '');
+/// カレンダー画面「今日・明日」の切替基準日（日本時間 AM6:00 切替。共有カレンダーと共通）。
+String eventCandidatesTodayJst(DateTime now) => now
+    .toUtc()
+    .add(const Duration(hours: 9 - 6))
+    .toIso8601String()
+    .substring(0, 10);
+
+/// PC・閲覧ページ・共有カレンダーで共通のイベント名正規化（2026-12-05 レビュー⑪）。
+/// 先頭・末尾の空白と ＊/* を外し、半角カナ・ローマ数字・全角英数記号・ひらがな→カタカナ・
+/// 英字小文字化・空白除去をそろえる（`+` は機種検索と異なり除去しない）。
+String normEventName(String? name) {
+  final stripped = (name ?? '').replaceAll(
+    RegExp(r'^[\s\u3000＊*]+|[\s\u3000＊*]+$'),
+    '',
+  );
+  var s = displayMachineName(stripped);
+  const compat = <String, String>{
+    'Ⅰ': 'I',
+    'Ⅱ': 'II',
+    'Ⅲ': 'III',
+    'Ⅳ': 'IV',
+    'Ⅴ': 'V',
+    'Ⅵ': 'VI',
+    'Ⅶ': 'VII',
+    'Ⅷ': 'VIII',
+    'Ⅸ': 'IX',
+    'Ⅹ': 'X',
+    'ⅰ': 'i',
+    'ⅱ': 'ii',
+    'ⅲ': 'iii',
+    'ⅳ': 'iv',
+    'ⅴ': 'v',
+    'ⅵ': 'vi',
+    'ⅶ': 'vii',
+    'ⅷ': 'viii',
+    'ⅸ': 'ix',
+    'ⅹ': 'x',
+  };
+  compat.forEach((k, v) => s = s.replaceAll(k, v));
+  final buffer = StringBuffer();
+  for (final code in s.runes) {
+    if (code >= 0x3041 && code <= 0x3096) {
+      buffer.writeCharCode(code + 0x60);
+    } else if (code >= 0xFF01 && code <= 0xFF5E) {
+      buffer.writeCharCode(code - 0xFEE0);
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return buffer.toString().toLowerCase().replaceAll(RegExp(r'[\s\u3000]+'), '');
 }
 
 class EventCandidateTag {
@@ -166,10 +213,21 @@ class EventCandidatesDoc {
         for (final s in stores) {
           final entry = _parseStore(s);
           if (entry == null || entry.sections.isEmpty) continue;
+          final storeMap = s as Map;
+          final rawStoreInput = storeMap['input_day'];
+          final storeInputDay =
+              rawStoreInput is String && _isoDayRe.hasMatch(rawStoreInput)
+              ? rawStoreInput
+              : inputDay;
+          final rawStoreGen = storeMap['generated_at'];
+          final storeGeneratedAt =
+              rawStoreGen is String && rawStoreGen.isNotEmpty
+              ? rawStoreGen
+              : generatedAt;
           map['${entry.store}|$target'] = EventCandidateDayHit(
             target: target,
-            inputDay: inputDay,
-            generatedAt: generatedAt,
+            inputDay: storeInputDay,
+            generatedAt: storeGeneratedAt,
             entry: entry,
           );
         }
@@ -323,8 +381,8 @@ class EventCandidatesCard extends StatelessWidget {
         '${headingPrefix.isNotEmpty ? '$headingPrefix ' : ''}${dailyDateLabel(hit.target)}';
     final evChanged =
         currentEventName != null &&
-        _normEvent(currentEventName) != _normEvent(entry.eventName);
-    final evRemoved = evChanged && _normEvent(currentEventName).isEmpty;
+        normEventName(currentEventName) != normEventName(entry.eventName);
+    final evRemoved = evChanged && normEventName(currentEventName).isEmpty;
     final inputShort = _shortDay(hit.inputDay);
     final otherInput =
         viewDay != null && inputShort.isNotEmpty && hit.inputDay != viewDay;
@@ -447,7 +505,7 @@ class EventCandidatesCard extends StatelessWidget {
             ],
             const SizedBox(height: 10),
             Text(
-              '$caveatText$calcLabel',
+              displayMachineName('$caveatText$calcLabel'),
               style: const TextStyle(
                 fontSize: 12,
                 height: 1.45,
@@ -602,7 +660,7 @@ class _ToneBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
-        label,
+        displayMachineName(label),
         style: TextStyle(
           fontSize: 11.5,
           fontWeight: FontWeight.w700,
@@ -636,12 +694,12 @@ class _MetricBox extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            metric.label,
+            displayMachineName(metric.label),
             style: const TextStyle(fontSize: 11.5, color: AppColors.ash),
           ),
           const SizedBox(height: 2),
           Text(
-            metric.value,
+            displayMachineName(metric.value),
             style: const TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w700,
@@ -851,7 +909,7 @@ class _MiniTag extends StatelessWidget {
       borderRadius: BorderRadius.circular(999),
     ),
     child: Text(
-      label,
+      displayMachineName(label),
       style: const TextStyle(
         fontSize: 11,
         fontWeight: FontWeight.w600,
@@ -887,6 +945,25 @@ EventCandidatesStatus eventCandidatesStatusOf(String? raw) {
     // 読めない返事は error。
   }
   return EventCandidatesStatus.error;
+}
+
+/// 「更新・差枚の取得状況」に出す1行（共有カレンダーの eventCandidatesStatusLine と同じ文言）。
+String? eventCandidatesStatusLine(
+  EventCandidatesDoc? doc,
+  EventCandidatesStatus? status,
+) {
+  final at = (doc != null && doc.updatedAt.isNotEmpty)
+      ? 'PC計算 ${dailyTime(doc.updatedAt)}'
+      : '';
+  if (status == EventCandidatesStatus.none) {
+    return 'イベント別の注目候補：PCがまだ書き出していません。';
+  }
+  if (status == EventCandidatesStatus.error) {
+    return at.isNotEmpty
+        ? 'イベント別の注目候補：最新の読み込みに失敗（保存分・$atを表示）。'
+        : 'イベント別の注目候補：読み込めませんでした（次に読み込むときにまた試します）。';
+  }
+  return at.isNotEmpty ? 'イベント別の注目候補：$at。' : null;
 }
 
 /// その日にイベントがあるのに注目候補のカードが無いときの理由（無ければ null）。

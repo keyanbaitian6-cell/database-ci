@@ -268,3 +268,109 @@ test('共有カレンダー：イベントがあるのにカードが無い理�
   assert.match(eventCandidatesStatusLine(doc, 'error'), /最新の読み込みに失敗/);
   assert.match(eventCandidatesStatusLine(null, 'none'), /まだ書き出していません/);
 });
+
+// 2026-12-05 レビュー⑩⑪の再発防止（店舗別入力日・正規化統一・AM6時切替・重複整理・最新再読込）。
+test('GAS射影・共有カレンダー：店舗別の input_day / generated_at を通し、旧形式とも後方互換で描画する', () => {
+  const payload = fixture();
+  payload.days[0].input_day = '2026-12-03';
+  payload.days[0].generated_at = '2026-12-04T00:35:00+09:00';
+  payload.days[0].stores[0].input_day = '2026-12-03';
+  payload.days[0].stores[0].generated_at = '2026-12-04T00:35:00+09:00';
+  payload.days[0].stores[1].input_day = '2026-12-02';
+  payload.days[0].stores[1].generated_at = '2026-12-03T23:50:00+09:00';
+
+  const out = projCtx.projectEventCandidates(payload);
+  assert.equal(out.days[0].stores[1].input_day, '2026-12-02');
+  assert.equal(out.days[0].stores[1].generated_at, '2026-12-03T23:50:00+09:00');
+
+  const nm = eventCandidatesEntry(out, 'nagamachiminami', '2026-12-04');
+  assert.equal(nm.inputDay, '2026-12-02');
+  assert.equal(nm.generatedAt, '2026-12-03T23:50:00+09:00');
+  const html = eventCandidatesCardHtml(out, 'nagamachiminami', '2026-12-04', {viewDay: '2026-12-03'});
+  assert.ok(html.includes('12/2までのデータで計算しています（この日のデータは使っていません）'));
+  assert.ok(html.includes('23:50'));
+
+  // 不正な店舗別 input_day / generated_at は拒否
+  const badStoreDay = fixture();
+  badStoreDay.days[0].stores[0].input_day = '2026/12/03';
+  assert.throws(() => projCtx.projectEventCandidates(badStoreDay));
+  const badStoreGen = fixture();
+  badStoreGen.days[0].stores[0].generated_at = '2026-12-04T00:35:00';
+  assert.throws(() => projCtx.projectEventCandidates(badStoreGen));
+});
+
+test('共有カレンダー：共通のイベント名正規化・AM6時切替・極シリーズ注意・重複整理・最新再読込が揃っている', async () => {
+  const {normEventName, eventTrendNotes} = await import('../../share_viewer/data.mjs');
+  const {eventCandidatesTodayJst, eventCandidatesNoticeHtml} = await import('../../share_viewer/event_candidates.mjs');
+  const {openDailyLearning} = await import('../../share_viewer/daily_learning.mjs');
+
+  // PC・閲覧ページと完全一致する共通ベクトル
+  assert.equal(normEventName('整列ドリラー取材＊'), normEventName('整列ドリラー取材'));
+  assert.equal(normEventName(' ＊4大おススメ＊ '), normEventName('4大オススメ'));
+  assert.equal(normEventName('RE evolution'), normEventName('ｒｅ　ｅｖｏｌｕｔｉｏｎ'));
+  assert.equal(normEventName('ﾏｲｼﾞｬｸﾞﾗｰⅤ'), normEventName('マイジャグラーV'));
+  assert.equal(normEventName('華の日＊'), '華ノ日');
+  assert.equal(normEventName('極＊'), '極');
+  assert.equal(normEventName('  ＊＊  '), '');
+  assert.notEqual(normEventName('A+B'), normEventName('AB'));
+
+  // 日本時間 AM6:00 切替
+  assert.equal(eventCandidatesTodayJst(Date.parse('2026-12-05T05:59:59+09:00')), '2026-12-04');
+  assert.equal(eventCandidatesTodayJst(Date.parse('2026-12-05T06:00:00+09:00')), '2026-12-05');
+
+  // 末尾＊付き・P-STATION極シリーズの参考メモ
+  assert.ok(eventTrendNotes('saiwaichou', '2026-12-04', '華の日＊').some(n => n.tag.includes('華の日')));
+  assert.ok(eventTrendNotes('nagamachiminami', '2026-12-04', '4大おススメ＊').some(n => n.tag.includes('4大おススメ')));
+  assert.ok(eventTrendNotes('pscube:c740601:20', '2026-12-04', '極＊').some(n => n.tag.includes('極シリーズ')));
+
+  // caveat 空のときのフォールバックと、エラー文言統一、stale 単体表示
+  const minimal = projCtx.projectEventCandidates(fixture());
+  minimal.days[0].generated_at = '';
+  minimal.days[0].input_day = '';
+  minimal.days[0].stores[0].caveat = '';
+  const staleHtml = eventCandidatesCardHtml(minimal, 'pscube:c740601:20', '2026-12-04', {stale: true});
+  assert.ok(staleHtml.includes('最新の読み込みに失敗・保存分'));
+  assert.ok(staleHtml.includes('過去の記録に基づく参考候補です'));
+  const errNotice = eventCandidatesNoticeHtml(null, 'error', 'saiwaichou', '2026-12-04', {name: '華の日'});
+  assert.ok(errNotice.includes('次に読み込むときにまた試します'));
+
+  // openDailyLearning が loadExtra を並列実行し、loadExtra の失敗で日次学習表示を壊さないこと
+  let extraCalls = 0;
+  const dlDoc = {
+    format: 'daily-learning', version: 1, status: '比較中', updated_at: '2026-12-04T00:30:00+09:00',
+    days: [{target: '2026-12-04', input_day: '2026-12-03', saved_at: '2026-12-04T00:30:00+09:00', version: 't', groups: []}],
+  };
+  const makeEl = () => ({
+    className: '', innerHTML: '', textContent: '', tabIndex: 0,
+    setAttribute() {}, append() {}, showModal() {}, close() {}, remove() {}, addEventListener() {},
+    querySelector: () => ({onclick: null, onchange: null}),
+  });
+  const created = [];
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: () => { const el = makeEl(); created.push(el); return el; },
+    body: {append() {}},
+  };
+  try {
+    await openDailyLearning({
+      load: async () => dlDoc,
+      loadExtra: async () => { extraCalls += 1; throw new Error('network'); },
+      store: 'nagamachiminami',
+      target: '2026-12-04',
+      stores: ['nagamachiminami'],
+      extraTop: () => '<div data-extra-ok></div>',
+    });
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+  assert.equal(extraCalls, 1);
+  assert.ok(created[1].innerHTML.includes('data-extra-ok'));
+
+  // app.mjs が重複除外・AM6時切替・リンク切替時リセット・日次学習シート並列再読込を配線していること
+  const app = readFileSync(fileURLToPath(new URL('../../share_viewer/app.mjs', import.meta.url)), 'utf8');
+  assert.ok(app.includes('eventCandidatesTodayJst()'));
+  assert.ok(app.includes('!eventCandidatesEntry(state.eventCandidates, state.store, it.day)'));
+  assert.ok(app.includes('loadExtra:()=>refreshEventCandidatesForSheet('));
+  assert.ok(app.includes('state.eventCandidates=null; state.eventCandidatesStatus=null;'));
+});

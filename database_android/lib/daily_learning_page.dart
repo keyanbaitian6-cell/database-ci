@@ -230,7 +230,9 @@ class DailyLearningPage extends StatefulWidget {
     this.now,
     this.openSite,
     this.eventCandidates,
+    this.eventCandidatesStatus,
     this.loadEventCandidates,
+    this.onEventCandidatesLoaded,
     this.eventNameFor,
     this.eventUpdatedAtFor,
   });
@@ -242,7 +244,14 @@ class DailyLearningPage extends StatefulWidget {
   final bool Function(String url)? openSite;
   // 閲覧ページから渡されるイベント別注目候補（PC独立生成・参考）。Androidアプリや既存利用では null のまま無影響。
   final EventCandidatesDoc? eventCandidates;
+  final EventCandidatesStatus? eventCandidatesStatus;
   final Future<String> Function()? loadEventCandidates;
+  final void Function(
+    String raw,
+    EventCandidatesDoc? doc,
+    EventCandidatesStatus status,
+  )?
+  onEventCandidatesLoaded;
   final String? Function(String store, String day)? eventNameFor;
   // その日のイベントを入力した時刻（PCの計算より後かを見る。2026-12-05 レビュー⑤'）。
   final String? Function(String store, String day)? eventUpdatedAtFor;
@@ -262,6 +271,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
   void initState() {
     super.initState();
     _eventDoc = widget.eventCandidates;
+    _eventStatus = widget.eventCandidatesStatus;
     _fetchEventCandidates();
   }
 
@@ -272,6 +282,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
       final raw = await loader();
       final parsed = EventCandidatesDoc.tryParse(raw);
       final status = eventCandidatesStatusOf(raw);
+      widget.onEventCandidatesLoaded?.call(raw, parsed, status);
       if (mounted) {
         setState(() {
           if (parsed != null) _eventDoc = parsed;
@@ -280,6 +291,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
       }
     } on Object {
       // 未更新GAS・未生成・通信エラー時も日次学習の表示は止めない。イベントのある日だけ理由を1行出す。
+      widget.onEventCandidatesLoaded?.call('', null, EventCandidatesStatus.error);
       if (mounted) setState(() => _eventStatus = EventCandidatesStatus.error);
     }
   }
@@ -378,6 +390,8 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
           now,
         );
         final linkRacks = kIsWeb && _store == _pstationStore;
+        // イベント別注目候補の台番は閲覧ページ（Web）で全3店舗ともデータサイトへの外部リンクにする（2026-12-05）。
+        final linkEventRacks = kIsWeb || widget.openSite != null;
         final today = site777Today(now);
         // 共有カレンダーの dailyRackLinkDay と同じく、未来日のリンクは当営業日を案内する。
         final linkDay = view.target.compareTo(today) > 0 ? today : view.target;
@@ -388,6 +402,9 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
         final eventHit = _eventDoc?.entryFor(_store, view.target);
         final siteOpener = widget.openSite ?? openExternalUrl;
         String? siteUrlFor(int rack) => linkRacks
+            ? rackSiteUrl(_store, rack, view.target, now, models: _models)
+            : null;
+        String? eventRackUrlFor(int rack) => linkEventRacks
             ? rackSiteUrl(_store, rack, view.target, now, models: _models)
             : null;
         // 4画面で同じ順：切り替え → 重要な注意 → 候補数 → （該当時のみイベント別参考候補）→ 機種ごとの候補 → 開閉式の説明（2026-11-12）。
@@ -435,23 +452,28 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
                   view.target,
                 ),
                 stale: _eventStatus == EventCandidatesStatus.error,
-                canTapRack: linkRacks
-                    ? (rk) => siteUrlFor(rk) != null
+                canTapRack: linkEventRacks
+                    ? (rk) => eventRackUrlFor(rk) != null
                     : (_) => false,
-                onTapRack: linkRacks
+                onTapRack: linkEventRacks
                     ? (rk) {
-                        final u = siteUrlFor(rk);
+                        final u = eventRackUrlFor(rk);
                         if (u != null && !siteOpener(u)) {
+                          final site = _store == _pstationStore
+                              ? 'サイトセブン'
+                              : 'メルヘン';
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('$rk番のサイトセブンのページを開けませんでした。'),
+                              content: Text('$rk番の$siteのページを開けませんでした。'),
                             ),
                           );
                         }
                       }
                     : null,
               )
-            else if (widget.loadEventCandidates != null)
+            else if (widget.loadEventCandidates != null ||
+                _eventDoc != null ||
+                _eventStatus != null)
               if (eventCandidatesNoticeText(
                     doc: _eventDoc,
                     status: _eventStatus,

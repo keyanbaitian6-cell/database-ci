@@ -1556,11 +1556,13 @@ function parseIsoDayParts(day) {
   return {y, m, d, weekday: dt.getUTCDay()};
 }
 
-function normTrendEventName(eventName) {
-  return String(eventName ?? '')
-    .replace(/^[＊*]+/, '')
-    .normalize('NFKC')
-    .replace(/[\s\u3000]+/g, '');
+const toKatakana = s => s.replace(/[\u3041-\u3096]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60));
+
+/** PC・閲覧ページ・共有カレンダーで共通のイベント名正規化（2026-12-05 レビュー⑪）。
+ * 先頭・末尾の空白と ＊/* を外し、NFKC・ひらがな→カタカナ・英字小文字化・空白除去する。 */
+export function normEventName(eventName) {
+  const stripped = String(eventName ?? '').replace(/^[\s\u3000＊*]+|[\s\u3000＊*]+$/g, '');
+  return toKatakana(stripped.normalize('NFKC')).toLowerCase().replace(/[\s\u3000]+/g, '');
 }
 
 /**
@@ -1571,7 +1573,7 @@ export function eventTrendNotes(store, day, eventName = '') {
   const parts = parseIsoDayParts(day);
   if (!parts) return [];
   const {m, d, weekday} = parts;
-  const ev = normTrendEventName(eventName);
+  const ev = normEventName(eventName);
   const evUpper = ev.toUpperCase();
   const isDay5 = d === 5 || d === 15 || d === 25;
   const isZorome = d === 11 || d === 22 || m === d;
@@ -1579,7 +1581,7 @@ export function eventTrendNotes(store, day, eventName = '') {
   const notes = [];
 
   if (store === 'saiwaichou') {
-    const isHanaDay = d === 30 || ev.includes('華の日');
+    const isHanaDay = d === 30 || ev.includes('華ノ日');
     if (isHanaDay) {
       notes.push({
         tag: '毎月30日／華の日',
@@ -1661,6 +1663,15 @@ export function eventTrendNotes(store, day, eventName = '') {
         text: '過去4回すべてで末尾の有意な偏りは確認されていません（0/4日）。',
       });
     }
+    const isKiwami = ev.includes('極取材') || ev.includes('極調査') || ev.includes('極スロ')
+      || ev.startsWith('極') || ev.endsWith('極');
+    if (isKiwami && !notes.length) {
+      notes.push({
+        tag: '極シリーズ（注意）',
+        tone: 'caution',
+        text: '過去4回の調査では全台系の有意検出は0回でした。過度な期待は禁物です。',
+      });
+    }
     return notes;
   }
 
@@ -1679,7 +1690,7 @@ export function eventTrendNotes(store, day, eventName = '') {
         text: '設置4台機種に+3,000枚超が出る割合が37.8%（他日31.0%）。フル収録7日の店全体は平均-37枚。前日トップ台の翌日外しなど台特定は困難でした。',
       });
     }
-    if (ev.includes('4大おススメ') || ev.includes('4大オススメ')) {
+    if (ev.includes('4大オススメ')) {
       notes.push({
         tag: '4大おススメ',
         tone: 'info',

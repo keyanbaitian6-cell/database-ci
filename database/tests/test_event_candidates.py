@@ -526,5 +526,193 @@ class TestEventCandidatesReview20261205(unittest.TestCase):
         self.assertTrue(all(d['target'] in ('2026-12-05', '2026-12-06') for d in doc['days']))
 
 
+class TestEventCandidatesUnification20261205(unittest.TestCase):
+    """2026-12-05 レビュー⑩⑪の再発防止（イベント統合・正規化・店舗別入力日）。"""
+
+    def test_norm_event_name_shared_vectors(self):
+        # PC・閲覧ページ・共有カレンダーで一致させる共通ベクトル
+        self.assertEqual(ec.norm_event_name('整列ドリラー取材＊'), ec.norm_event_name('整列ドリラー取材'))
+        self.assertEqual(ec.norm_event_name(' ＊4大おススメ＊ '), ec.norm_event_name('4大オススメ'))
+        self.assertEqual(ec.norm_event_name('RE evolution'), ec.norm_event_name('ｒｅ　ｅｖｏｌｕｔｉｏｎ'))
+        self.assertEqual(ec.norm_event_name('ﾏｲｼﾞｬｸﾞﾗｰⅤ'), ec.norm_event_name('マイジャグラーV'))
+        self.assertEqual(ec.norm_event_name('華の日＊'), '華ノ日')
+        self.assertEqual(ec.norm_event_name('極＊'), '極')
+        self.assertEqual(ec.norm_event_name('  ＊＊  '), '')
+        self.assertEqual(ec.norm_event_name(None), '')
+        # `+` は機種検索と異なり除去しない
+        self.assertNotEqual(ec.norm_event_name('A+B'), ec.norm_event_name('AB'))
+
+    def test_meruhen_event_merge_uses_core_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir, sync_dir = root / 'data', root / 'sync'
+            data_dir.mkdir()
+            sync_dir.mkdir()
+            core.save_settings(data_dir, sync_dir=str(sync_dir))
+            # DB側：通常イベント + 消去対象 + 時差なし不正タイムスタンプ
+            _write_meruhen_db(data_dir, [], [
+                _event('nagamachiminami', '2026-12-05', '4台構成', '2026-12-04T10:00:00+09:00'),
+                _event('nagamachiminami', '2026-12-06', 'バラエティ週', '2026-12-04T10:00:00+09:00'),
+                {'store': 'nagamachiminami', 'day': '2026-12-07', 'name': '時差なし', 'updated_at': '2026-12-04T10:00:00'},
+                {'store': 'saiwaichou', 'day': '2026-12-08', 'name': '華の日'},
+            ])
+            # 共有側：
+            # - 12/05 に時刻なし消去（無視されるべき）
+            # - 12/06 に新しい時差あり消去（DB側を消すべき）
+            # - 12/09 に時刻なし共有イベント（共有は updated_at 必須なので無視）
+            # - 12/10 に新しい時差あり共有イベント（反映されるべき）
+            (sync_dir / 'database-events-shared.json').write_text(json.dumps({
+                'format': 'database-events', 'version': 1, 'kind': 'meruhen',
+                'events': [
+                    {'store': 'nagamachiminami', 'day': '2026-12-05', 'name': None},
+                    {'store': 'nagamachiminami', 'day': '2026-12-06', 'name': None,
+                     'updated_at': '2026-12-04T12:00:00+09:00'},
+                    {'store': 'saiwaichou', 'day': '2026-12-09', 'name': '時刻なし共有'},
+                    {'store': 'saiwaichou', 'day': '2026-12-10', 'name': '華の日',
+                     'updated_at': '2026-12-04T12:00:00+09:00'},
+                ],
+            }, ensure_ascii=False), encoding='utf-8')
+            events = ec.load_source_data(data_dir, sync_dir=sync_dir)['events']
+            self.assertEqual(events[('nagamachiminami', '2026-12-05')]['name'], '4台構成')
+            self.assertNotIn(('nagamachiminami', '2026-12-06'), events)
+            self.assertEqual(events[('saiwaichou', '2026-12-08')]['name'], '華の日')
+            self.assertNotIn(('saiwaichou', '2026-12-09'), events)
+            self.assertEqual(events[('saiwaichou', '2026-12-10')]['name'], '華の日')
+            # 時差なし updated_at は _parse_iso_time でも None
+            self.assertIsNone(ec._parse_iso_time('2026-12-04T10:00:00'))
+            self.assertIsNotNone(ec._parse_iso_time('2026-12-04T10:00:00+09:00'))
+
+    def test_pscube_event_merge_reads_suffix_events_and_shared_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir, sync_dir = root / 'data', root / 'sync'
+            data_dir.mkdir()
+            sync_dir.mkdir()
+            core.save_settings(data_dir, sync_dir=str(sync_dir))
+            pdb = sqlite3.connect(data_dir / 'pscube.sqlite3')
+            try:
+                pdb.execute('CREATE TABLE records (key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+                pdb.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+                # suffix_events の実形式（enabled: True → 末尾イベ）と date_events の両方を置く
+                pdb.execute('INSERT INTO state VALUES (?,?)', (
+                    'suffix_events',
+                    json.dumps([
+                        {'store': 'c740601', 'rate': '20', 'day': '2026-12-05', 'enabled': True,
+                         'updated_at': '2026-12-04T09:00:00+09:00'},
+                        {'store': 'c740601', 'rate': '20', 'day': '2026-12-06', 'enabled': True,
+                         'updated_at': '2026-12-04T09:00:00+09:00'},
+                    ], ensure_ascii=False),
+                ))
+                pdb.execute('INSERT INTO state VALUES (?,?)', (
+                    'date_events',
+                    json.dumps([
+                        {'store': 'c740601', 'rate': '20', 'day': '2026-12-06', 'name': '消される予定',
+                         'updated_at': '2026-12-04T10:00:00+09:00'},
+                    ], ensure_ascii=False),
+                ))
+                pdb.commit()
+            finally:
+                pdb.close()
+            (sync_dir / 'pscube-events-shared.json').write_text(json.dumps({
+                'format': 'pscube-events', 'version': 1,
+                'events': [
+                    {'store': 'c740601', 'rate': '20', 'day': '2026-12-06', 'name': None,
+                     'updated_at': '2026-12-04T12:00:00+09:00'},
+                    {'store': 'c740601', 'rate': '20', 'day': '2026-12-07', 'name': '時刻なし共有'},
+                    {'store': 'c740601', 'rate': '20', 'day': '2026-12-08', 'name': 'RE evolution',
+                     'updated_at': '2026-12-04T12:00:00+09:00'},
+                ],
+            }, ensure_ascii=False), encoding='utf-8')
+            events = ec.load_source_data(data_dir, sync_dir=sync_dir)['events']
+            self.assertEqual(events[(ec.PSTATION_STORE, '2026-12-05')]['name'], '末尾イベ')
+            self.assertNotIn((ec.PSTATION_STORE, '2026-12-06'), events)
+            self.assertNotIn((ec.PSTATION_STORE, '2026-12-07'), events)
+            self.assertEqual(events[(ec.PSTATION_STORE, '2026-12-08')]['name'], 'RE evolution')
+
+    def test_per_store_input_day_and_generated_at_separate_when_one_store_capturing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            rows_m04 = (
+                [_meruhen_row('nagamachiminami', '2026-12-04', 700 + i, 'マシンA', 3500) for i in range(8)]
+                + [_meruhen_row('nagamachiminami', '2026-12-04', 720 + i, 'マシンB', 3500) for i in range(4)]
+            )
+            _write_meruhen_db(data_dir, rows_m04, [_event('nagamachiminami', '2026-12-06', '4台構成')])
+            pdb = sqlite3.connect(data_dir / 'pscube.sqlite3')
+            try:
+                pdb.execute('CREATE TABLE records (key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+                pdb.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+
+                def put_ps(day, rack, machine):
+                    r = {'store': 'c740601', 'rate': '20', 'machine': machine, 'rack': rack, 'day': day,
+                         'games': 4000, 'bb': 14, 'rb': 12, 'net_medals': 500}
+                    key = json.dumps(['c740601', '20', machine, rack, day], ensure_ascii=False, separators=(',', ':'))
+                    pdb.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (key, json.dumps(r)))
+
+                for rack in (1233, 1235, 1236):
+                    put_ps('2026-12-04', rack, 'Lテスト3台機')
+                pdb.execute('INSERT INTO state VALUES (?,?)', ('date_events', json.dumps([
+                    {'store': 'c740601', 'rate': '20', 'day': '2026-12-06', 'name': '整列ドリラー取材',
+                     'updated_at': '2026-12-04T20:00:00+09:00'},
+                ], ensure_ascii=False)))
+                pdb.commit()
+
+                t1 = datetime(2026, 12, 5, 23, 45, tzinfo=ec.JST)
+                first = ec.run(data_dir, sync=False, clock=lambda: t1)
+                day1 = next(d for d in first['document']['days'] if d['target'] == '2026-12-06')
+                by1 = {s['store']: s for s in day1['stores']}
+                self.assertEqual(by1['nagamachiminami']['input_day'], '2026-12-04')
+                self.assertEqual(by1[ec.PSTATION_STORE]['input_day'], '2026-12-04')
+
+                # メルヘンは取り込み途中（12/05を4台だけ）、P-STATIONは12/05まで完了
+                rows_m05_partial = rows_m04 + [_meruhen_row('nagamachiminami', '2026-12-05', 700 + i, 'マシンA', 3500) for i in range(4)]
+                _write_meruhen_db(data_dir, rows_m05_partial, [_event('nagamachiminami', '2026-12-06', '4台構成')])
+                for rack in (1233, 1235, 1236):
+                    put_ps('2026-12-05', rack, 'Lテスト3台機')
+                pdb.commit()
+            finally:
+                pdb.close()
+
+            t2 = datetime(2026, 12, 6, 0, 10, tzinfo=ec.JST)
+            second = ec.run(data_dir, sync=False, clock=lambda: t2, skip_sources=('meruhen',))
+            self.assertFalse(second['unchanged'])
+            day2 = next(d for d in second['document']['days'] if d['target'] == '2026-12-06')
+            by2 = {s['store']: s for s in day2['stores']}
+            # 長町南は前回の 12/04・23:45 を保ち、P-STATION は 12/05・00:10 に進む
+            self.assertEqual(by2['nagamachiminami']['input_day'], '2026-12-04')
+            self.assertEqual(by2['nagamachiminami']['generated_at'], t1.isoformat(timespec='seconds'))
+            self.assertEqual(by2[ec.PSTATION_STORE]['input_day'], '2026-12-05')
+            self.assertEqual(by2[ec.PSTATION_STORE]['generated_at'], t2.isoformat(timespec='seconds'))
+            # 日単位の後方互換 input_day も残る
+            self.assertEqual(day2['input_day'], '2026-12-05')
+
+            # 同じ条件で再実行しても時刻差だけで書き直さない
+            t3 = datetime(2026, 12, 6, 0, 20, tzinfo=ec.JST)
+            third = ec.run(data_dir, sync=False, clock=lambda: t3, skip_sources=('meruhen',))
+            self.assertTrue(third['unchanged'])
+
+    def test_trailing_asterisk_event_triggers_kiwami_hana_and_osusume(self):
+        rows = [
+            _pscube_row('2026-12-03', 1201, 'L北斗の拳', 4000, 14, 0, 500),
+            _meruhen_row('saiwaichou', '2026-12-03', 601, 'ドラゴンハナハナ閃光', 5000, 20, 15, 1000),
+            _meruhen_row('nagamachiminami', '2026-12-03', 701, 'マイジャグラーV', 5000, 20, 18, 900),
+        ]
+        src = {
+            'rows': rows,
+            'events': {
+                (ec.PSTATION_STORE, '2026-12-04'): {'name': '極＊'},
+                ('saiwaichou', '2026-12-04'): {'name': '華の日＊'},
+                ('nagamachiminami', '2026-12-04'): {'name': '4大おススメ＊'},
+            },
+            'history_weeks': {},
+            'low_racks_by_day': {},
+            'daily_doc': None,
+        }
+        doc = ec.build_document(src, now=datetime(2026, 12, 4, 1, 0, tzinfo=ec.JST), target_days=['2026-12-04'])
+        by_store = {s['store']: s for s in doc['days'][0]['stores']}
+        self.assertEqual(by_store[ec.PSTATION_STORE]['sections'][0]['tone'], 'caution')
+        self.assertEqual(by_store['saiwaichou']['sections'][0]['racks'][0]['rack'], 601)
+        self.assertEqual(by_store['nagamachiminami']['sections'][0]['tone'], 'caution')
+
+
 if __name__ == '__main__':
     unittest.main()

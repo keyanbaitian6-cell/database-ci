@@ -1,7 +1,7 @@
 import {RECOMMENDATION_TYPE, recommendationPlans, recommendationDays, recommendationRows, recommendationFace, RECOMMENDATION_FACES, recommendationResult, recommendationResultKey, mergeRecommendationResults, recommendationNotOlder, recommendationEditMs} from './recommendations.mjs';
 import {updateStatusLines} from './capture_health.mjs';
 import {openDailyLearning, defaultDailyTarget} from './daily_learning.mjs';
-import {eventCandidatesCardHtml, eventCandidatesNoticeHtml, eventCandidatesStatus, eventCandidatesStatusLine, nextIsoDay, parseEventCandidates} from './event_candidates.mjs';
+import {eventCandidatesCardHtml, eventCandidatesEntry, eventCandidatesNoticeHtml, eventCandidatesStatus, eventCandidatesStatusLine, eventCandidatesTodayJst, nextIsoDay, parseEventCandidates} from './event_candidates.mjs';
 import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, historyCell, historyEditKey, mergeHistoryCells, newHistoryCell} from './event_history.mjs';
 // 閲覧専用の共有ページ（お試し、2026-10-09。EVENT_CALENDAR.md「閲覧専用の共有ページ」）。
 // 読むだけのApps Script（database_android/tool/viewer_drive_script_readonly.gs）からDriveのファイルを読み、
@@ -49,9 +49,11 @@ const app = document.getElementById('app');
 const reload = document.getElementById('reload');
 document.addEventListener('click',event=>{
   if(event.target.closest('[data-daily-learning]') && state.id) {
+    const openingId = state.id;
     // 店舗の切り替えは、この共有ページで見られる店舗だけ（ほかの店舗の候補は出さない）。
     void openDailyLearning({store:state.store,target:defaultDailyTarget(),stores:state.model?.stores??[state.store],
-      load:()=>getJson(`https://script.google.com/macros/s/${state.id}/exec?file=daily-learning`),
+      load:()=>getJson(`https://script.google.com/macros/s/${openingId}/exec?file=daily-learning`),
+      loadExtra:()=>refreshEventCandidatesForSheet(openingId),
       // P-STATIONの台番のリンク（サイトセブン）に使う機種の番号を、読み込み済みの台の記録から引く（2026-11-15）。
       records:s=>[...(state.model?.byDay??new Map())].filter(([key])=>key.startsWith(`${s}|`)).flatMap(([,rows])=>rows),
       extraTop:(s,target,rows)=>eventCandidatesBlock(s,target,{records:rows,inSheet:true})});
@@ -126,9 +128,31 @@ function trendNotesBox(day) {
   </aside>`;
 }
 
-/** カレンダー画面に出す、今日・明日の該当参考メモ（無ければ ''）。 */
+/** 日次学習シートを開くときに event-candidates も最新取得して反映する（2026-12-05 レビュー⑩）。 */
+async function refreshEventCandidatesForSheet(loadingId) {
+  let settled;
+  try {
+    const value = await getJson(`https://script.google.com/macros/s/${loadingId}/exec?file=event-candidates`);
+    settled = {status: 'fulfilled', value};
+  } catch (reason) {
+    settled = {status: 'rejected', reason};
+  }
+  if (loadingId !== state.id) return;
+  const fresh = settled.status === 'fulfilled' ? parseEventCandidates(settled.value) : null;
+  state.eventCandidatesStatus = eventCandidatesStatus(settled);
+  if (fresh) {
+    state.eventCandidates = fresh;
+    try {
+      const saved = await readOfflineMetadata(loadingId).catch(() => ({}));
+      if (loadingId === state.id) await saveOfflineMetadata(loadingId, {...saved, eventCandidates: fresh});
+    } catch { /* 保存できなくても表示は続ける */ }
+  }
+}
+
+/** カレンダー画面に出す、今日・明日の該当参考メモ（イベント別注目候補が出る日は重複を避けて省く）。無ければ ''。 */
 function upcomingTrendSection(todayDay) {
-  const items = upcomingTrendNotes(state.store, todayDay, state.model.events);
+  const items = upcomingTrendNotes(state.store, todayDay, state.model.events)
+    .filter(it => !eventCandidatesEntry(state.eventCandidates, state.store, it.day));
   if (!items.length) return '';
   return `<section class="card trend-upcoming" data-upcoming-trend-notes aria-label="今日・明日の参考メモ">
     <p class="trend-upcoming-head">今日・明日の参考メモ（過去データの傾向）</p>
@@ -362,6 +386,8 @@ function render() {
   if (!model) return;
   if (!model.stores.length) { app.innerHTML = '<p class="status" role="status">表示できるデータがありません。右上の「最新を読む」で再読み込みできます。</p>'; return; }
   const today = todayJst();
+  // 今日・明日の注目候補／参考メモは、閲覧ページと同じく日本時間 AM6:00 で切り替える（2026-12-05）。
+  const candidateToday = eventCandidatesTodayJst();
   const weeks = monthWeeks(state.year, state.month);
   // 月間の勝率（2026-10-18 利用者「月ごとに月間の勝率出す」）：その月の日の台数を足して割る。
   const monthRate = periodWinRate(model.byDay, model.summaries, state.store, monthDayList(state.year, state.month));
@@ -460,8 +486,8 @@ function render() {
           <span class="cal-key-item"><span class="cal-swatch sw-empty"></span>記録なし</span>
         </div>
       </div>
-      ${upcomingTrendSection(today.day)}
-      ${upcomingEventCandidatesSection(today.day)}
+      ${upcomingTrendSection(candidateToday)}
+      ${upcomingEventCandidatesSection(candidateToday)}
       ${storeTrendGuideSection()}
       ${healthDetails()}
       <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。＊＝前日までに入力した記録がないイベント。</p>
@@ -1689,7 +1715,7 @@ function rememberName(fromLink) {
 async function connect(id) {
   if (state.id === id && reload.disabled) return;
   if (state.id !== id) {
-    state.model = null; state.eventHistory=null; state.historyDocument=null; state.historySaveNotice='';state.recommendationNotice='';
+    state.model = null; state.eventHistory=null; state.eventCandidates=null; state.eventCandidatesStatus=null; state.historyDocument=null; state.historySaveNotice='';state.recommendationNotice='';
     document.querySelectorAll('.sheet-backdrop [data-close]').forEach(e=>e.click());
     state.historyRedraw=null;
     app.innerHTML='<p class="status">保存した記録を読み込んでいます…</p>';
