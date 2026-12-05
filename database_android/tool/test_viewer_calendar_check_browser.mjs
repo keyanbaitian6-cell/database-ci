@@ -179,6 +179,23 @@ const helpers = () => {
   assert.ok(lines4.some(l => /^翌日候補の日別計算と照合：最後まで終わった1回/.test(l)), lines4.join('\n'));
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b4-store')), '1', '次の更新では幸町');
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b4-day:nagamachiminami')), '2026-11-09');
+  // 段階B5（2026-12-05）：入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめも、日別キャッシュ（全日）から作って
+  // 一致する。初回は長町南の最新の日11/10と、順に回す1日（11/09）。イベント週表の集計は全3日を比べる。
+  for (let i = 0; i < 160 && !(log?.variety && !log.running); i++) {
+    await page.waitForTimeout(250);
+    log = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('database-viewer-diag')); } catch { return null; } });
+  }
+  assert.equal(log.variety?.status, 'match', JSON.stringify(log.variety));
+  assert.equal(log.variety.store, 'nagamachiminami');
+  assert.deepEqual(log.variety.targets, ['2026-11-09', '2026-11-10']);
+  assert.equal(log.variety.summary_days, 3);
+  assert.equal(log.variety.mismatched, 0);
+  assert.equal(log.phases.variety.count, 1); assert.equal(log.phases.variety.unfinished, 0);
+  const lines5 = await page.evaluate(async () => JSON.parse(await window.databaseViewer.storageReport()));
+  assert.ok(lines5.some(l => l.startsWith('バラエティ・イベントの画面の日別計算：一致（長町南・11/09・11/10の2日・全3日の集計・入替・低稼働')), lines5.join('\n'));
+  assert.ok(lines5.some(l => /^バラエティ・イベントの画面の日別計算と照合：最後まで終わった1回/.test(l)), lines5.join('\n'));
+  assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b5-store')), '1', '次の更新では幸町');
+  assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b5-day:nagamachiminami')), '2026-11-09');
   await context.close();
 }
 
@@ -348,6 +365,7 @@ const helpers = () => {
   });
   assert.equal(await page.evaluate(() => window.databaseViewer.checkTrend(() => {}, () => '{}')), null, 'B3もP’s CUBEでは動かない');
   assert.equal(await page.evaluate(() => window.databaseViewer.checkNextDay(() => {}, () => '{}')), null, 'B4もP’s CUBEでは動かない');
+  assert.equal(await page.evaluate(() => window.databaseViewer.checkVariety(() => {}, () => '{}')), null, 'B5もP’s CUBEでは動かない');
   // 段階B4：メルヘンに戻し、from より前の日は読まない・止めている間（nextday_halt）はB4だけ止まる。
   await page.evaluate(async () => {
     const kv = await window.__open('database-viewer', 1, ['kv']);
@@ -364,7 +382,19 @@ const helpers = () => {
   await page.evaluate(() => { const log = window.__diag(); log.nextday_halt = {at: new Date().toISOString()}; localStorage.setItem('database-viewer-diag', JSON.stringify(log)); });
   assert.equal(await page.evaluate(() => window.databaseViewer.checkNextDay(() => {}, () => '{}')), null, 'B4を止めている間はB4だけ動かない');
   assert.notEqual(await page.evaluate(() => window.databaseViewer.checkTrend(() => {}, () => JSON.stringify({status: 'match', racks: 0, entries: 0, mismatched: 0, examples: []}))), null, 'B3は止まらない');
+  // 段階B5：B4を止めている間も動き、全日を読む。止めている間（variety_halt）はB5だけ止まる。
+  const variety = await page.evaluate(async () => {
+    const days = [];
+    const status = await window.databaseViewer.checkVariety((day, json) => days.push(day), () => JSON.stringify({status: 'match', store: 'saiwaichou', targets: ['2026-11-09'], summary_days: 3, idle: 1, week: 2, rainbow: 2, recommend: 0, mismatched: 0, examples: []}));
+    return {status, days, diag: window.__diag().variety};
+  });
+  assert.equal(variety.status, 'match', 'B4を止めていてもB5は動く');
+  assert.deepEqual(variety.days, ['2026-11-07', '2026-11-08', '2026-11-09'], '入替・低稼働とイベント週表の集計は期間を区切らないので全日を読む');
+  assert.deepEqual({summary_days: variety.diag.summary_days, idle: variety.diag.idle, week: variety.diag.week, rainbow: variety.diag.rainbow}, {summary_days: 3, idle: 1, week: 2, rainbow: 2});
+  await page.evaluate(() => { const log = window.__diag(); log.variety_halt = {at: new Date().toISOString()}; localStorage.setItem('database-viewer-diag', JSON.stringify(log)); });
+  assert.equal(await page.evaluate(() => window.databaseViewer.checkVariety(() => {}, () => '{}')), null, 'B5を止めている間はB5だけ動かない');
+  assert.notEqual(await page.evaluate(() => window.databaseViewer.checkTrend(() => {}, () => JSON.stringify({status: 'match', racks: 0, entries: 0, mismatched: 0, examples: []}))), null, 'B3は止まらない');
   await context.close();
 }
 await browser.close(); server.close();
-console.log('PASS: 段階B1のカレンダー照合と切り替え・B2・B3の推移照合（更新のあとに一致・控えの差枚表で表示・目印違いは今の計算・1日ずつ渡す・読むだけ・違いを出す・エラー・キャッシュ無し・止めている間・P’s CUBE）');
+console.log('PASS: 段階B1のカレンダー照合と切り替え・B2・B3の推移照合・B4・B5（更新のあとに一致・控えの差枚表で表示・目印違いは今の計算・1日ずつ渡す・読むだけ・違いを出す・エラー・キャッシュ無し・止めている間・P’s CUBE）');

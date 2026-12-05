@@ -16,6 +16,8 @@ import 'list_views.dart';
 import 'machine_sections.dart';
 import 'models.dart';
 import 'next_day_check.dart';
+import 'variety_pages_check.dart';
+import 'rainbow_today.dart' show rainbowTodayDay;
 import 'daily_net_page.dart';
 import 'daily_learning_page.dart';
 import 'date_events.dart';
@@ -344,6 +346,8 @@ class _ViewerHomeState extends State<ViewerHome> {
     if (saved) await _checkTrendFromCache();
     // 段階B4：翌日候補・★を、日別キャッシュの窓（その日と前30暦日、幸町のジャグラー・ハナハナは前60暦日）から出して照合する（表示は変えない）。
     if (saved) await _checkNextDayFromCache();
+    // 段階B5：入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを、日別キャッシュ（全日）から作って照合する（表示は変えない）。
+    if (saved) await _checkVarietyFromCache();
     if (mounted) setState(() => _syncing = false);
   }
 
@@ -406,6 +410,45 @@ class _ViewerHomeState extends State<ViewerHome> {
       onDay: (rowsJson) => check.addDay(jsonDecode(rowsJson) as List),
       finish: () => jsonEncode(check.finish()),
       from: check.from,
+    );
+    if (status == 'match' || status == 'mismatch') {
+      saveViewerSetting(storeKey, '${(storeAt + 1) % stores.length}');
+      final next = pick.next;
+      if (next != null) saveViewerSetting(key, next);
+    }
+  }
+
+  Future<void> _checkVarietyFromCache() async {
+    final data = _data;
+    if (data == null || data.source == 'pscube') return;
+    // B2・B4と同じく、1回の更新で比べるのは1店の、最新の日と順に回す1日だけ。入替・低稼働とイベント週表の集計は
+    // 期間を区切らないので、日別キャッシュは全日を読む（variety_pages_check.dart）。店は更新のたびに交互にし、
+    // 順に回す日は店ごとに「最後に比べた日」で覚える。
+    const storeKey = 'database-viewer-b5-store';
+    final stores = {for (final r in data.records) r.store}.toList()..sort();
+    if (stores.isEmpty) return;
+    final storeAt =
+        (int.tryParse(loadViewerSetting(storeKey) ?? '') ?? 0) % stores.length;
+    final store = stores[storeAt];
+    final key = 'database-viewer-b5-day:$store';
+    final pick = pickScoreDays(
+      {
+        for (final r in data.records)
+          if (r.store == store) r.day,
+      },
+      loadViewerSetting(key),
+      rotating: 1,
+    );
+    final check = VarietyPagesCheck(
+      data.records,
+      pick.targets,
+      store: store,
+      rainbowMarks: data.rainbowMarks,
+      today: rainbowTodayDay(DateTime.now()),
+    );
+    final status = await checkViewerVariety(
+      onDay: (rowsJson) => check.addDay(jsonDecode(rowsJson) as List),
+      finish: () => jsonEncode(check.finish()),
     );
     if (status == 'match' || status == 'mismatch') {
       saveViewerSetting(storeKey, '${(storeAt + 1) % stores.length}');

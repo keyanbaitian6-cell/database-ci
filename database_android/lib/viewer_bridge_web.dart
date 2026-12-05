@@ -241,6 +241,26 @@ Future<String?> checkViewerNextDay({
   }
 }
 
+@JS('databaseViewer.checkVariety')
+external JSPromise<JSString?> _checkVariety(JSFunction onDay, JSFunction finish);
+
+/// 段階B5：[checkViewerTrend] と同じ形で、入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを
+/// 日別キャッシュ（全日。入替・低稼働とイベント週表の集計は期間を区切らない）から照合し、診断に控える。
+Future<String?> checkViewerVariety({
+  required void Function(String rowsJson) onDay,
+  required String Function() finish,
+}) async {
+  try {
+    final result = await _checkVariety(
+      ((JSString day, JSString rows) => onDay(rows.toDart)).toJS,
+      (() => finish().toJS).toJS,
+    ).toDart;
+    return result?.toDart;
+  } on Object {
+    return null;
+  }
+}
+
 /// 本体と別に置いた🌈の印（JSONの配列）。無ければ null。
 Future<String?> loadRainbowMarks() async => (await _loadMarks().toDart)?.toDart;
 
