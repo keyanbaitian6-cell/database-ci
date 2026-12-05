@@ -19,6 +19,7 @@ import threading
 import unicodedata
 
 import core
+import event_learning
 from file_io import atomic_writer
 
 JST = timezone(timedelta(hours=9))
@@ -688,6 +689,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 'metrics': [],
                 'racks': [],
                 'groups': [g for _, g in three_groups[:MAX_GROUPS]],
+                '_rule_id': 'ps:seiretsu_size3',
+                '_event_keys': ['ev:seiretsu'],
+                '_category': 'cat:size_3',
             })
 
         # 2) 物理3連番窓の候補密集クラスタ（ジャグ・ハナは機種内のみ、AT・A/BTは機種跨ぎ許可）
@@ -754,6 +758,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 'metrics': [],
                 'racks': [],
                 'groups': [g for _, g in clusters[:10]],
+                '_rule_id': 'ps:seiretsu_cluster',
+                '_event_keys': ['ev:seiretsu'],
+                '_category': 'cat:triple_block',
             })
         sections.append({
             'title': '整列取材の立ち回り注意',
@@ -783,6 +790,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': racks5,
             'groups': [],
+            '_rule_id': 'ps:day5_normal',
+            '_event_keys': ['cal:day5', 'ev:shingeki'],
+            '_category': 'cat:normal',
         })
 
     if is_day23:
@@ -811,6 +821,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': (racks23_special + racks23_other)[:MAX_RACKS],
             'groups': [],
+            '_rule_id': 'ps:day23_normal',
+            '_event_keys': ['cal:day23', 'ev:reevo'],
+            '_category': 'cat:normal',
         })
 
     if is_slosele:
@@ -841,6 +854,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': [],
             'groups': slo_groups[:6],
+            '_rule_id': 'ps:slosele_group',
+            '_event_keys': ['ev:slosele'],
+            '_category': 'cat:store_all',
         })
 
     if matched_machines:
@@ -866,6 +882,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': racks_m[:MAX_RACKS],
             'groups': [],
+            '_rule_id': 'ps:machine_match',
+            '_event_keys': ['ev:machine_match'],
+            '_category': 'cat:machine_match',
         })
 
     if is_janjan:
@@ -879,6 +898,8 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': [],
             'groups': [],
+            '_event_keys': ['ev:janjan'],
+            '_category': 'cat:store_all',
         })
 
     if is_caution_center:
@@ -892,6 +913,8 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': [],
             'groups': [],
+            '_event_keys': ['ev:centera'],
+            '_category': 'cat:store_all',
         })
 
     if is_caution_code:
@@ -905,6 +928,8 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': [],
             'groups': [],
+            '_event_keys': ['ev:codenumber'],
+            '_category': 'cat:store_all',
         })
 
     if is_caution_kiwami and not sections:
@@ -969,7 +994,7 @@ def _week_history_grades(weeks: list[dict], week_monday: str, input_day: str) ->
 
 def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                            store_rows: list[dict], history_weeks: list[dict],
-                           dl: dict) -> dict | None:
+                           dl: dict, *, stage2=None, rule_recorder=None) -> dict | None:
     ev = norm_event_name(event_name)
     is_variety = 'バラエティ' in ev
     is_four = '4台構成' in ev
@@ -1050,6 +1075,18 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
         })
 
         # セクション2：バラエティ注目候補（参考）＆ セクション3：AT島警戒帯
+        w_daily = stage2.get_weight('nagamachiminami', 'nm:var_daily', as_of_day=target) if stage2 else 1.0
+        w_500_unlucky = stage2.get_weight('nagamachiminami', 'nm:var_500_unlucky', as_of_day=target) if stage2 else 1.0
+        w_500_rb = stage2.get_weight('nagamachiminami', 'nm:var_500_rb', as_of_day=target) if stage2 else 1.0
+        w_at_unexp = stage2.get_weight('nagamachiminami', 'nm:var_at_unexploded', as_of_day=target) if stage2 else 1.0
+        sub_racks: dict[str, list[int]] = {
+            'nm:var_daily': [],
+            'nm:var_500_unlucky': [],
+            'nm:var_500_rb': [],
+            'nm:var_at_unexploded': [],
+        }
+        var_base_racks: list[int] = []
+
         picks: list[tuple[tuple, dict]] = []
         traps: list[tuple[tuple, dict]] = []
         for r in day_rows:
@@ -1057,6 +1094,8 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
             if mid not in variety_set:
                 continue
             rk = int(r.get('rack') or 0)
+            if rk > 0:
+                var_base_racks.append(rk)
             blk = _nagamachi_block(rk)
             g = int(r.get('games') or 0)
             bb = int(r.get('bb') or 0)
@@ -1085,39 +1124,53 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                 }))
                 continue
 
-            score = 0
+            score = 0.0
             reasons: list[str] = []
             if in_l and in_c:
-                score += 4
+                score += 4.0 * w_daily
                 reasons.append('学習&従来W')
+                if rk > 0:
+                    sub_racks['nm:var_daily'].append(rk)
             elif in_sel:
-                score += 3
+                score += 3.0 * w_daily
                 reasons.append('日次採用')
+                if rk > 0:
+                    sub_racks['nm:var_daily'].append(rk)
             elif in_l or in_c:
-                score += 2
+                score += 2.0 * w_daily
                 reasons.append('日次候補')
+                if rk > 0:
+                    sub_racks['nm:var_daily'].append(rk)
 
             if is_500:
                 if g >= 3000 and net is not None and net < 0:
-                    score += 3
+                    score += 3.0 * w_500_unlucky
                     reasons.append('高稼働不発')
+                    if rk > 0:
+                        sub_racks['nm:var_500_unlucky'].append(rk)
                 elif g >= 2000 and rb > 0 and (g / rb) <= 300:
-                    score += 2
+                    score += 2.0 * w_500_rb
                     reasons.append(f'RB 1/{round(g / rb)}')
+                    if rk > 0:
+                        sub_racks['nm:var_500_rb'].append(rk)
             elif is_at_island:
                 if not has_over3k and not is_week_good:
                     if net is not None and net >= 1000:
-                        score += 3
+                        score += 3.0 * w_at_unexp
                         reasons.append('週未爆発×好挙動')
+                        if rk > 0:
+                            sub_racks['nm:var_at_unexploded'].append(rk)
                     elif in_sel or in_l or in_c:
-                        score += 1
+                        score += 1.0 * w_at_unexp
                         reasons.append('週未爆発')
+                        if rk > 0:
+                            sub_racks['nm:var_at_unexploded'].append(rk)
                 elif has_over3k:
-                    score -= 1
+                    score -= 1.0
                 if is_week_good:
-                    score -= 1
+                    score -= 1.0
 
-            if score < 2:
+            if score < 2.0 - 1e-9:
                 continue
             r_tags = [blk.split('（')[0], *reasons][:3]
             if is_week_good:
@@ -1128,12 +1181,17 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                 wk_note = '週+3千未達' + ('・5日優良なし' if is_5d_gap else '')
             else:
                 wk_note = '週初日'
-            picks.append(((-score, 0 if in_sel else 1, -g, rk), {
+            picks.append(((-round(score, 6), 0 if in_sel else 1, -g, rk), {
                 'rack': rk,
                 'machine': display_machine_name(mid),
                 'detail': f'{_rack_summary_detail(r)}・{wk_note}',
                 'tags': r_tags,
             }))
+
+        if rule_recorder and var_base_racks:
+            for sub_id, rks in sub_racks.items():
+                if rks:
+                    rule_recorder(target, 'nagamachiminami', sub_id, 'ev:variety', rks, var_base_racks)
 
         picks.sort(key=lambda x: x[0])
         if picks:
@@ -1146,6 +1204,9 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                 'metrics': [],
                 'racks': [x[1] for x in picks[:12]],
                 'groups': [],
+                '_rule_id': 'nm:variety_pick',
+                '_event_keys': ['ev:variety'],
+                '_category': 'cat:variety',
             })
         if traps:
             traps.sort(key=lambda x: x[0])
@@ -1203,6 +1264,9 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': racks4,
             'groups': [],
+            '_rule_id': 'nm:four_racks',
+            '_event_keys': ['ev:four_racks'],
+            '_category': 'cat:size_4',
         })
 
     if is_half:
@@ -1218,6 +1282,9 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': racks_h,
             'groups': [],
+            '_rule_id': 'nm:half_row',
+            '_event_keys': ['ev:half_row'],
+            '_category': 'cat:size_7_8',
         })
 
     if is_osusume or matched_machines:
@@ -1233,6 +1300,9 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                 'metrics': [],
                 'racks': racks_o,
                 'groups': [],
+                '_rule_id': 'nm:machine_match',
+                '_event_keys': ['ev:machine_match'],
+                '_category': 'cat:machine_match',
             })
         elif is_osusume:
             tags.append({'label': '4大おススメ（無記名注意）', 'tone': 'caution'})
@@ -1245,6 +1315,8 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                 'metrics': [],
                 'racks': [],
                 'groups': [],
+                '_event_keys': ['ev:osusume'],
+                '_category': 'cat:store_all',
             })
 
     if not sections:
@@ -1315,6 +1387,9 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': racks_h,
             'groups': [],
+            '_rule_id': 'sw:hana_day30',
+            '_event_keys': ['cal:day30', 'ev:hananohi'],
+            '_category': 'cat:hanahana',
         })
         sections.append({
             'title': '華の日のジャグラー注意',
@@ -1325,19 +1400,24 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': [],
             'groups': [],
+            '_event_keys': ['cal:day30', 'ev:hananohi'],
+            '_category': 'cat:juggler',
         })
 
     if is_day5 or is_zorome:
         labels = []
         notes = []
+        ev_ks = []
         if is_day5:
             tags.append({'label': '5のつく日（前向き検証中）', 'tone': 'strong'})
             labels.append('5のつく日')
             notes.append('5のつく日（42回）はジャグラー40.3% vs 37.0%（+3.3pt・p=0.0034・合算p=0.0002）。ハナハナは合算やや低め（p=0.020）。')
+            ev_ks.append('cal:day5')
         if is_zorome:
             tags.append({'label': 'ゾロ目の日（前向き検証中）', 'tone': 'strong'})
             labels.append('ゾロ目の日')
             notes.append('ゾロ目の日（40回）はジャグラー40.2% vs 37.0%（+3.2pt・p=0.0034・合算p=0.007）。')
+            ev_ks.append('cal:zorome')
         racks_j = _pick(is_juggler)
         sections.append({
             'title': f'ジャグラー系の候補ピックアップ（{"・".join(labels)}）',
@@ -1348,6 +1428,9 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': racks_j,
             'groups': [],
+            '_rule_id': 'sw:juggler_day5_zoro',
+            '_event_keys': ev_ks,
+            '_category': 'cat:juggler',
         })
 
     if is_weekend and not is_hana_day:
@@ -1361,6 +1444,8 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': [],
             'groups': [],
+            '_event_keys': ['cal:weekend'],
+            '_category': 'cat:hanahana',
         })
 
     if matched_machines:
@@ -1375,6 +1460,9 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
             'metrics': [],
             'racks': _pick(lambda m: m in mset),
             'groups': [],
+            '_rule_id': 'sw:machine_match',
+            '_event_keys': ['ev:machine_match'],
+            '_category': 'cat:machine_match',
         })
 
     if not sections:
@@ -1388,8 +1476,233 @@ def _build_saiwai_entry(target: str, input_day: str, event_name: str,
     }
 
 
+def _pick_category_racks(store: str, day_rows: list[dict], category: str, dl: dict,
+                         *, limit: int = 8) -> list[dict]:
+    """未知取材の学習検出カテゴリに合致する注目台を抽出する（全角機種名保証）。"""
+    if category == 'cat:triple_block':
+        return []
+    counts_by_m: dict[str, int] = defaultdict(int)
+    for r in day_rows:
+        m = machine_identity(r.get('machine'))
+        if m:
+            counts_by_m[m] += 1
+    variety_set = {machine_identity(m) for m in core.variety_machines(day_rows)} if store != PSTATION_STORE else set()
+    has_dl = bool(dl['selected'] or dl['learned'] or dl['current'])
+    out: list[tuple[tuple, dict]] = []
+    for r in day_rows:
+        rk = r.get('rack')
+        if not isinstance(rk, int) or isinstance(rk, bool) or rk <= 0:
+            continue
+        m = machine_identity(r.get('machine'))
+        if not m:
+            continue
+        mc = counts_by_m.get(m, 0)
+        ok = (
+            category == 'cat:store_all'
+            or (category == 'cat:juggler' and is_juggler(m))
+            or (category == 'cat:hanahana' and is_hanahana(m))
+            or (category == 'cat:normal' and is_normal_machine(m))
+            or (category == 'cat:at_other' and not is_normal_machine(m))
+            or (category == 'cat:size_3' and mc == 3)
+            or (category == 'cat:size_4' and mc == 4)
+            or (category == 'cat:size_7_8' and mc in (7, 8))
+            or (category == 'cat:variety' and m in variety_set)
+            or (category == 'cat:gogo3' and is_gogo3(m))
+            or (category == 'cat:tail23_juggler' and rk % 100 == 23 and is_juggler(m))
+            or (category == 'cat:block_500' and m in variety_set and 500 <= rk <= 599)
+            or (category == 'cat:block_629' and m in variety_set and 629 <= rk <= 660)
+            or (category == 'cat:block_677' and m in variety_set and 677 <= rk <= 696)
+        )
+        if not ok:
+            continue
+        in_sel = rk in dl['selected']
+        in_l = rk in dl['learned']
+        in_c = rk in dl['current']
+        if has_dl and not (in_sel or in_l or in_c):
+            continue
+        g = int(r.get('games') or 0)
+        if not has_dl and g < 1500:
+            continue
+        tags = ['学習検出', *_candidate_tags(rk, dl)][:3]
+        out.append(((0 if in_sel else 1, 0 if (in_l and in_c) else 1, -g, rk), {
+            'rack': rk,
+            'machine': display_machine_name(m),
+            'detail': _rack_summary_detail(r),
+            'tags': tags,
+        }))
+    out.sort(key=lambda x: x[0])
+    return [x[1] for x in out[:limit]]
+
+
+def _apply_learning_to_entry(entry: dict | None, *, store: str, target: str, input_day: str,
+                             event_obj: dict | None, ev_name: str, st_rows: list[dict],
+                             dl: dict, learning, rule_recorder=None) -> dict | None:
+    """段階1・2・3の学習結果を店舗別候補エントリへ非破壊で統合する。"""
+    if learning is None:
+        return entry
+
+    day_rows = [r for r in st_rows if r.get('day') == input_day and not _implausible(r)]
+    base_racks = sorted({
+        int(r['rack']) for r in day_rows
+        if isinstance(r.get('rack'), int) and not isinstance(r.get('rack'), bool) and r['rack'] > 0
+    })
+    all_machines = sorted({machine_identity(r.get('machine')) for r in day_rows if r.get('machine')})
+    matched_machines = _extract_event_machine_matches(ev_name, all_machines)
+    all_ev_keys = event_learning.extract_event_keys(
+        store, target, event_obj, require_prior_entry=False, matched_machines=matched_machines,
+    )
+
+    stage1 = learning.stage1
+    stage2 = learning.stage2
+
+    # --- 既存セクションへ段階1・段階2を適用 ---
+    if entry is not None:
+        sections = entry.get('sections') or []
+        for sec in sections:
+            ev_keys = sec.get('_event_keys') or []
+            cat = sec.get('_category')
+            if ev_keys and cat and stage1 is not None:
+                stat = stage1.lookup(store, ev_keys, cat, as_of_day=target)
+                s1_note = stage1.format_note(stat)
+                if s1_note:
+                    sec['note'] = f'{sec.get("note", "")} {s1_note}'.strip()
+                if stat and stat.get('verdict') == 'weak' and sec.get('tone') != 'caution':
+                    sec['badge'] = '最近弱め（学習）'
+                    sec['tone'] = 'caution'
+
+            rule_id = sec.get('_rule_id')
+            if rule_id:
+                sec_racks = [
+                    int(item['rack']) for item in (sec.get('racks') or ())
+                    if isinstance(item, dict) and isinstance(item.get('rack'), int)
+                ]
+                for g in (sec.get('groups') or ()):
+                    if isinstance(g, dict):
+                        sec_racks.extend(
+                            int(rk) for rk in (g.get('racks') or ())
+                            if isinstance(rk, int) and not isinstance(rk, bool)
+                        )
+                if rule_recorder and sec_racks and base_racks:
+                    ek0 = ev_keys[0] if ev_keys else (all_ev_keys[0] if all_ev_keys else '')
+                    rule_recorder(target, store, rule_id, ek0, sec_racks, base_racks)
+                if stage2 is not None:
+                    s2_note = stage2.format_note(store, rule_id, as_of_day=target)
+                    if s2_note:
+                        sec['note'] = f'{sec.get("note", "")} {s2_note}'.strip()
+
+        # 段階2：折りたたみでない主要候補セクション間のみルール重み降順（安定ソート）
+        if stage2 is not None and len(sections) >= 2:
+            reorder_idxs = [
+                idx for idx, sec in enumerate(sections)
+                if not sec.get('collapsed') and sec.get('tone') != 'caution'
+                and sec.get('_rule_id') and (sec.get('racks') or sec.get('groups'))
+            ]
+            if len(reorder_idxs) >= 2:
+                reordered = sorted(
+                    [(idx, sections[idx]) for idx in reorder_idxs],
+                    key=lambda pair: (
+                        -stage2.get_weight(store, pair[1]['_rule_id'], as_of_day=target),
+                        pair[0],
+                    ),
+                )
+                for dst_idx, (_, sec) in zip(reorder_idxs, reordered):
+                    sections[dst_idx] = sec
+
+    # --- 段階1：手書きルールに無い新規取材名（ev_raw:*）の自動発見 ---
+    if stage1 is not None and ev_name:
+        discoveries = stage1.discover_unknown_events(store, all_ev_keys, as_of_day=target)[:2]
+        if discoveries:
+            if entry is None:
+                entry = {
+                    'store': store,
+                    'event_name': ev_name,
+                    'tags': [],
+                    'sections': [],
+                    'caveat': CAVEAT,
+                }
+            ev_disp = display_machine_name(ev_name)
+            first_strong = any(d['verdict'] == 'strong' for d in discoveries)
+            tag_label = f'学習検出：{ev_disp[:14]}' if first_strong else f'学習注意：{ev_disp[:14]}'
+            if not any(t.get('label') == tag_label for t in entry['tags']):
+                entry['tags'].append({'label': tag_label, 'tone': 'strong' if first_strong else 'caution'})
+            for disc in discoveries:
+                cat = disc['category']
+                cat_label = event_learning.CATEGORY_LABELS.get(cat, cat)
+                s1_note = stage1.format_note(disc)
+                if disc['verdict'] == 'strong':
+                    auto_racks = _pick_category_racks(store, day_rows, cat, dl, limit=8)
+                    if rule_recorder and auto_racks and base_racks:
+                        auto_rule_id = f'auto:{disc["event_key"]}:{cat}'
+                        rule_recorder(target, store, auto_rule_id, disc['event_key'],
+                                      [r['rack'] for r in auto_racks], base_racks)
+                    entry['sections'].append({
+                        'title': f'学習検出：{cat_label}（{ev_disp[:20]}）',
+                        'badge': '学習検出',
+                        'tone': 'strong',
+                        'note': f'過去の開催実績（前日入力分・8日成熟済み）から自動検出された傾向です。 {s1_note}'.strip(),
+                        'collapsed': False,
+                        'metrics': [],
+                        'racks': auto_racks,
+                        'groups': [],
+                    })
+                else:
+                    entry['sections'].append({
+                        'title': f'学習注意：{cat_label}（{ev_disp[:20]}）',
+                        'badge': '学習注意',
+                        'tone': 'caution',
+                        'note': f'過去の開催実績（前日入力分・8日成熟済み）では弱めの傾向が検出されています。 {s1_note}'.strip(),
+                        'collapsed': False,
+                        'metrics': [],
+                        'racks': [],
+                        'groups': [],
+                    })
+
+    # --- 段階3：イベント文脈入り条件付きランキングモデル（参考・折りたたみ表示） ---
+    s3 = (learning.stage3_by_store_target or {}).get((store, target))
+    if (s3 and s3.get('ready') and s3.get('event_racks')
+            and event_learning.is_strong_event_day(store, all_ev_keys)):
+        if entry is None:
+            entry = {
+                'store': store,
+                'event_name': ev_name,
+                'tags': [{'label': 'イベント学習（参考）', 'tone': 'info'}],
+                'sections': [],
+                'caveat': CAVEAT,
+            }
+        s3_racks: list[dict] = []
+        for item in s3['event_racks'][:8]:
+            rk = int(item['rack'])
+            lift = float(item.get('lift_vs_base') or 0.0)
+            row_detail = _rack_summary_detail(item.get('row'))
+            tags_r = ['イベント学習', *_candidate_tags(rk, dl)][:3]
+            s3_racks.append({
+                'rack': rk,
+                'machine': display_machine_name(item.get('machine')),
+                'detail': f'{row_detail}・学習差 {lift:+.2f}',
+                'tags': tags_r,
+            })
+        if s3_racks:
+            entry['sections'].append({
+                'title': f'イベント学習モデル注目台（参考・検証中・{len(s3_racks)}台）',
+                'badge': 'イベント学習',
+                'tone': 'info',
+                'note': (
+                    f'18次元（基本11＋イベント文脈7）の独立オンライン学習モデル'
+                    f'（成熟{s3["trained_days"]}日・うちイベント日{s3["trained_event_days"]}日）による参考ランキングです。'
+                    '既存の翌日候補や日次学習とは別系統で並列検証中です。'
+                ),
+                'collapsed': True,
+                'metrics': [],
+                'racks': s3_racks,
+                'groups': [],
+            })
+
+    return entry
+
+
 def build_document(source: dict, *, now: datetime | None = None,
-                   target_days: list[str] | None = None) -> dict:
+                   target_days: list[str] | None = None,
+                   learning=None, rule_recorder=None) -> dict:
     """読み込み済みデータから event-candidates.json の文書全体を組み立てる。"""
     stamp = jst_now(lambda: now) if now is not None else jst_now()
     rows = source.get('rows') or []
@@ -1418,6 +1731,7 @@ def build_document(source: dict, *, now: datetime | None = None,
     else:
         ordered_targets = sorted(set(target_days), reverse=True)[:MAX_OUTPUT_DAYS]
 
+    stage2 = learning.stage2 if learning is not None else None
     iso_stamp = stamp.isoformat(timespec='seconds')
     out_days: list[dict] = []
     for target in ordered_targets:
@@ -1441,10 +1755,19 @@ def build_document(source: dict, *, now: datetime | None = None,
                 st_low = {d: v for d, v in low_racks_by_day.items() if d <= input_day}
                 entry = _build_pstation_entry(target, input_day, ev_name, st_rows, st_low, dl)
             elif st == 'nagamachiminami':
-                entry = _build_nagamachi_entry(target, input_day, ev_name, st_rows,
-                                               history_weeks.get('nagamachiminami', []), dl)
+                entry = _build_nagamachi_entry(
+                    target, input_day, ev_name, st_rows,
+                    history_weeks.get('nagamachiminami', []), dl,
+                    stage2=stage2, rule_recorder=rule_recorder,
+                )
             else:
                 entry = _build_saiwai_entry(target, input_day, ev_name, st_rows, dl)
+
+            entry = _apply_learning_to_entry(
+                entry, store=st, target=target, input_day=input_day,
+                event_obj=ev_obj, ev_name=ev_name, st_rows=st_rows,
+                dl=dl, learning=learning, rule_recorder=rule_recorder,
+            )
 
             if entry is not None:
                 _label_input_day(entry, target, input_day)
@@ -1704,27 +2027,73 @@ def needs_sync(data_dir: str | Path) -> bool:
 
 
 def run(data_dir: str | Path, *, sync: bool = True, clock=None, target_days: list[str] | None = None,
-        skip_sources=()) -> dict:
+        skip_sources=(), include_archive: bool | None = None) -> dict:
     """原本から event-candidates.json を生成し、ローカルと同期フォルダへ書き出す。
 
     skip_sources：取り込み中の原本（'meruhen'・'pscube'）。その店は計算し直さず前回の候補を残す。
+    include_archive：既定 None は本番 data フォルダ時のみアナスロ長期分析JSONを読み取り専用で補完する。
     """
     with _RUN_LOCK:
         return _run_locked(Path(data_dir), sync=sync, clock=clock, target_days=target_days,
-                           skip_sources=skip_sources)
+                           skip_sources=skip_sources, include_archive=include_archive)
 
 
-def _run_locked(data_dir: Path, *, sync, clock, target_days, skip_sources) -> dict:
+def _run_locked(data_dir: Path, *, sync, clock, target_days, skip_sources,
+                include_archive: bool | None = None) -> dict:
     now = jst_now(clock)
     folder = core.resolve_sync_dir(data_dir) if sync else None
     sync_path = Path(folder) if folder and Path(folder).is_dir() else None
-    first_day = shift_day(prediction_target_day(now), -LOOKBACK_DAYS)
-    source = load_source_data(data_dir, sync_dir=sync_path, first_day=first_day)
-    doc = build_document(source, now=now, target_days=target_days)
-    skipped = {st for src in (skip_sources or ()) for st in SOURCE_STORES.get(src, ())}
-    previous = _read_local(data_dir)
     primary = prediction_target_day(now)
     targets = list(target_days) if target_days else [shift_day(primary, 1), primary]
+    first_day = shift_day(primary, -LOOKBACK_DAYS)
+    source = load_source_data(data_dir, sync_dir=sync_path, first_day=first_day)
+    skipped = {st for src in (skip_sources or ()) for st in SOURCE_STORES.get(src, ())}
+    active_stores = tuple(st for st in STORES if st not in skipped)
+    use_archive = (
+        (data_dir.resolve() == (Path(__file__).resolve().parent / 'data'))
+        if include_archive is None else bool(include_archive)
+    )
+
+    learning_ctx = None
+    learning_store = None
+    now_iso = now.isoformat(timespec='seconds')
+    if active_stores:
+        try:
+            learning_ctx, learning_store = event_learning.update_and_prepare(
+                data_dir,
+                source.get('events') or {},
+                targets,
+                max(targets),
+                now_iso,
+                active_stores=active_stores,
+                include_archive=use_archive,
+            )
+        except Exception:  # noqa: BLE001 - 学習更新に失敗しても既存の候補書き出しは止めない
+            learning_ctx = None
+            learning_store = None
+
+    def _record_rule(target_d: str, store_name: str, rule_id: str, event_key: str,
+                     racks: list[int], base_racks: list[int]) -> None:
+        if learning_store is None or store_name in skipped:
+            return
+        try:
+            learning_store.save_rule_prediction(target_d, store_name, rule_id, event_key, racks, base_racks, now_iso)
+        except Exception:  # noqa: BLE001 - 記録失敗で候補生成を止めない
+            pass
+
+    try:
+        doc = build_document(
+            source,
+            now=now,
+            target_days=target_days,
+            learning=learning_ctx,
+            rule_recorder=_record_rule if learning_store is not None else None,
+        )
+    finally:
+        if learning_store is not None:
+            learning_store.close()
+
+    previous = _read_local(data_dir)
     doc = _keep_previous(doc, previous, skipped, targets)
     fingerprint = _fingerprint(doc, source.get("events") or {}, targets)
     fp_path = data_dir / HISTORY_DIR / FINGERPRINT_FILE
@@ -1756,7 +2125,13 @@ def _run_locked(data_dir: Path, *, sync, clock, target_days, skip_sources) -> di
             _append_history(data_dir, doc)
         except OSError:
             pass
-    return {'document': doc, 'synced': synced, 'days': len(doc['days']), 'unchanged': unchanged}
+    return {
+        'document': doc,
+        'synced': synced,
+        'days': len(doc['days']),
+        'unchanged': unchanged,
+        'learning_active': learning_ctx is not None,
+    }
 
 
 def _write_sync(data_dir: Path, sync_path: Path | None) -> bool:

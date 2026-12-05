@@ -1,0 +1,615 @@
+"""イベント別自動学習（段階1・段階2・段階3）の網羅的単体・統合試験。"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import event_candidates as ec  # noqa: E402
+import event_learning as el  # noqa: E402
+
+HALF_KANA_RE = re.compile(r'[｡-ﾟ]')
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _meruhen_row(store: str, day: str, rack: int, machine: str,
+                 games: int = 4000, bb: int = 16, rb: int = 14, net: int = 600) -> dict:
+    return {
+        'store': store,
+        'day': day,
+        'rack': rack,
+        'machine': machine,
+        'games': games,
+        'bb': bb,
+        'rb': rb,
+        'jo_net': net,
+    }
+
+
+def _pscube_row(day: str, rack: int, machine: str,
+                games: int = 4000, bb: int = 16, rb: int = 14, net: int = 600) -> dict:
+    return {
+        'store': ec.PSTATION_STORE,
+        'day': day,
+        'rack': rack,
+        'machine': machine,
+        'games': games,
+        'bb': bb,
+        'rb': rb,
+        'net_medals': net,
+    }
+
+
+def _make_day_rows(store: str, day: str, *, jug_plus: int, hana_plus: int, at_plus: int,
+                   jug_n: int = 10, hana_n: int = 10, at_n: int = 10) -> list[dict]:
+    rows: list[dict] = []
+    fn = _pscube_row if store == ec.PSTATION_STORE else (lambda d, rk, m, **kw: _meruhen_row(store, d, rk, m, **kw))
+    rk_base = 1300 if store == ec.PSTATION_STORE else 100
+    for i in range(jug_n):
+        plus = i < jug_plus
+        rows.append(fn(day, rk_base + i + 1, 'ﾏｲｼﾞｬｸﾞﾗｰV', games=4500, bb=18 if plus else 10,
+                       rb=16 if plus else 8, net=900 if plus else -700))
+    for i in range(hana_n):
+        plus = i < hana_plus
+        rows.append(fn(day, rk_base + 50 + i + 1, 'キングハナハナ-30', games=4500, bb=18 if plus else 10,
+                       rb=15 if plus else 8, net=900 if plus else -700))
+    for i in range(at_n):
+        plus = i < at_plus
+        rows.append(fn(day, rk_base + 100 + i + 1, 'L北斗の拳', games=4500, bb=20 if plus else 9,
+                       rb=0, net=1200 if plus else -900))
+    return rows
+
+
+def _prior_event(name: str, day: str) -> dict:
+    prev = el.shift_day(day, -1)
+    return {'name': name, 'updated_at': f'{prev}T21:00:00+09:00'}
+
+
+def _same_day_event(name: str, day: str) -> dict:
+    return {'name': name, 'updated_at': f'{day}T10:30:00+09:00'}
+
+
+class TestStage1EventTrendLearner(unittest.TestCase):
+    def test_prior_entry_only_excludes_same_day_and_missing_timestamp(self):
+        store = 'saiwaichou'
+        rows_sd: dict[tuple[str, str], list[dict]] = {}
+        events: dict[tuple[str, str], dict] = {}
+        start = date(2026, 6, 1)
+        for offset in range(60):
+            d = (start + timedelta(days=offset)).isoformat()
+            # 基準はプラス率 30%
+            jug_p = 3
+            if offset in (32, 36, 40, 44, 48, 52):
+                # 当日入力のイベント（＊付き相当）：全勝でも学習から除外されるべき
+                events[(store, d)] = _same_day_event('当日後付け取材', d)
+                jug_p = 10
+            elif offset in (33, 37, 41, 45, 49):
+                # updated_at 欠落のイベントも学習から除外されるべき
+                events[(store, d)] = {'name': '時刻不明取材'}
+                jug_p = 10
+            rows_sd[(store, d)] = _make_day_rows(store, d, jug_plus=jug_p, hana_plus=3, at_plus=3)
+
+        ref_day = (start + timedelta(days=70)).isoformat()
+        learner = el.Stage1EventTrendLearner.fit(rows_sd, events, ref_day)
+        self.assertIsNone(learner.lookup(store, ['ev_raw:当日後付け取材'], 'cat:juggler'))
+        self.assertIsNone(learner.lookup(store, ['ev_raw:時刻不明取材'], 'cat:juggler'))
+
+    def test_maturity_lag_8_days_and_no_future_leak(self):
+        store = 'saiwaichou'
+        rows_sd: dict[tuple[str, str], list[dict]] = {}
+        events: dict[tuple[str, str], dict] = {}
+        start = date(2026, 6, 1)
+        # 0..39日：通常日（プラス率30%）
+        for offset in range(48):
+            d = (start + timedelta(days=offset)).isoformat()
+            jug_p = 3
+            # 40日目にだけ前日入力のイベントで全勝（+70pt）
+            if offset == 40:
+                events[(store, d)] = _prior_event('遅延検証取材', d)
+                jug_p = 10
+            rows_sd[(store, d)] = _make_day_rows(store, d, jug_plus=jug_p, hana_plus=3, at_plus=3)
+
+        event_day = (start + timedelta(days=40)).isoformat()
+        day_plus7 = el.shift_day(event_day, 7)
+        day_plus8 = el.shift_day(event_day, 8)
+        # ref_day = day_plus8 で fit しておき、as_of_day ごとに厳密参照をテスト
+        learner = el.Stage1EventTrendLearner.fit(rows_sd, events, day_plus8)
+        self.assertIsNone(learner.lookup(store, ['ev_raw:遅延検証取材'], 'cat:juggler', as_of_day=day_plus7))
+        st8 = learner.lookup(store, ['ev_raw:遅延検証取材'], 'cat:juggler', as_of_day=day_plus8)
+        self.assertIsNotNone(st8)
+        self.assertEqual(st8['n_raw'], 1)
+
+    def test_shrinkage_prevents_overreacting_to_one_or_two_hits(self):
+        store = 'saiwaichou'
+        rows_sd: dict[tuple[str, str], list[dict]] = {}
+        events: dict[tuple[str, str], dict] = {}
+        start = date(2026, 6, 1)
+        for offset in range(45):
+            d = (start + timedelta(days=offset)).isoformat()
+            jug_p = 3
+            if offset in (32, 36):  # 2回だけ全勝
+                events[(store, d)] = _prior_event('二回偶然取材', d)
+                jug_p = 10
+            rows_sd[(store, d)] = _make_day_rows(store, d, jug_plus=jug_p, hana_plus=3, at_plus=3)
+
+        ref_day = (start + timedelta(days=50)).isoformat()
+        learner = el.Stage1EventTrendLearner.fit(rows_sd, events, ref_day)
+        st = learner.lookup(store, ['ev_raw:二回偶然取材'], 'cat:juggler')
+        self.assertIsNotNone(st)
+        self.assertEqual(st['verdict'], 'neutral')
+        # 経験ベイズ収縮により、生 +70pt でも事前K=6に強く引っ張られて +25pt 以下に収まる
+        self.assertLess(st['lift'], 0.25)
+
+    def test_unknown_event_key_normalizes_edition_numbers_without_stripping_words(self):
+        k1 = el.extract_event_keys('saiwaichou', '2026-08-10', _prior_event('第3回ミラクル取材！', '2026-08-10'))
+        k2 = el.extract_event_keys('saiwaichou', '2026-08-10', _prior_event('2回目ミラクル取材', '2026-08-10'))
+        self.assertIn('ev_raw:ミラクル取材', k1)
+        self.assertIn('ev_raw:ミラクル取材', k2)
+        k3 = el.extract_event_keys('saiwaichou', '2026-08-10', _prior_event('第一回転取材', '2026-08-10'))
+        self.assertIn('ev_raw:第一回転取材', k3)
+
+    def test_detects_strong_weak_demotion_and_unknown_event_discovery(self):
+        store = 'saiwaichou'
+        rows_sd: dict[tuple[str, str], list[dict]] = {}
+        events: dict[tuple[str, str], dict] = {}
+        start = date(2026, 5, 1)
+        for offset in range(95):
+            d = (start + timedelta(days=offset)).isoformat()
+            dt = date.fromisoformat(d)
+            jug_p = 5  # 平常 50%
+            if dt.day in (5, 15, 25) and offset >= 30:
+                # 5のつく日のジャグラーが直近ずっと弱化（0%）
+                jug_p = 0
+            elif offset in (34, 41, 48, 55, 62, 69, 76):
+                # 未知の新規取材「ミラクル取材」でジャグラーが毎回 100%
+                events[(store, d)] = _prior_event('ミラクル取材', d)
+                jug_p = 10
+            rows_sd[(store, d)] = _make_day_rows(store, d, jug_plus=jug_p, hana_plus=4, at_plus=4)
+
+        target_day5 = '2026-08-15'
+        target_new = '2026-08-16'
+        # input_day 用の行を追加
+        rows_sd[(store, '2026-08-14')] = _make_day_rows(store, '2026-08-14', jug_plus=5, hana_plus=4, at_plus=4)
+        rows_sd[(store, '2026-08-15')] = _make_day_rows(store, '2026-08-15', jug_plus=5, hana_plus=4, at_plus=4)
+        events[(store, target_new)] = _prior_event('ミラクル取材', target_new)
+
+        ctx = el.build_learning_context(rows_sd, events, [target_day5, target_new], target_new, stores=(store,))
+        # 5のつく日ジャグラーは weak 判定
+        st_weak = ctx.stage1.lookup(store, ['cal:day5'], 'cat:juggler', as_of_day=target_day5)
+        self.assertIsNotNone(st_weak)
+        self.assertEqual(st_weak['verdict'], 'weak')
+        # 未知取材は strong で発見
+        disc = ctx.stage1.discover_unknown_events(store, ['ev_raw:ミラクル取材'], as_of_day=target_new)
+        self.assertTrue(any(d['category'] == 'cat:juggler' and d['verdict'] == 'strong' for d in disc))
+
+        all_rows = [r for rs in rows_sd.values() for r in rs]
+        doc = ec.build_document(
+            {'rows': all_rows, 'events': events, 'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None},
+            now=datetime(2026, 8, 15, 1, 0, tzinfo=ec.JST),
+            target_days=[target_day5, target_new],
+            learning=ctx,
+        )
+        by_day = {d['target']: d['stores'][0] for d in doc['days']}
+        # 5のつく日：既存ジャグラーセクションが最近弱め（学習）＆cautionへ自動降格
+        sec_day5 = next(s for s in by_day[target_day5]['sections'] if 'ジャグラー系' in s['title'])
+        self.assertEqual(sec_day5['badge'], '最近弱め（学習）')
+        self.assertEqual(sec_day5['tone'], 'caution')
+        self.assertIn('【自動学習', sec_day5['note'])
+        # 未知取材日：手書きルール非該当でも「学習検出：ジャグラー系（ミラクル取材）」が自動生成される
+        sec_new = next(s for s in by_day[target_new]['sections'] if '学習検出：ジャグラー系' in s['title'])
+        self.assertEqual(sec_new['badge'], '学習検出')
+        self.assertEqual(sec_new['tone'], 'strong')
+        self.assertTrue(len(sec_new['racks']) > 0)
+        self.assertIsNone(HALF_KANA_RE.search(json.dumps(doc, ensure_ascii=False)))
+
+    def test_forgetting_tracks_regime_shift(self):
+        store = 'saiwaichou'
+        rows_sd: dict[tuple[str, str], list[dict]] = {}
+        events: dict[tuple[str, str], dict] = {}
+        start = date(2026, 1, 1)
+        for offset in range(210):
+            d = (start + timedelta(days=offset)).isoformat()
+            jug_p = 5
+            if offset in (32, 38, 44, 50):  # 古い4回は超強め（100%）
+                events[(store, d)] = _prior_event('変化取材', d)
+                jug_p = 10
+            elif offset in (165, 171, 177, 183):  # 最近の4回は超弱め（0%）
+                events[(store, d)] = _prior_event('変化取材', d)
+                jug_p = 0
+            rows_sd[(store, d)] = _make_day_rows(store, d, jug_plus=jug_p, hana_plus=4, at_plus=4)
+
+        ref_day = (start + timedelta(days=200)).isoformat()
+        learner = el.Stage1EventTrendLearner.fit(rows_sd, events, ref_day)
+        st = learner.lookup(store, ['ev_raw:変化取材'], 'cat:juggler')
+        self.assertIsNotNone(st)
+        # 同じ4勝 vs 4敗でも忘却半減期120日により直近の弱化が優勢（lift < 0）
+        self.assertLess(st['lift'], 0.0)
+
+    def test_day_cache_invalidates_when_row_values_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_db = el.EventLearningStore(Path(tmp) / 'state.sqlite3')
+            try:
+                rows_sd = {}
+                events = {}
+                start = date(2026, 6, 1)
+                for offset in range(36):
+                    d = (start + timedelta(days=offset)).isoformat()
+                    rows_sd[('saiwaichou', d)] = _make_day_rows('saiwaichou', d, jug_plus=5, hana_plus=5, at_plus=5)
+                ev_day = (start + timedelta(days=34)).isoformat()
+                events[('saiwaichou', ev_day)] = _prior_event('キャッシュ検証取材', ev_day)
+                ref_day = el.shift_day(ev_day, 10)
+
+                s1_a = el.Stage1EventTrendLearner.fit(rows_sd, events, ref_day, store_cache=store_db)
+                st_a = s1_a.lookup('saiwaichou', ['ev_raw:キャッシュ検証取材'], 'cat:juggler')
+                # 台数は同じまま中身を全勝へ書き換えたときキャッシュが自動無効化されること
+                rows_sd[('saiwaichou', ev_day)] = _make_day_rows('saiwaichou', ev_day, jug_plus=10, hana_plus=5, at_plus=5)
+                s1_b = el.Stage1EventTrendLearner.fit(rows_sd, events, ref_day, store_cache=store_db)
+                st_b = s1_b.lookup('saiwaichou', ['ev_raw:キャッシュ検証取材'], 'cat:juggler')
+                self.assertGreater(st_b['lift'], st_a['lift'])
+            finally:
+                store_db.close()
+
+
+class TestStage2RuleWeightLearner(unittest.TestCase):
+    def test_first_write_immutable_and_8day_maturity_scoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = el.EventLearningStore(Path(tmp) / 'state.sqlite3')
+            try:
+                ok1 = st.save_rule_prediction('2026-08-01', 'saiwaichou', 'sw:hana_day30',
+                                              'cal:day30', [101, 102], [101, 102, 103, 104], '2026-07-31T23:40:00+09:00')
+                ok2 = st.save_rule_prediction('2026-08-01', 'saiwaichou', 'sw:hana_day30',
+                                              'cal:day30', [999], [101, 102, 103, 104], '2026-08-01T09:00:00+09:00')
+                self.assertTrue(ok1)
+                self.assertFalse(ok2)  # 初回固定：上書き不可
+
+                rows_sd = {
+                    ('saiwaichou', '2026-08-01'): [
+                        _meruhen_row('saiwaichou', '2026-08-01', 101, 'キングハナハナ-30', net=1000),
+                        _meruhen_row('saiwaichou', '2026-08-01', 102, 'キングハナハナ-30', net=800),
+                        _meruhen_row('saiwaichou', '2026-08-01', 103, 'マイジャグラーV', net=-500),
+                        _meruhen_row('saiwaichou', '2026-08-01', 104, 'マイジャグラーV', net=-800),
+                    ]
+                }
+                # 7日後（2026-08-08）は未成熟のため採点しない
+                r7 = st.record_mature_outcomes(rows_sd, '2026-08-08', '2026-08-08T01:00:00+09:00')
+                self.assertEqual(r7['rule_outcomes'], 0)
+                # 8日後（2026-08-09）に1回だけ自動採点
+                r8 = st.record_mature_outcomes(rows_sd, '2026-08-09', '2026-08-09T01:00:00+09:00')
+                self.assertEqual(r8['rule_outcomes'], 1)
+                # 2回目は重複登録されない
+                r8_dup = st.record_mature_outcomes(rows_sd, '2026-08-09', '2026-08-09T02:00:00+09:00')
+                self.assertEqual(r8_dup['rule_outcomes'], 0)
+                outs = st.load_rule_outcomes('2026-08-09')
+                self.assertEqual(len(outs), 1)
+                # 101・102ともプラス（1.0） vs 全体（0.5）→ diff = +0.5
+                self.assertAlmostEqual(outs[0]['diff'], 0.5, places=4)
+            finally:
+                st.close()
+
+    def test_weights_reorder_sections_and_adjust_nagamachi_variety_scores(self):
+        # ルール重みがセクション順と長町南バラエティ台順位へ反映されること
+        outcomes = []
+        for i in range(6):
+            d = el.shift_day('2026-07-01', i * 3)
+            outcomes.append({'target': d, 'store': ec.PSTATION_STORE, 'rule_id': 'ps:day5_normal', 'diff': -0.35})
+            outcomes.append({'target': d, 'store': ec.PSTATION_STORE, 'rule_id': 'ps:machine_match', 'diff': +0.40})
+            outcomes.append({'target': d, 'store': 'nagamachiminami', 'rule_id': 'nm:var_500_unlucky', 'diff': -0.45})
+            outcomes.append({'target': d, 'store': 'nagamachiminami', 'rule_id': 'nm:var_at_unexploded', 'diff': +0.45})
+        stage2 = el.Stage2RuleWeightLearner.fit(outcomes, '2026-08-10')
+        w_low = stage2.get_weight(ec.PSTATION_STORE, 'ps:day5_normal')
+        w_high = stage2.get_weight(ec.PSTATION_STORE, 'ps:machine_match')
+        self.assertLess(w_low, 1.0)
+        self.assertGreater(w_high, 1.0)
+        self.assertGreaterEqual(w_low, el.RULE_WEIGHT_MIN)
+        self.assertLessEqual(w_high, el.RULE_WEIGHT_MAX)
+
+        # P-STATION：本来 5の日セクションが先、機種名一致セクションが後だが、重み順で機種名一致が先頭に上がる
+        ctx = el.EventLearningContext(
+            stage1=el.Stage1EventTrendLearner({}),
+            stage2=stage2,
+            stage3_by_store_target={},
+            ref_day='2026-08-15',
+        )
+        rows = [
+            _pscube_row('2026-08-14', 1310, 'ゴーゴージャグラー3', games=5000, net=800),
+            _pscube_row('2026-08-14', 1201, 'L北斗の拳', games=5000, net=800),
+            # 長町南バラエティ：500番台高稼働不発（本来3点）vs AT島週未爆発×好挙動（本来3点）
+            _meruhen_row('nagamachiminami', '2026-08-14', 501, 'バラA', games=4500, bb=8, rb=6, net=-800),
+            _meruhen_row('nagamachiminami', '2026-08-14', 635, 'バラB', games=3500, bb=15, rb=8, net=1400),
+            _meruhen_row('nagamachiminami', '2026-08-14', 640, 'バラC', games=1200, bb=2, rb=1, net=-300),
+            _meruhen_row('nagamachiminami', '2026-08-14', 101, 'マイジャグラーV', games=4000, net=200),
+            _meruhen_row('nagamachiminami', '2026-08-14', 102, 'マイジャグラーV', games=4000, net=200),
+            _meruhen_row('nagamachiminami', '2026-08-14', 103, 'マイジャグラーV', games=4000, net=200),
+        ]
+        events = {
+            (ec.PSTATION_STORE, '2026-08-15'): _prior_event('北斗の拳取材', '2026-08-15'),
+            ('nagamachiminami', '2026-08-15'): _prior_event('バラエティおすすめ週', '2026-08-15'),
+        }
+        doc = ec.build_document(
+            {'rows': rows, 'events': events, 'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None},
+            now=datetime(2026, 8, 15, 1, 0, tzinfo=ec.JST),
+            target_days=['2026-08-15'],
+            learning=ctx,
+        )
+        stores_map = {s['store']: s for s in doc['days'][0]['stores']}
+        ps_titles = [s['title'] for s in stores_map[ec.PSTATION_STORE]['sections']]
+        self.assertIn('対象機種のピックアップ', ps_titles[0])
+        self.assertIn('【ルール重み', stores_map[ec.PSTATION_STORE]['sections'][0]['note'])
+
+        nm_sec = next(s for s in stores_map['nagamachiminami']['sections'] if 'バラエティ注目候補' in s['title'])
+        # 重み差により AT島635番が500番台501番より上位になる
+        self.assertEqual(nm_sec['racks'][0]['rack'], 635)
+
+
+class TestStage3EventAwareModel(unittest.TestCase):
+    def _build_synthetic_history(self, store: str, n_days: int = 36):
+        rows_by_day: dict[str, list[dict]] = {}
+        events: dict[tuple[str, str], dict] = {}
+        start = date(2026, 5, 1)
+        for offset in range(n_days):
+            d = (start + timedelta(days=offset)).isoformat()
+            is_ev = (offset % 4 == 0)
+            if is_ev:
+                events[(store, d)] = _prior_event('北斗の拳取材', d)
+            day_rows: list[dict] = []
+            # 6台構成 × 2機種：イベント日は前日凹み台が強く、通常日は前日好調台が強い合成法則
+            for m_idx, m_name in enumerate(('ﾏｲｼﾞｬｸﾞﾗｰV', 'L ｽﾏｽﾛ北斗')):
+                for i in range(6):
+                    rk = (1200 if store == ec.PSTATION_STORE else 200) + m_idx * 20 + i + 1
+                    # 周期的に前日の高低を作り、翌日に明確な信号を与える
+                    prev_high = ((offset + i) % 2 == 0)
+                    if offset > 0:
+                        prev_was_high = (((offset - 1) + i) % 2 == 0)
+                        win = (not prev_was_high) if is_ev else prev_was_high
+                    else:
+                        win = prev_high
+                    net = 1100 if win else -900
+                    g = 5200 if win else 3600
+                    bb = 22 if win else 10
+                    rb = 18 if win else 8
+                    if store == ec.PSTATION_STORE:
+                        day_rows.append(_pscube_row(d, rk, m_name, games=g, bb=bb, rb=rb, net=net))
+                    else:
+                        day_rows.append(_meruhen_row(store, d, rk, m_name, games=g, bb=bb, rb=rb, net=net))
+            rows_by_day[d] = day_rows
+        return rows_by_day, events, start
+
+    def test_stage3_strict_8day_no_leak_and_event_day_only_section(self):
+        store = 'saiwaichou'
+        rows_by_day, events, start = self._build_synthetic_history(store, n_days=40)
+        target_ev = (start + timedelta(days=40)).isoformat()   # offset=40 -> イベント日
+        input_day = (start + timedelta(days=39)).isoformat()
+        events[(store, target_ev)] = _prior_event('北斗の拳取材', target_ev)
+
+        rows_sd = {(store, d): rs for d, rs in rows_by_day.items()}
+        stage1_a = el.Stage1EventTrendLearner.fit(rows_sd, events, target_ev)
+        m_a = el.EventAwareBlindModel(store)
+        res_a = m_a.fit_and_rank(rows_by_day, events, target_ev, input_day, stage1_a)
+        self.assertTrue(res_a['ready'])
+        self.assertGreaterEqual(res_a['trained_days'], el.STAGE3_MIN_TRAIN_DAYS)
+        self.assertGreaterEqual(res_a['trained_event_days'], el.STAGE3_MIN_EVENT_DAYS)
+        self.assertTrue(len(res_a['event_racks']) > 0)
+
+        # target - 7 〜 target - 2 のラベルをすべて極端に反転しても、target の学習重みは1ビットも変わらない
+        rows_mut = {d: [dict(r) for r in rs] for d, rs in rows_by_day.items()}
+        cutoff = el.shift_day(target_ev, -el.MATURITY_LAG)
+        for d, rs in rows_mut.items():
+            if cutoff < d < input_day:
+                for r in rs:
+                    r['jo_net'] = -int(r['jo_net'])
+        rows_sd_mut = {(store, d): rs for d, rs in rows_mut.items()}
+        stage1_b = el.Stage1EventTrendLearner.fit(rows_sd_mut, events, target_ev)
+        m_b = el.EventAwareBlindModel(store)
+        res_b = m_b.fit_and_rank(rows_mut, events, target_ev, input_day, stage1_b)
+        self.assertEqual(res_a['trained_days'], res_b['trained_days'])
+        self.assertEqual(res_a['trained_event_days'], res_b['trained_event_days'])
+        self.assertEqual(m_a._weights_ev, m_b._weights_ev)
+
+        # イベント日には折りたたみセクションが出力され、半角カナ0文字
+        ctx = el.EventLearningContext(
+            stage1=stage1_a,
+            stage2=el.Stage2RuleWeightLearner({}),
+            stage3_by_store_target={(store, target_ev): res_a},
+            ref_day=target_ev,
+        )
+        doc_ev = ec.build_document(
+            {'rows': [r for rs in rows_by_day.values() for r in rs], 'events': events,
+             'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None},
+            now=datetime(2026, 6, 10, 1, 0, tzinfo=ec.JST),
+            target_days=[target_ev],
+            learning=ctx,
+        )
+        s3_sec = next(s for s in doc_ev['days'][0]['stores'][0]['sections'] if 'イベント学習モデル注目台' in s['title'])
+        self.assertTrue(s3_sec['collapsed'])
+        self.assertEqual(s3_sec['badge'], 'イベント学習')
+        self.assertIsNone(HALF_KANA_RE.search(json.dumps(doc_ev, ensure_ascii=False)))
+
+        # イベント非該当の通常営業日（2026-06-12、金曜・特定日なし・イベントなし）には段階3セクションを出さない
+        target_plain = '2026-06-12'
+        rows_plain = {**rows_by_day, '2026-06-11': [dict(r, day='2026-06-11') for r in rows_by_day[input_day]]}
+        ctx_plain = el.EventLearningContext(
+            stage1=stage1_a,
+            stage2=el.Stage2RuleWeightLearner({}),
+            stage3_by_store_target={(store, target_plain): res_a},
+            ref_day=target_plain,
+        )
+        doc_plain = ec.build_document(
+            {'rows': [r for rs in rows_plain.values() for r in rs], 'events': events,
+             'history_weeks': {}, 'low_racks_by_day': {}, 'daily_doc': None},
+            now=datetime(2026, 6, 12, 1, 0, tzinfo=ec.JST),
+            target_days=[target_plain],
+            learning=ctx_plain,
+        )
+        self.assertEqual(doc_plain['days'], [])
+
+    def test_stage3_fit_and_rank_many_matches_independent_single_day_runs(self):
+        store = 'saiwaichou'
+        rows_by_day, events, start = self._build_synthetic_history(store, n_days=40)
+        t1 = (start + timedelta(days=39)).isoformat()
+        t2 = (start + timedelta(days=40)).isoformat()
+        inp1 = (start + timedelta(days=38)).isoformat()
+        inp2 = (start + timedelta(days=39)).isoformat()
+        events[(store, t2)] = _prior_event('北斗の拳取材', t2)
+        rows_sd = {(store, d): rs for d, rs in rows_by_day.items()}
+        stage1 = el.Stage1EventTrendLearner.fit(rows_sd, events, t2)
+
+        r_single_1 = el.EventAwareBlindModel(store).fit_and_rank(rows_by_day, events, t1, inp1, stage1)
+        r_single_2 = el.EventAwareBlindModel(store).fit_and_rank(rows_by_day, events, t2, inp2, stage1)
+        r_many = el.EventAwareBlindModel(store).fit_and_rank_many(rows_by_day, events, [(t1, inp1), (t2, inp2)], stage1)
+
+        for key in ('ready', 'trained_days', 'trained_event_days', 'event_top', 'baseline_top', 'event_feature_norm'):
+            self.assertEqual(r_many[t1][key], r_single_1[key], msg=f't1 {key} mismatch')
+            self.assertEqual(r_many[t2][key], r_single_2[key], msg=f't2 {key} mismatch')
+
+
+class TestEndToEndLearningAndGasProjection(unittest.TestCase):
+    def _write_dbs(self, data_dir: Path, meruhen_rows: list[dict], pscube_rows: list[dict],
+                   events: dict[tuple[str, str], dict]) -> None:
+        mdb = sqlite3.connect(data_dir / 'database.sqlite3')
+        mdb.execute('CREATE TABLE IF NOT EXISTS days (key TEXT PRIMARY KEY, store TEXT, day TEXT, payload TEXT)')
+        mdb.execute('CREATE TABLE IF NOT EXISTS app_state (state_key TEXT PRIMARY KEY, value TEXT)')
+        for i, r in enumerate(meruhen_rows):
+            mdb.execute('INSERT OR REPLACE INTO days VALUES (?,?,?,?)',
+                        (f'{r["store"]}|{r["day"]}|{r["rack"]}|{i}', r['store'], r['day'],
+                         json.dumps(r, ensure_ascii=False)))
+        meruhen_evs = [
+            {'store': st, 'day': d, 'name': v['name'], 'updated_at': v.get('updated_at')}
+            for (st, d), v in events.items() if st != ec.PSTATION_STORE
+        ]
+        mdb.execute('INSERT OR REPLACE INTO app_state VALUES (?,?)',
+                    ('date_events', json.dumps(meruhen_evs, ensure_ascii=False)))
+        mdb.commit()
+        mdb.close()
+
+        pdb = sqlite3.connect(data_dir / 'pscube.sqlite3')
+        pdb.execute('CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+        pdb.execute('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        for r in pscube_rows:
+            payload = {**r, 'store': 'c740601', 'rate': '20'}
+            key = json.dumps(['c740601', '20', r['machine'], r['rack'], r['day']], ensure_ascii=False, separators=(',', ':'))
+            pdb.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (key, json.dumps(payload, ensure_ascii=False)))
+        ps_evs = [
+            {'store': 'c740601', 'rate': '20', 'day': d, 'name': v['name'], 'updated_at': v.get('updated_at')}
+            for (st, d), v in events.items() if st == ec.PSTATION_STORE
+        ]
+        pdb.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
+                    ('date_events', json.dumps(ps_evs, ensure_ascii=False)))
+        pdb.commit()
+        pdb.close()
+
+    def test_end_to_end_run_isolates_journal_respects_skip_sources_and_passes_gas_projection(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            meruhen_rows: list[dict] = []
+            pscube_rows: list[dict] = []
+            events: dict[tuple[str, str], dict] = {}
+            start = date(2026, 6, 1)
+            for offset in range(42):
+                d = (start + timedelta(days=offset)).isoformat()
+                is_ev = (offset % 5 == 0)
+                if is_ev:
+                    events[('saiwaichou', d)] = _prior_event('新テスト取材', d)
+                    events[(ec.PSTATION_STORE, d)] = _prior_event('整列ドリラー取材', d)
+                meruhen_rows.extend(_make_day_rows('saiwaichou', d, jug_plus=9 if is_ev else 3, hana_plus=4, at_plus=4))
+                pscube_rows.extend(_make_day_rows(ec.PSTATION_STORE, d, jug_plus=8 if is_ev else 4, hana_plus=4, at_plus=4))
+
+            # 対象日（42日目 = 2026-07-13）のイベント設定
+            t_day = (start + timedelta(days=42)).isoformat()
+            events[('saiwaichou', t_day)] = _prior_event('新テスト取材', t_day)
+            events[(ec.PSTATION_STORE, t_day)] = _prior_event('整列ドリラー取材', t_day)
+            self._write_dbs(data_dir, meruhen_rows, pscube_rows, events)
+
+            # 1) skip_sources=('meruhen',) で実行：メルヘンは state.sqlite3 に記録されない
+            res_skip = ec.run(
+                data_dir,
+                sync=False,
+                clock=lambda: datetime(2026, 7, 13, 1, 0, tzinfo=ec.JST),
+                target_days=[t_day],
+                skip_sources=('meruhen',),
+            )
+            self.assertTrue(res_skip['learning_active'])
+            # 既存の本番日次学習DB（journal.sqlite3）は一切作成・接触されない
+            self.assertFalse((data_dir / 'daily-learning' / 'journal.sqlite3').exists())
+            state_db = sqlite3.connect(data_dir / 'event-learning' / 'state.sqlite3')
+            try:
+                meruhen_preds = state_db.execute(
+                    "SELECT COUNT(*) FROM model_predictions WHERE store IN ('saiwaichou', 'nagamachiminami')"
+                ).fetchone()[0]
+                ps_preds = state_db.execute(
+                    "SELECT COUNT(*) FROM model_predictions WHERE store = ?", (ec.PSTATION_STORE,)
+                ).fetchone()[0]
+                self.assertEqual(meruhen_preds, 0)
+                self.assertGreater(ps_preds, 0)
+            finally:
+                state_db.close()
+
+            # 2) 全店舗アクティブで実行：段階1（未知取材発見）＋段階2（ルール記録）＋段階3（イベント学習モデル）入りJSON生成
+            res_full = ec.run(
+                data_dir,
+                sync=False,
+                clock=lambda: datetime(2026, 7, 13, 1, 5, tzinfo=ec.JST),
+                target_days=[t_day],
+            )
+            doc = res_full['document']
+            self.assertIsNone(HALF_KANA_RE.search(json.dumps(doc, ensure_ascii=False)))
+            sw = next(s for s in doc['days'][0]['stores'] if s['store'] == 'saiwaichou')
+            titles = [s['title'] for s in sw['sections']]
+            self.assertTrue(any('学習検出：ジャグラー系' in t for t in titles))
+            self.assertTrue(any('イベント学習モデル注目台' in t for t in titles))
+
+            # 3) 実際の Google スクリプト射影（event_candidates_projection.js）を Node.js vm で通して 100% 互換確認
+            if shutil.which('node'):
+                proj_js = REPO_ROOT / 'database_android' / 'tool' / 'event_candidates_projection.js'
+                doc_path = data_dir / 'event-candidates.json'
+                node_code = (
+                    f"const fs = require('fs'), vm = require('vm');"
+                    f"const ctx = {{}};"
+                    f"vm.runInNewContext(fs.readFileSync({json.dumps(str(proj_js))}, 'utf8'), ctx);"
+                    f"const raw = JSON.parse(fs.readFileSync({json.dumps(str(doc_path))}, 'utf8'));"
+                    f"const out = ctx.projectEventCandidates(raw);"
+                    f"if (!out || !out.days || out.days.length !== raw.days.length) process.exit(2);"
+                    f"console.log(JSON.stringify({{days: out.days.length, stores: out.days[0].stores.length, "
+                    f"sections: out.days[0].stores.map(s => s.sections.length)}}));"
+                )
+                proc = subprocess.run(['node', '-e', node_code], capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, msg=f'GAS射影失敗: stdout={proc.stdout} stderr={proc.stderr}')
+                summary = json.loads(proc.stdout.strip())
+                self.assertEqual(summary['days'], 1)
+                self.assertGreaterEqual(summary['stores'], 2)
+
+            # 4) 対象日(t_day)の結果データが蓄積され、8日後(t_day + 8)に再実行すると rule_outcomes / model_outcomes が自動採点される
+            meruhen_rows.extend(_make_day_rows('saiwaichou', t_day, jug_plus=9, hana_plus=4, at_plus=4))
+            pscube_rows.extend(_make_day_rows(ec.PSTATION_STORE, t_day, jug_plus=8, hana_plus=4, at_plus=4))
+            t_plus8 = el.shift_day(t_day, 8)
+            t_plus7 = el.shift_day(t_day, 7)
+            meruhen_rows.extend(_make_day_rows('saiwaichou', t_plus7, jug_plus=4, hana_plus=4, at_plus=4))
+            pscube_rows.extend(_make_day_rows(ec.PSTATION_STORE, t_plus7, jug_plus=4, hana_plus=4, at_plus=4))
+            self._write_dbs(data_dir, meruhen_rows, pscube_rows, events)
+
+            ec.run(
+                data_dir,
+                sync=False,
+                clock=lambda: datetime.fromisoformat(f'{t_plus8}T01:00:00+09:00'),
+                target_days=[t_plus8],
+            )
+            state_db2 = sqlite3.connect(data_dir / 'event-learning' / 'state.sqlite3')
+            try:
+                r_out_cnt = state_db2.execute('SELECT COUNT(*) FROM rule_outcomes WHERE target = ?', (t_day,)).fetchone()[0]
+                m_out_cnt = state_db2.execute('SELECT COUNT(*) FROM model_outcomes WHERE target = ?', (t_day,)).fetchone()[0]
+                self.assertGreater(r_out_cnt, 0)
+                self.assertGreater(m_out_cnt, 0)
+            finally:
+                state_db2.close()
+
+
+if __name__ == '__main__':
+    unittest.main()
