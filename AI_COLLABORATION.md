@@ -20,9 +20,10 @@
 
 - 月替わりや旬替わりで過去記録を `ai_collaboration/` へ移しても見落とさないよう、直近の未完了事項だけを短く置き、完了したら消す（恒久ルール・長期の期日は `AGENTS.md` が正）。
 - **担当表（12/5 Claude）**：末尾の「2026-12-05 Claude（Opus 5.5）：改善点の洗い出しと3AIの担当分け」の表（8件）。済んだ担当は、ここと表の行に「済」と書く。
-- **送信・公開**：手元 `main` ＝正本 `main`（`1d46004`、12/5 8:23）で未送信なし。`database-ci` は16日に追いつかせる。閲覧ページ `f2699ac`・共有カレンダー `0a643e6`（12/5、イベント別候補）を公開済み。
+- **送信・公開**：12/5 昼、Claude が Gemini の一時ブランチ `198fff0`（イベント別自動学習）と Codex の未送信4コミットを取り込んで正本 `main` へ送信（末尾「2026-12-05 昼 Claude（Opus 5.5）：Gemini の一時ブランチ…」）。`database-ci` は16日に追いつかせる。閲覧ページ `f2699ac`・共有カレンダー `0a643e6`（12/5、イベント別候補）を公開済みで、今回の送信では公開は要らない。
+- **イベント別自動学習（Gemini、12/5）**：PCアプリを起動し直したあとの実データでの初回実行（`data/event-learning/state.sqlite3` ができる・`errors.log` に `event-candidates` が出ない）は未確認。
 - **今夜（12/5の夜）の取り込みのあとに見るもの**：担当表の6（Claude、12/6朝）。
-- **Codex 担当1〜3**：文書7件の整理、CI試験の修正・時間依存一覧、メルヘンの空リンク共有はローカルで済。担当1の `AGENTS.md` の予定2行は利用者の確認待ち。送信は利用者指定で行わない。
+- **Codex 担当1〜3**：文書7件の整理、CI試験の修正・時間依存一覧、メルヘンの空リンク共有はローカルで済。担当1の `AGENTS.md` の予定2行は利用者の確認待ち。4コミットは 12/5 昼に利用者の決定で正本へ送信した（Claude）。
 
 ### 2026-12-01 0時 Claude（Opus 5.5）：サイトセブンの窓に「読み込み待ち」のカードを足した
 
@@ -1172,3 +1173,25 @@
 
 - 次の手順（PC 側ローカル AI）：①`git status` で別作業の混入が無いことを確認し `git fetch origin cloud/20261205-event-learning` ②`main` へ取り込み ③`cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests` で PC 全試験確認 ④`python tools/push_ci.py` で正本 `main` へ1回送信 ⑤送信後に `git push origin --delete cloud/20261205-event-learning` で一時ブランチ削除 ⑥利用者が `database/start.cmd` で PC アプリを起動し直し（または `run_event_learning.cmd` を1回試し）、`data/event-learning/state.sqlite3` 生成と iPhone 閲覧ページ／共有カレンダーの表示を確認。
 
+
+### 2026-12-05 昼 Claude（Opus 5.5）：Gemini の一時ブランチ（イベント別自動学習）を取り込み、Codex の4コミットと一緒に正本へ送信
+
+- 依頼：利用者が Gemini の引き渡し手順（`cloud/20261205-event-learning`、`198fff0`、上の Gemini の節）を貼って依頼。PC 側の試験・共有記録・`tools/push_ci.py` での送信・一時ブランチの削除と、PCアプリの起動し直しでよいかの答え。
+- 基準：手元 `main` `14d9dec`（正本 `main` `53e727e` に Codex の未送信4コミット `270dae8`・`7ce02c2`・`208cc7b`・`14d9dec` が乗ったもの）。`database-ci` の `main` `5fb28c6` は正本 `main` の祖先。一時ブランチの分岐元は `94bca9c`。作業コピーに未コミットの変更は無かった。
+- **送る範囲**：Codex の4コミットは「利用者の指定で送信しない」と記録されていた（上の Codex の節）。手元 `main` を送ると一緒に出るので利用者に確かめ、答えは「Codexの4つも一緒に送る」。担当1の `AGENTS.md` の予定2行は Codex のコミットに入っていないので、確認待ちのまま。
+- **取り込み**：`77baddb`（`--no-ff` のマージ）。重なったのは `AI_COLLABORATION.md` の末尾だけ。Codex の12/5の2節を先、Gemini の節を後に置き、どちらの本文も変えていない（マージの差分は Gemini の節34行の追加だけ）。コードの重なりは無い。
+- **試験**：`cd database; TZ=JST-9 .venv/Scripts/python.exe -B -m unittest discover -s tests` → **1472件 OK**（493秒）。流す前に UTC差 +09:00 を実測した。JS・Flutter・画面試験は流していない（一時ブランチの変更は PC の Python・文書・バッチだけ。Codex の `7ce02c2`・`208cc7b` の JS 試験は、Codex の節のとおり Codex が手元で確認）。ビルド・公開をしないので全体ゲートは流していない。
+- `database/run_event_learning.cmd` は作業コピーで CRLF（`.gitattributes` の `*.cmd text eol=crlf`）。中身は `event_learning.py` を動かすだけで、`event_candidates.run(data_dir, sync=True)` と同じ処理（候補の書き出しと Google ドライブへの同期を含む）。
+- **PCアプリでの動き**：`app.py` は日次学習のあと（定期確認で動くとき・取り込み窓を閉じたとき、2380行目付近）と「共有用ファイルの更新」のあと（965行目付近）に `event_candidates.run` を呼び、そこから学習も動く。動いている PC アプリは古い `event_candidates` を読み込んだままなので、`database/start.cmd` の起動し直しが要る。
+- **気づいたこと（直していない）**：`run_event_learning.cmd`（`event_learning.py` の `main`）は `skip_sources` を渡さない。`_RUN_LOCK` は同じプロセスの中だけの排他。PCアプリの取り込み中・日次学習中に別のプロセスとして押すと、取り込み途中の店でも計算し（12/5 レビュー①の「取り込み中の店は計算し直さない」が効かない）、アプリと同時に `state.sqlite3`・候補ファイルへ書く恐れがある。利用者には、手で押すのは取り込みも日次学習も動いていないときだけ、と伝えた。PCアプリが日次学習のあとに自動で動かすので、タスクスケジューラへの登録は勧めていない。直すかどうかは担当（Gemini）と利用者が決める。
+- 対象サイトに接続していない。`journal.sqlite3`（`outcomes`・`decisions`）・前向き検証の途中成績は開いていない。PCアプリの起動し直し・実データでの初回実行・閲覧ページ／共有カレンダーでの表示は未確認（利用者の起動し直し待ち）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 別作業の未コミット変更を巻き込まない | 済 | 取り込み前の `git status --short` が空 |
+| Codex の未送信4コミットの扱い | 済（利用者の決定） | 「Codexの4つも一緒に送る」 |
+| 一時ブランチを `main` へ取り込む | 済 | `77baddb`、重なりは共有記録の末尾だけ（両方残した） |
+| PC 側の全試験 | 済 | 上のコマンドで 1472件 OK（493秒、+09:00） |
+| 正本 `main` へ1回で送信 | このコミットで送る | `python tools/push_ci.py`（結果は次の追記） |
+| 一時ブランチの削除 | 送信のあと | `git push origin --delete cloud/20261205-event-learning` |
+| 実データでの初回実行・画面の表示 | 未確認 | 利用者の起動し直し待ち |
