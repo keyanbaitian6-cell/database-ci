@@ -69,23 +69,43 @@ try {
     db.close();
   }, backup);
 
+  // Flutter の ListView は画面外の要素をアクセシビリティツリーから外す。
+  // 次のホイール操作は、そのツリーにスクロールが反映されてから送る。
+  function semanticsLayout(previous) {
+    const current = Array.from(document.querySelectorAll('flt-semantics[id]'), element => {
+      const {top, bottom} = element.getBoundingClientRect();
+      return `${element.id}:${Math.round(top)}:${Math.round(bottom)}`;
+    }).join('|');
+    return previous === undefined ? current : current !== previous;
+  }
+
   async function open(name, width) {
     await page.setViewportSize({width, height: 852});
     await page.goto(origin + prefix);
-    await page.locator('flt-glass-pane').waitFor({state: 'attached', timeout: 60000});
     const placeholder = page.locator('flt-semantics-placeholder');
-    if (await placeholder.count()) await placeholder.evaluate(element => element.click());
-    await page.getByText('database 閲覧', {exact: true}).waitFor({timeout: 60000});
-    const entry = page.getByRole('button', {name}).last();
-    await page.mouse.move(width / 2, 690);
+    const home = page.getByText('database 閲覧', {exact: true});
+    await placeholder.or(home).first().waitFor({state: 'attached', timeout: 60000});
+    await placeholder.evaluateAll(elements => elements[0]?.click());
+    await home.waitFor({timeout: 60000});
+    const entry = page.getByRole('button', {name, exact: true}).last();
+    // 一覧の左余白を指し、カードの内側でホイール操作を奪われないようにする。
+    await page.mouse.move(8, 690);
     for (let n = 0; n < 25; n++) {
-      const bounds = await entry.count() ? await entry.boundingBox() : null;
-      if (bounds && bounds.y >= 100 && bounds.y + bounds.height < 850) break;
-      await page.mouse.wheel(0, bounds && bounds.y < 100 ? -280 : 280);
-      await page.waitForTimeout(140);
+      const bounds = await entry.evaluateAll(([element]) => element?.getBoundingClientRect().toJSON());
+      if (bounds && bounds.height > 0 && bounds.top >= 100 && bounds.bottom < 850) {
+        await entry.click();
+        await page.getByText('データ表示', {exact: true}).waitFor();
+        return;
+      }
+      const before = await page.evaluate(semanticsLayout);
+      await page.mouse.wheel(0, bounds && bounds.top < 100 ? -280 : 280);
+      try {
+        await page.waitForFunction(semanticsLayout, before);
+      } catch (error) {
+        throw new Error(`${width}px の「${name}」を探す途中で、一覧のスクロールが止まりました`, {cause: error});
+      }
     }
-    await entry.click();
-    await page.getByText('データ表示', {exact: true}).waitFor();
+    assert.fail(`${width}px の一覧で「${name}」ボタンが表示されませんでした`);
   }
 
   async function checkColumns({width, rack, machine, title}) {
