@@ -9,12 +9,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
-from browser_import import NO_RACKS_PATTERN, _Bridge, no_racks_notice, recent_days
+from browser_import import NO_RACKS_PATTERN, _Bridge, no_racks_notice, recent_days, with_target_date
+from core import Store
 
 HOST = 'https://meruhenworld.pt.teramoba2.com/nagamachiminami'
 DAY = '2026-10-10'
+MISSING = 'SﾊｲﾊﾟｰﾗｯｼｭSLC8'
+
+
+def table_url(name):
+    return f'{HOST}/standlist_slot?kind_code=21&machine_name={quote(name)}'
 
 
 class NoRacksTests(unittest.TestCase):
@@ -23,7 +29,7 @@ class NoRacksTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.folder = Path(self.tmp.name)
         self.bridge = _Bridge(self.folder / 'test.db', self.folder, 'x')
-        self.machines = [dict(name=name, url=f'{HOST}/standlist_slot?kind_code=21&machine_name={name}', count=1)
+        self.machines = [dict(name=name, url=table_url(name), count=1)
                          for name in ('S武装神姫PF', 'SﾊｲﾊﾟｰﾗｯｼｭSLC8', 'S押忍!番長ZERO PC1')]
 
     def ask(self, **extra):
@@ -31,7 +37,8 @@ class NoRacksTests(unittest.TestCase):
         return json.loads(self.bridge.next_unimported_machine(json.dumps(payload)))
 
     def skip(self, **extra):
-        payload = {'store': 'nagamachiminami', 'day': DAY, 'machine': 'SﾊｲﾊﾟｰﾗｯｼｭSLC8', 'rack': None, **extra}
+        payload = {'store': 'nagamachiminami', 'day': DAY, 'machine': MISSING,
+                   'rack': None, 'url': table_url(MISSING), **extra}
         return json.loads(self.bridge.skip_machine_without_racks(json.dumps(payload, ensure_ascii=False)))
 
     def test_the_site_wording(self):
@@ -63,10 +70,60 @@ class NoRacksTests(unittest.TestCase):
         # 別の日は飛ばさない（その日のデータが無いだけ）。
         self.bridge.set_target_day(None, 'top')
         self.assertEqual(self.ask(day='2026-10-09')['machine'], 'SﾊｲﾊﾟｰﾗｯｼｭSLC8')
-        # 開き直せば（新しい画面）もう一度見る：サイトが一時的に空を返しただけなら取り込める。
+        # 別窓や再開後も、同じ営業日に空だったリンクは開かない。
         fresh = _Bridge(self.folder / 'test.db', self.folder, 'x')
         payload = dict(store='nagamachiminami', day=DAY, machines=self.machines)
-        self.assertEqual(json.loads(fresh.next_unimported_machine(json.dumps(payload)))['machine'], 'SﾊｲﾊﾟｰﾗｯｼｭSLC8')
+        self.assertEqual(json.loads(fresh.next_unimported_machine(payload))['machine'], 'S押忍!番長ZERO PC1')
+
+    def test_same_day_and_exact_link_only_across_auto_windows(self):
+        day, tomorrow = recent_days()[1], recent_days()[0]
+        observed_url = with_target_date(table_url(MISSING), day)
+        # 観測より先に開いた別窓と、停止後に開き直した窓の両方に効く。
+        peer = _Bridge(self.folder / 'test.db', self.folder, 'x')
+        self.skip(day=day, url=observed_url)
+        fresh = _Bridge(self.folder / 'test.db', self.folder, 'x')
+        same = dict(name=MISSING, url=table_url(MISSING), count=1)
+        other_link = dict(same, url=table_url('別の符号化') + '&pattern=2')
+        for bridge in (peer, fresh):
+            bridge.set_target_day(day, 'bottom')
+            request = dict(store='nagamachiminami', machines=[same])
+            seen = json.loads(bridge.next_unimported_machine(request))
+            self.assertEqual((seen['url'], seen['reason']), (None, 'all_done'))
+            self.assertIsNone(seen.get('capture_floor'))
+            alternative = json.loads(bridge.next_unimported_machine(dict(request, machines=[other_link, same])))
+            self.assertEqual(alternative['url'], with_target_date(other_link['url'], day))
+        fresh.set_target_day(tomorrow, 'top')
+        self.assertEqual(json.loads(fresh.next_unimported_machine(request))['url'],
+                         with_target_date(same['url'], tomorrow))
+        fresh.set_target_day(day, 'top')
+        other_store = dict(same, url=same['url'].replace('nagamachiminami', 'saiwaichou'))
+        self.assertEqual(json.loads(fresh.next_unimported_machine(dict(store='saiwaichou', machines=[other_store])))['url'],
+                         with_target_date(other_store['url'], day))
+        # 成功した保存履歴と同じ日付なしのリンクは、日付指定で失敗したリンクと別扱い。
+        fresh.set_target_day('', None)
+        self.assertEqual(json.loads(fresh.next_unimported_machine(dict(request, day=day)))['url'], same['url'])
+
+    def test_an_empty_table_link_does_not_hide_a_saved_rack_graph(self):
+        day = recent_days()[0]
+        detail = f'{HOST}/standgraph/?rack_no=863&target_date={day}'
+        db = Store(self.folder / 'test.db')
+        try:
+            db.save([dict(store='nagamachiminami', kind_code=21, day=day, machine=MISSING,
+                          rack=863, games=175, bb=10, rb=1, detail_url=detail)], log_candidates=False)
+        finally:
+            db.close()
+        self.skip(day=day)
+        self.bridge = _Bridge(self.folder / 'test.db', self.folder, 'x')
+        self.machines = [self.machines[1]]
+        for requested_day in (day, None):
+            result = self.ask(day=requested_day)
+            self.assertEqual((result['url'], result['reason']), (detail, 'graph'))
+
+    def test_undated_machine_list_does_not_reopen_an_empty_link(self):
+        day = recent_days()[0]
+        self.skip(day=day)
+        self.machines = [self.machines[1]]
+        self.assertEqual(self.ask(day=None)['reason'], 'all_done')
 
     def test_skipped_machine_is_kept_in_errors_log(self):
         # 2026-11-01：入れ替えの日に後から確かめられるよう、飛ばした機種を data/errors.log に残す。
@@ -83,12 +140,22 @@ class NoRacksTests(unittest.TestCase):
         self.assertEqual(self.ask()['reason'], 'all_done')
 
     def test_unknown_pages_are_not_skipped(self):
-        for bad in (dict(store='other'), dict(day='2026-02-30'), dict(day=None), dict(machine='')):
+        for bad in (dict(store='other'), dict(day='2026-02-30'), dict(day=None), dict(machine=''), dict(url=None),
+                    dict(url=with_target_date(table_url(MISSING), '2026-10-09')),
+                    dict(url=table_url(MISSING).replace('kind_code=21', 'kind_code=10')),
+                    dict(url=table_url(MISSING).replace('nagamachiminami', 'saiwaichou')),
+                    dict(url=table_url(MISSING).replace('standlist_slot', 'standgraph'))):
             result = self.skip(**bad)
             self.assertIsNone(result['url'], bad)
             self.assertIn('飛ばせませんでした', result['message'])
-        self.assertEqual(self.bridge._no_racks, set())
         self.assertEqual(json.loads(self.bridge.skip_machine_without_racks('x'))['url'], None)
+        self.assertFalse(self.bridge._shared_empty_tables.path.exists())
+
+    def test_late_observation_cannot_mark_a_page_after_navigation(self):
+        self.bridge._window = mock.Mock()
+        self.bridge._window.get_current_url.return_value = table_url('別機種')
+        self.assertIsNone(self.skip()['url'])
+        self.assertFalse(self.bridge._shared_empty_tables.path.exists())
 
     def test_manual_skip_continues_from_the_list_and_auto_does_not_set_manual_continuation(self):
         self.bridge._manual_continuation = False
@@ -102,7 +169,7 @@ class NoRacksTests(unittest.TestCase):
         """自動取り込み：確認（probe）が「台情報なし」なら保存せず、機種一覧へ戻る。"""
         self.bridge.set_auto_capture(True, 3.5)
         window = mock.Mock()
-        page = f'{HOST}/standlist_slot/?kind_code=21&machine_name=x&target_date={DAY}'
+        page = with_target_date(table_url(MISSING), DAY)
         window.get_current_url.return_value = page
         probe = dict(kind='no_racks', url=page, store='nagamachiminami', day=DAY,
                      machine='SﾊｲﾊﾟｰﾗｯｼｭSLC8', rack=None)
@@ -121,7 +188,6 @@ class NoRacksTests(unittest.TestCase):
         advance = [s for s in scripts if '__databaseAutoAdvance(' in s]
         self.assertEqual(len(advance), 1, scripts)
         self.assertIn('rack_info_kt', advance[0])
-        self.assertIn(('nagamachiminami', DAY, 'SﾊｲﾊﾟｰﾗｯｼｭSLC8'), self.bridge._no_racks)
         self.assertIn('この日は飛ばして', self.bridge.get_auto_capture()['message'])
 
 

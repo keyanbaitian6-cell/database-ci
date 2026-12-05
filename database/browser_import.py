@@ -19,9 +19,11 @@ from capture_card import CARD_JS, ready_script, wait_until_ready
 import json
 import os
 import re
+import sqlite3
 import threading
 import unicodedata
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, quote, urlparse
@@ -29,7 +31,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from auto_capture import AUTO_CAPTURE_JS, AutoCapture
 import error_log
 from file_io import atomic_writer, take_notice, write_notice
-from meruhen_bulk_registry import BulkRegistry
+from meruhen_bulk_registry import BulkRegistry, EmptyMachineTables
 from pscube_connection import BrowserConnection, install_webview2_handlers, present_connection_failure, reopen_page, retry_target
 
 from collector import HEADERS, HEADERS_NO_MAX_HOLD, HOST, parse_table
@@ -769,8 +771,7 @@ OVERLAY_JS = (
     # This only moves between pages; nothing is captured until the user
     # presses the capture button on the table page.
     "      if (data.machine && !data.direct && (data.reason === 'table' || data.reason === 'need_day')) {\n"
-    "        const key = s => String(s || '').normalize('NFKC').replace(/\\+/g, ' ').replace(/\\s+/g, '');\n"
-    "        const target = machineLinks().find(item => key(item.name) === key(data.machine));\n"
+    "        const target = machineLinks().find(item => item.url === data.url);\n"
     "        if (target && target.element) {\n"
     "          const el = target.element;\n"
     "          const clickable = el.tagName === 'A' ? el : (el.closest('tr') || el);\n"
@@ -881,7 +882,7 @@ OVERLAY_JS = (
     "    catch (e) { return true; }\n"
     "  };\n"
     "  const skipNoRacks = async () => {\n"
-    "    const data = JSON.parse(await window.pywebview.api.skip_machine_without_racks(JSON.stringify(pageIdentity())));\n"
+    "    const data = JSON.parse(await window.pywebview.api.skip_machine_without_racks(JSON.stringify({...pageIdentity(), url: location.href})));\n"
     "    status.textContent = data.message || '';\n"
     "    if (data.url) {\n"
     "      try { localStorage.setItem('database-last-status', data.message || ''); } catch (e) {}\n"
@@ -1110,6 +1111,20 @@ def machine_key(name):
     return re.sub(r'\s+', '', normalize_machine_name(name))
 
 
+def empty_table_link(url, store, day):
+    """空を確認した機種表の照合鍵。日付の有無や機種名の符号化が違うリンクは分ける。"""
+    if not isinstance(url, str) or not is_allowed_url(url):
+        return None
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if (parsed.path.rstrip('/') != f'/{store}/standlist_slot' or query.get('kind_code', ['21']) != ['21']
+            or query.get('target_date', [day]) != [day] or 'rack_no' in query
+            or not any(query.get('machine_name', []))):
+        return None
+    # URLそのものは保存しない。フラグメントはサイトに送られないので照合から除く。
+    return sha256(parsed._replace(fragment='').geturl().encode()).hexdigest()
+
+
 # ---- メルヘン2店舗の一括取り込み（2026-11-28 利用者「メルヘン2店舗を一括取り込み」） ----
 # 1回押すと「長町南・上 → 長町南・下 → 長町南・10機種目から → 幸町の同じ3つ」の順に6窓（1店舗3窓）を開き、窓ごとに普段の手順
 # （店の入口 → 1000円46枚スロット〔幸町はハイスロ〕の機種一覧 → 取り込み日を選ぶ → 上から／下から取り込む）を
@@ -1302,15 +1317,17 @@ class BulkStart:
                     continue
                 checked = report.get('checked_list')
                 if checked is not None:
-                    # 「台情報なし」は1窓の観測だけでは終了根拠にしない。同じ全一覧と除外の一致が必要。
+                    # 2窓がそれぞれ最新の全機種一覧を照合し、空だったリンクも同じと確認したときだけ使う。
                     if not isinstance(checked, dict):
                         continue
                     machines, empty = checked.get('machines'), checked.get('without_racks')
+                    links = checked.get('empty_links', [])
                     if not (isinstance(machines, list) and isinstance(empty, list) and empty
                             and all(isinstance(name, str) and name for name in machines + empty)
+                            and isinstance(links, list) and all(isinstance(link, str) and link for link in links)
                             and set(empty) < set(machines)):
                         continue
-                    key = (frozenset(machines), frozenset(empty))
+                    key = (frozenset(machines), frozenset(empty), frozenset(links))
                     first = partial.setdefault(key, (peer_id, cutoff))
                     if first[0] == peer_id:
                         continue
@@ -1710,11 +1727,8 @@ class _Bridge:
         self._overlay_ready = threading.Event()
         self._auto_display = None
         self._manual_continuation = True
-        # サイトが「該当する台情報が見つかりませんでした」と返した機種（店舗・日・機種）。
-        # この画面を開いている間だけ覚え、次の機種を探すときに飛ばす（開き直せばもう一度見る：
-        # サイトが一時的に空を返しただけなら、次は取り込める）。
-        self._no_racks = set()
-        self._no_racks_observed = {}
+        # 台帳への書き込みに失敗しても、自分の窓は先へ進める。
+        self._empty_tables = {}
         # 自動取り込みが機種一覧で「未取り込みなし」になったときの文。窓はこれを見て閉じる（close_when_finished）。
         self._completed = None
         self._completion_coverage = None
@@ -1729,6 +1743,7 @@ class _Bridge:
         import uuid
         self._signal_path = Path(tempfile.gettempdir()) / f'database-advance-{uuid.uuid4().hex}.json'
         self._layout_folder = Path(db_path).parent
+        self._shared_empty_tables = EmptyMachineTables(self._layout_folder / BULK_FOLDER)
         self._layout = layout or {'window': dict(DEFAULT_BROWSER_LAYOUT['window']),
                                   'overlay': dict(DEFAULT_BROWSER_LAYOUT['overlay'])}
 
@@ -1779,7 +1794,6 @@ class _Bridge:
                 self._fresh_since = datetime.now().astimezone()
                 self._completed = None
                 self._completion_coverage = None
-                self._no_racks_observed.clear()
                 self._saved_advances.clear()
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
@@ -2108,10 +2122,9 @@ class _Bridge:
                            else f"{int(payload['rack'])}番台の🌈を外しました。"}, ensure_ascii=False)
 
     def skip_machine_without_racks(self, raw):
-        """表示中の機種の表が「台情報なし」のとき、その日はこの機種を飛ばして機種一覧へ戻る。
+        """表示中の機種の表が「台情報なし」のとき、機種一覧へ戻る。
 
-        保存はしない。戻った機種一覧では、次の機種を探すときにこの機種を飛ばす
-        （手動のときは、この機種の次から探す）。"""
+        台データは保存しない。次の機種を探すときは、同じ店舗・営業日の同じ表だけを飛ばす。"""
         try:
             payload = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError):
@@ -2124,19 +2137,36 @@ class _Bridge:
             valid_day = isinstance(day, str) and date.fromisoformat(day).isoformat() == day
         except ValueError:
             valid_day = False
-        if store_path not in STORE_NAMES or not valid_day or not machine:
+        url = payload.get('url')
+        link = empty_table_link(url, store_path, day) if valid_day and store_path in STORE_NAMES else None
+        if not machine or link is None or payload.get('rack') is not None or self._target_day not in (None, day):
             return json.dumps({'url': None, 'message': '店舗・日付・機種名を特定できないため、飛ばせませんでした。'},
                               ensure_ascii=False)
-        skipped = (store_path, day, machine_key(machine))
-        self._no_racks.add(skipped)
-        if self._auto.state()['enabled'] and self._target_day == day:
-            self._no_racks_observed[skipped] = datetime.now().astimezone().timestamp()
+        if self._window is not None and not same_page_url(self._window.get_current_url(), url):
+            return json.dumps({'url': None, 'message': 'ページが切り替わったため、台情報なしの記録を見送りました。'},
+                              ensure_ascii=False)
+        skipped = (store_path, day, link)
+        observed_at = datetime.now().astimezone().timestamp()
+        self._empty_tables[skipped] = observed_at
+        try:
+            self._shared_empty_tables.remember(*skipped, observed_at)
+        except (OSError, sqlite3.Error) as error:
+            error_log.record(self._layout_folder, 'meruhen.no_racks.write', error)
         # 手動のときは、戻った一覧で次の機種を探す（表を保存したあとと同じ）。
         self._manual_continuation = not self._auto.state()['enabled']
         # 入れ替えの日に後から確かめられるよう、飛ばした機種を残す（2026-10-11の「台情報なし」）。
         error_log.note(self._layout_folder, 'meruhen.no_racks', f'{STORE_NAMES[store_path]}：{no_racks_notice(day, machine)}')
         return json.dumps({'url': machine_list_url(store_path, day, after=machine),
                            'message': no_racks_notice(day, machine)}, ensure_ascii=False)
+
+    def _known_empty_tables(self, store, day):
+        local = {link: observed_at for (location, skipped_day, link), observed_at in self._empty_tables.copy().items()
+                 if location == store and skipped_day == day}
+        try:
+            return self._shared_empty_tables.for_day(store, day) | local
+        except (OSError, sqlite3.Error) as error:
+            error_log.record(self._layout_folder, 'meruhen.no_racks.read', error)
+            return local
 
     def next_unimported_machine(self, raw):
         """`_next_unimported_machine` の結果を返す。自動取り込みが機種一覧で「未取り込みなし」になったら、
@@ -2256,9 +2286,11 @@ class _Bridge:
         if not day:
             # 日付を確かめるために開く機種も、今日まだ済んでいない機種を優先する
             # （開いた先でそのまま表を取り込めるように）。
+            today = today_iso()
+            known_empty = self._known_empty_tables(store_path, today)
             db = Store(self._db_path, timeout=MERUHEN_DB_WAIT)
             try:
-                today_progress = machine_progress(db, store_path, today_iso())
+                today_progress = machine_progress(db, store_path, today)
             finally:
                 db.close()
 
@@ -2266,20 +2298,21 @@ class _Bridge:
                 done_total = today_progress.get(re.sub(r'\s+', '', name))
                 return done_total is not None and (self._tables_only or done_total[0] >= done_total[1])
             candidates = []
+            has_empty = False
             for raw_machine in raw_machines:
                 if not isinstance(raw_machine, dict):
                     continue
                 url = listed_url(raw_machine.get('url'))
                 name = normalize_machine_name(raw_machine.get('name'))
                 if url and name and not is_excluded_machine(store_path, name):
-                    candidates.append((url, name))
+                    if empty_table_link(url, store_path, today) in known_empty:
+                        has_empty = True
+                    else:
+                        candidates.append((url, name))
             # 「下から取り込む」なら、日付を確かめるために開く最初の機種も一覧の下から選ぶ
             # （以前はここだけ向きを見ず、最初の1機種が必ず一覧の上になっていた。2026-10-04）。
             # 並びは raw_machines を向きに直した時点で済んでいる。
-            skipped_today = {key for location, skipped_day, key in self._no_racks
-                             if location == store_path and skipped_day == today_iso()}
-            # 安定ソート：未済が先。台情報が無かった機種は後へ。
-            candidates.sort(key=lambda item: (machine_key(item[1]) in skipped_today, done_today(item[1])))
+            candidates.sort(key=lambda item: done_today(item[1]))
             if candidates:
                 url, name = candidates[0]
                 return json.dumps({
@@ -2290,7 +2323,10 @@ class _Bridge:
                 }, ensure_ascii=False)
             if only_excluded:
                 return all_done_message
-            return json.dumps({'url': None, 'message': '機種一覧が表示されるのを待ってから、もう一度押してください。（しばらく待っても表示されない場合は、ページを再読み込みしてください）'}, ensure_ascii=False)
+            if not has_empty:
+                return json.dumps({'url': None, 'message': '機種一覧が表示されるのを待ってから、もう一度押してください。（しばらく待っても表示されない場合は、ページを再読み込みしてください）'}, ensure_ascii=False)
+            # 今日の空の表を開かず、保存済みの台リンクに未取得グラフがないかを確かめる。
+            day = today
 
         machines = []
         for raw_machine in raw_machines:
@@ -2312,6 +2348,11 @@ class _Bridge:
             if only_excluded:
                 return all_done_message
             return json.dumps({'url': None, 'message': '機種一覧が表示されるのを待ってから、もう一度押してください。（しばらく待っても表示されない場合は、ページを再読み込みしてください）'}, ensure_ascii=False)
+
+        known_empty = self._known_empty_tables(store_path, day)
+        for machine in machines:
+            machine['table_url'] = with_target_date(machine['url'], day) if direct else machine['url']
+            machine['table_link'] = empty_table_link(machine['table_url'], store_path, day)
 
         db = Store(self._db_path, timeout=MERUHEN_DB_WAIT)
         try:
@@ -2352,15 +2393,18 @@ class _Bridge:
                     message = '未取り込みの表はありません。'
                 # 数秒遅く起動した窓にも、実際の保存時刻がその窓の基準を満たす場合は完了を伝えられる。
                 names = {machine_key(machine['name']) for machine in machines}
-                empty = {key for key in names if (store_path, day, key) in self._no_racks}
+                empty = names - set(progress) - {machine_key(machine['name']) for machine in machines
+                                                 if machine['table_link'] not in known_empty}
                 captured = names - empty
-                observed = [self._no_racks_observed.get((store_path, day, key)) for key in empty]
-                # リンクのないグラフ、時刻不明、以前の取り込みで飛ばしただけの機種は証明に含めない。
-                verified = not self._tables_only and captured and None not in observed and all(
+                empty_links = {machine['table_link'] for machine in machines if machine_key(machine['name']) in empty}
+                observed = [known_empty[link] for link in empty_links]
+                # 台帳は観測時刻も共有する。古い観測を根拠に別窓の取り込みを閉じない。
+                verified = not self._tables_only and captured and all(at >= cutoff for at in observed) and all(
                     key in last_capture and key in progress and progress[key][0] == progress[key][1]
                     for key in captured)
                 capture_floor = min([last_capture[key] for key in captured] + observed) if verified else None
-                checked_list = dict(machines=sorted(names), without_racks=sorted(empty)) if verified and empty else None
+                checked_list = (dict(machines=sorted(names), without_racks=sorted(empty), empty_links=sorted(empty_links))
+                                if verified and empty else None)
                 if checked_list:
                     message = '取得できる機種・グラフの照合が済みました。台情報がない機種：' + '、'.join(sorted(empty)) + '。'
                 return json.dumps({'url': None, 'reason': 'all_done', 'message': message,
@@ -2372,16 +2416,15 @@ class _Bridge:
                 # どこにあっても先に選んでいたため、下から始めても、上に取りかけの機種があると、
                 # 下の機種の次にいきなり上へ飛んでいた。
                 for machine in candidates:
-                    key = re.sub(r'\s+', '', normalize_machine_name(machine['name']))
-                    if (store_path, day, key) in self._no_racks:
-                        continue   # その日はサイトに台情報が無かった機種
+                    key = machine_key(machine['name'])
+                    table_empty = machine['table_link'] in known_empty
                     done_total = progress.get(key)
                     old = done_total is not None and stale(key)
                     if not self._tables_only and done_total is not None and done_total[0] < done_total[1] and not old:
                         rack_scope = _clean_rack_scope(machine.get('rack_scope'))
                         known_racks = {int(row['rack']) for row in db.rows(day, machine['name'], store_path)}
-                        if rack_scope is None or not set(rack_scope).issubset(known_racks):
-                            return json.dumps({'url': with_target_date(machine['url'], day) if direct else machine['url'],
+                        if not table_empty and (rack_scope is None or not set(rack_scope).issubset(known_racks)):
+                            return json.dumps({'url': machine['table_url'],
                                                'machine': machine['name'], 'reason': 'table', 'direct': direct,
                                                'message': with_unlinked_note(
                                                    f'{machine["name"]}の現在の一覧を取り込んで、対象台を確認します。', prefix)},
@@ -2397,11 +2440,11 @@ class _Bridge:
                             unlinked_skips[key] = (machine['name'], step['unlinked_racks'],
                                                    step['out_of_scope_racks'])
                             continue
-                        if step['kind'] == 'machine_done':
+                        if step['kind'] == 'machine_done' or table_empty:
                             continue
                         # A saved row without a link is left ungraphed; current table scopes
                         # determine which rack numbers are eligible for this session.
-                        return json.dumps({'url': with_target_date(machine['url'], day) if direct else machine['url'],
+                        return json.dumps({'url': machine['table_url'],
                                            'machine': machine['name'], 'reason': 'table', 'direct': direct,
                                            'message': with_unlinked_note(
                                                f"{machine['name']}の現在の一覧を取り込んで、未取得グラフを続けます。", prefix)},
@@ -2412,14 +2455,14 @@ class _Bridge:
                     # 「少ない」を台数変更として扱うと同じ機種へ戻し続けてしまう。
                     changed = (done_total is not None and machine['count'] is not None and
                                machine['count'] > done_total[1])
-                    if done_total is None or changed or old:
+                    if not table_empty and (done_total is None or changed or old):
                         message = (f"{machine['name']}は設置台数が変わっています。現在の表を取り込んでください。"
                                    if changed else
                                    f"{machine['name']}は前に取った表のままです。現在の表を取り込み直してください"
                                    + ("（グラフは省略します）。" if self._tables_only else "（数値が変わった台だけグラフも取り直します）。")
                                    if old else
                                    f"{machine['name']}は未取込です。現在の表を取り込んでください。")
-                        return json.dumps({'url': with_target_date(machine['url'], day) if direct else machine['url'],
+                        return json.dumps({'url': machine['table_url'],
                                            'machine': machine['name'], 'reason': 'table', 'direct': direct,
                                            'message': with_unlinked_note(message, prefix)},
                                           ensure_ascii=False)

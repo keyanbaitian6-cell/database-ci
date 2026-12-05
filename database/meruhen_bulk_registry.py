@@ -208,3 +208,28 @@ class BulkRegistry:
                 db.execute('DELETE FROM windows WHERE window_id=?', (window_id,))
             remaining = db.execute('SELECT 1 FROM windows LIMIT 1').fetchone() is not None
             return row is not None, remaining
+
+
+class EmptyMachineTables:
+    """台情報が空だったリンクを共有する。窓の起動・終了用台帳とはDBを分ける。"""
+
+    def __init__(self, folder):
+        self.path = Path(folder) / 'empty-tables.sqlite3'
+
+    def remember(self, store, day, link, observed_at):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+            db.execute('''CREATE TABLE IF NOT EXISTS empty_tables (
+                store TEXT NOT NULL, day TEXT NOT NULL, link TEXT NOT NULL, observed_at REAL NOT NULL,
+                PRIMARY KEY (store, day, link))''')
+            db.execute('''INSERT INTO empty_tables VALUES (?, ?, ?, ?)
+                ON CONFLICT(store, day, link) DO UPDATE SET observed_at=MAX(observed_at, excluded.observed_at)''',
+                       (store, day, link, observed_at))
+
+    def for_day(self, store, day):
+        if not self.path.exists():
+            return {}
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='empty_tables'").fetchone() is None:
+                return {}
+            return dict(db.execute('SELECT link, observed_at FROM empty_tables WHERE store=? AND day=?', (store, day)))

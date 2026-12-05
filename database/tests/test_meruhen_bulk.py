@@ -10,6 +10,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 import browser_import as bi
 import forward_validation
@@ -360,14 +361,17 @@ class BulkStartTests(unittest.TestCase):
     def test_skips_and_unknown_capture_time_cannot_certify_peer_completion(self):
         bridge = bi._Bridge(Path(self.tmp.name) / 'db.sqlite3', Path(self.tmp.name), __file__)
         bridge.set_auto_capture(True, 3.5, DAY, 'top')
-        machine = {'name': '甲', 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')}
+        machine = {'name': '甲', 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')
+                   + '&machine_name=' + quote('甲')}
         payload = {'store': 'saiwaichou', 'machines': [machine], 'auto': True}
-        for skipped in (True, False):
+        for skipped in (False, True):
             with self.subTest(skipped=skipped):
-                bridge._no_racks = {('saiwaichou', DAY, '甲')} if skipped else set()
-                times = {'甲': bridge._fresh_since.timestamp()} if skipped else {}
-                with mock.patch.object(bi, 'machine_progress', return_value={'甲': (1, 1)}), \
-                        mock.patch.object(bi, 'machine_last_capture', return_value=times):
+                if skipped:
+                    url = bi.with_target_date(machine['url'], DAY)
+                    bridge._shared_empty_tables.remember('saiwaichou', DAY, bi.empty_table_link(url, 'saiwaichou', DAY),
+                                                         bridge._fresh_since.timestamp())
+                with mock.patch.object(bi, 'machine_progress', return_value={} if skipped else {'甲': (1, 1)}), \
+                        mock.patch.object(bi, 'machine_last_capture', return_value={}):
                     answer = json.loads(bridge._next_unimported_machine(payload))
                 self.assertEqual(answer['reason'], 'all_done')
                 self.assertIsNone(answer.get('capture_floor'))
@@ -382,7 +386,7 @@ class BulkStartTests(unittest.TestCase):
         second = bi.BulkStart('saiwaichou', DAY, 'tenth', self.status.with_name('b.json'))
         cutoff = bi.stale_capture_cutoff(DAY, bridge._fresh_since)
         page = FakeWindow('about:blank')
-        scope = dict(machines=['甲', '乙'], without_racks=['乙'])
+        scope = dict(machines=['甲', '乙'], without_racks=['乙'], empty_links=['乙のリンク'])
         first.report('done', '完了', cutoff, scope)
         starter.step(bridge, page)
         self.assertIsNone(bridge._completed)
@@ -390,6 +394,9 @@ class BulkStartTests(unittest.TestCase):
         starter.step(bridge, page)
         self.assertIsNone(bridge._completed)
         second.report('done', '完了', cutoff - 1, scope)
+        starter.step(bridge, page)
+        self.assertIsNone(bridge._completed)
+        second.report('done', '完了', cutoff, dict(scope, empty_links=['乙の別リンク']))
         starter.step(bridge, page)
         self.assertIsNone(bridge._completed)
         second.report('done', '完了', cutoff, scope)
@@ -408,13 +415,16 @@ class BulkStartTests(unittest.TestCase):
             db.close()
         bridge = bi._Bridge(folder / 'db.sqlite3', folder, __file__)
         bridge.set_auto_capture(True, 3.5, DAY, 'top')
-        bridge.skip_machine_without_racks(dict(store='saiwaichou', day=DAY, machine='乙'))
-        machines = [{'name': name, 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')}
+        machines = [{'name': name, 'count': 1, 'url': LIST['saiwaichou'].replace('rack_info_kt', 'standlist_slot')
+                     + '&machine_name=' + quote(name)}
                     for name in ('甲', '乙')]
+        empty_url = bi.with_target_date(machines[1]['url'], DAY)
+        bridge.skip_machine_without_racks(dict(store='saiwaichou', day=DAY, machine='乙', url=empty_url))
         result = json.loads(bridge.next_unimported_machine(dict(store='saiwaichou', machines=machines, auto=True)))
         self.assertEqual(result['reason'], 'all_done')
         self.assertIsNotNone(result['capture_floor'])
-        self.assertEqual(result['checked_list'], dict(machines=['乙', '甲'], without_racks=['乙']))
+        self.assertEqual(result['checked_list'], dict(machines=['乙', '甲'], without_racks=['乙'],
+                                                     empty_links=[bi.empty_table_link(empty_url, 'saiwaichou', DAY)]))
 
     def test_missing_graph_without_link_is_local_completion_only(self):
         from core import Store

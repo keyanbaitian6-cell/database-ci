@@ -22,6 +22,8 @@ const browser = await chromium.launch({headless: true, executablePath: process.e
 try {
   const page = await browser.newPage({viewport: {width: 900, height: 850}});
   const errors = [];
+  const skipped = [];
+  await page.exposeFunction('recordSkippedTable', payload => { skipped.push(payload); });
   page.on('pageerror', e => errors.push(e.message));
   let content = empty;
   await page.route('**/*', route => route.fulfill({status: 200, contentType: 'text/html; charset=utf-8',
@@ -29,7 +31,6 @@ try {
   const open = async (url, auto, tablesOnly=false) => {
     await page.goto(url);
     await page.evaluate(({auto,tablesOnly}) => {
-      window.__skipped = null;
       window.pywebview = {api: {
         retry_page: async () => {}, progress: async () => JSON.stringify({text: ''}),
         machine_status: async () => JSON.stringify({status: []}), save_overlay_layout: async () => true,
@@ -37,8 +38,13 @@ try {
           days: [], target_day: '2026-10-10', direction: 'bottom', manual_continuation: false,tables_only:tablesOnly}),
         submit_table: async () => { window.__submitted = true; },
         next_ungraphed_rack: async () => JSON.stringify({url:'https://meruhenworld.pt.teramoba2.com/nagamachiminami/rack_info_kt/?kind_code=21',reason:'tables_only',message:'表だけ取り込みます。'}),
+        next_unimported_machine: async raw => {
+          const {machines} = JSON.parse(raw);
+          const candidate = machines.find(({url}) => url.endsWith('pattern=alternate'));
+          return JSON.stringify({url: candidate.url, machine: candidate.name, reason: 'table', direct: false});
+        },
         skip_machine_without_racks: async raw => {
-          window.__skipped = JSON.parse(raw);
+          await window.recordSkippedTable(JSON.parse(raw));
           return JSON.stringify({url: 'https://meruhenworld.pt.teramoba2.com/nagamachiminami/rack_info_kt/?kind_code=21#database_next_machine=1&database_day=2026-10-10',
             message: '10/10のSﾊｲﾊﾟｰﾗｯｼｭSLC8は、サイトに台情報がありません（該当する台情報が見つかりませんでした）。この日は飛ばして、次の機種へ進みます。'});
         },
@@ -53,6 +59,7 @@ try {
   const probe = await page.evaluate(() => window.__databaseAutoProbe());
   assert.equal(probe.kind, 'no_racks');
   assert.deepEqual([probe.store, probe.day, probe.machine], ['nagamachiminami', '2026-10-10', 'SﾊｲﾊﾟｰﾗｯｼｭSLC8']);
+  assert.equal(probe.url, tableUrl('2026-10-10'));
 
   // 手動：「この画面を取り込む」で、送らずに飛ばして機種一覧へ。
   await open(tableUrl('2026-10-10'), false);
@@ -60,8 +67,23 @@ try {
   await capture.evaluate(button => { button.disabled = false; });
   await Promise.all([page.waitForURL(/rack_info_kt/), capture.click()]);
   assert.match(page.url(), /database_next_machine=1/);
+  assert.deepEqual(skipped.map(({url}) => url), [tableUrl('2026-10-10')]);
+
+  // 同名の先頭リンクが空でも、PCが選んだ別リンクの行を押す。
+  const observed = tableUrl('2026-10-10');
+  const alternate = observed + '&pattern=alternate';
+  content = `<p><a href="${observed}">同じ機種</a><a href="${alternate}">同じ機種</a></p>`;
+  await open(`${HOST}/nagamachiminami/rack_info_kt/?kind_code=21`, false);
+  const navigations = [];
+  const observeNavigation = request => { if (request.isNavigationRequest()) navigations.push(request.url()); };
+  page.on('request', observeNavigation);
+  await capture.evaluate(button => { button.disabled = false; });
+  await Promise.all([page.waitForURL(alternate, {timeout: 8000}), capture.click()]);
+  page.off('request', observeNavigation);
+  assert.deepEqual(navigations, [alternate]);
 
   // 日付の分からないページ（URLに target_date が無い）は飛ばさない（これまでどおり表の読み取りエラー）。
+  content = empty;
   await open(tableUrl(null), true);
   const unknown = await page.evaluate(() => window.__databaseAutoProbe());
   assert.notEqual(unknown.kind, 'no_racks');
