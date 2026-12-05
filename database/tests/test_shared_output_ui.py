@@ -97,4 +97,10 @@ class SharedOutputUiTests(unittest.TestCase):
                 for w in workers:
                     w.finish()
                     if w.thread: w.thread.join(4)
+                # 共有用ファイルの更新のあと、PCアプリはイベント別候補を裏で書き出す（スレッド名 event-candidates）。
+                # 一時フォルダを消す前に終わりを待つ（2026-12-05。イベント別自動学習が入って書き出しが長くなり、
+                # CI の Windows で開いたままの data/event-learning/state.sqlite3 を消せずに落ちた。実行 47473937251）。
+                for thread in threading.enumerate():
+                    if thread.name == 'event-candidates':
+                        thread.join(60)
                 for root in roots: root.destroy()

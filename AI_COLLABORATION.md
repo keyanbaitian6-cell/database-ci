@@ -1291,3 +1291,20 @@
 | PC全試験 | 1件失敗（今回の変更以外） | 1496件中 `test_daily_status` 1件。原因は `9b54423` の `app.py` の行 |
 | 実データでバッチを押す | 未確認 | PCアプリの起動し直しのあと |
 | 正本への送信 | 未実施 | `3151982` の試験の失敗の扱いを利用者に確かめる |
+
+### 2026-12-05 午後 Claude（Opus 5.5）：昼の送信の CI（Windows・UTC）が落ちた原因と、試験の後片づけの直し
+
+- 昼に送った `6ed4aa3` の CI [47473937251](https://github.com/imakurudev-eng/database/actions/runs/47473937251)：`full`・`pc (ubuntu-latest, UTC)` は成功、**`pc (windows-latest, UTC)` が失敗**（1472件中、エラー1・失敗1）。再実行はしていない。
+- 落ちたのは `test_shared_output_ui`（`PermissionError: [WinError 32]`、一時フォルダの `data/event-learning/state.sqlite3` を消せない）と、それを別プロセスで流し直す `test_tk_threads`。
+- 原因：この試験は「共有用ファイルを更新」を2回押す。PCアプリはそのたびにイベント別候補を裏で書き出す（`app.py` の `_export_event_candidates`、スレッド名 `event-candidates`）が、試験はその終わりを待たずに一時フォルダを消していた。Gemini の段階1〜3（`198fff0`）で書き出しが学習を含んで長くなり、遅い CI の Windows で、開いたままの `state.sqlite3` と後片づけがぶつかった。手元（速い）では日本時間の全試験も通っていた。PCアプリ本体の不具合ではない（本番はデータフォルダを消さない）。
+- 再現：書き出しを2秒遅らせて（データフォルダのファイルを開いたまま待つ）この試験を流す一時スクリプト（作業フォルダの外。コミットしていない）で、`TZ=UTC` で同じ `WinError 32` が出ることを確かめた。
+- 直し：`database/tests/test_shared_output_ui.py` の後片づけで、一時フォルダを消す前に `event-candidates` のスレッドの終わりを待つ（最大60秒）。試験の確かめる中身は変えていない。
+- 確認（`cd database`）：遅らせた条件で 1件 OK（4.3秒）。通常の `tests.test_shared_output_ui` は `TZ=UTC`・`TZ=JST-9` とも OK。`-m unittest discover -s tests -p test_tk_threads.py` は `TZ=UTC` で3件 OK（87秒）。PCアプリを動かすほかの試験で、この書き出しを動かすものは無かった（`共有用ファイルを更新`・`reexport_shared` を押す試験はこれだけ）。
+- 送信していない（上の節と同じ理由）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 失敗の原因を、再実行せずに調べる | 済 | `gh run view --log-failed`、遅らせた条件での再現 |
+| 合格させるために試験を弱めない | 済 | 後片づけで待つだけ。確かめる中身は同じ |
+| 直したことの確認 | 済 | 遅らせた条件・UTC・日本時間・`test_tk_threads`（UTC） |
+| CI での確認 | 未確認 | 次の送信の CI |
