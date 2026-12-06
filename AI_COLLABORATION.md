@@ -1574,3 +1574,10 @@
 | 全体ゲート | 済（pc-tests は直したあと全体を流し直し） | 112/113 OK、PC 1,522件 OK |
 | サイトへのアクセスが増えない | 済 | 記録と `netstat`・`tasklist` だけ |
 | 実際の取り込みで記録が出る | 未確認 | PCアプリを起動し直したあとの晩の `meruhen-browser.log`・`ports.log` |
+
+### 2026-12-06 朝：A・B の送信後の点検（Claude、利用者「他には問題なさそう？」）
+
+- 正本の CI はどれも成功（GitHub の実行一覧で確認）：`98a4e7a`（A・B）[47579677321](https://github.com/imakurudev-eng/database/actions/runs/47579677321)、`b756c4d` [47572833726](https://github.com/imakurudev-eng/database/actions/runs/47572833726)、`4d18e57` [47536903001](https://github.com/imakurudev-eng/database/actions/runs/47536903001)。上の各節の「CI 未確認」はこれで確定。
+- `98a4e7a` の差分を読み直した。強制終了の経路は無く（`meruhen_bulk.py`・`browser_import.py`・`app.py` に terminate・kill・`os._exit` が無い）、「予期せず終了」の取り違えは起きない。一括取り込みの窓も `capture_tracker` に入るので、ポートの見張りは一括取り込みの間も動く。表示部分が落ちたときの止め方は、通信エラーのとき（`connection.failure`）と同じ形。
+- 12/5分（12/6 0時台）：メルヘンは幸町・上と長町南・下が「未取り込みの機種・グラフはありません」で完了（認証待ちのまま閉じた4窓の分も、この2窓で埋まった）。`errors.log` の 12/6 は `meruhen.save.graph`・`meruhen.save.table` が1件ずつで、11/27（16件）・12/4（10件）より少なく、いつもの一時的なもの。P-STATION の4窓は 0:11 までに自動で終わり、読み込みの失敗は0件。
+- `data/logs/meruhen-browser.log`・`ports.log` はまだ無い＝PCアプリは起動し直していない（07:10 時点の data フォルダ）。利用者が `database/start.cmd` で起動し直した晩から記録が出る。
