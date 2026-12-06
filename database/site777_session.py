@@ -1294,25 +1294,38 @@ class Session(Bridge):
                                  '（その日の23:30より前）。取り込むときはカードの確認から（23:30以降に取り込み直すと置き換わります）。')
             if source.day_from_label(payload.get('selected_md'), table_at) != self._day:
                 return {'action': {'type': 'link', 'url': days[self._day]['url']}}
-            rows = source.table_records(payload, self._day, table_at)
+            # データのない台（累計ゲームに数字が無い。入れ替え直後の機種など）は止まらずに飛ばす（2026-12-07 利用者）。
+            absent = []
+            rows = source.table_records(payload, self._day, table_at, absent)
             model = payload['model_id']
             occupied = self._occupied()
+            if absent:
+                # 表の読み方（0・「--」などの出方）を後から確かめるために、データのない行の表示を1行だけ残す。
+                games_at = [source.HEADERS.get(h) for h in payload['headers']].index('games')
+                sample = next(('|'.join(row)[:80] for row in payload['rows']
+                               if not any(c.isdigit() for c in row[games_at])), None)
+                self._log.write('racks_without_data', day=self._day, model=model, machine=payload.get('machine'),
+                                racks=sorted(absent), total=payload.get('count'), shown=sample)
             # 500G未満（0Gを含む）の台は取り込まない（2026-11-10 利用者）。グラフも読まない。すでに保存してある台は消さない。
+            # データのない台も同じ扱い（取り込まず、確定した日は済みに数えて、その機種を毎回開き直さない）。
             low = [r['rack'] for r in rows if r['games'] < MIN_SAVED_GAMES]
-            if self._remember_low(model, low, table_at):
+            if self._remember_low(model, low + absent, table_at):
                 self._own_saves += 1
             wanted = [r for r in rows if r['rack'] not in occupied and r['games'] >= MIN_SAVED_GAMES]
             skipped = f'（{MIN_SAVED_GAMES}G未満の{len(low)}台は取り込まず）' if low else ''
+            if absent and rows:
+                skipped += f'（データのない{len(absent)}台は取り込まず）'
             if not wanted:
                 self._done.add(model)
                 self._kept += len(rows) - len(low)
-                self._status = f'{payload["machine"]}：{len(rows) - len(low)}台は既存の記録を保持しました{skipped}。'
+                self._status = (f'{payload["machine"]}：{len(absent)}台すべてデータがないため飛ばしました。' if not rows
+                                else f'{payload["machine"]}：{len(rows) - len(low)}台は既存の記録を保持しました{skipped}。')
                 return self._next(payload.get('index_url'))
             digest = self._save_source(payload)
             old = self._read_job(model)
             self._job = {'table': payload, 'table_at': table_at.isoformat(timespec='seconds'),
-                         'rows': wanted, 'all_racks': [r['rack'] for r in rows],
-                         'all_my': {str(r['rack']): r['my'] for r in rows},
+                         'rows': wanted, 'all_racks': [r['rack'] for r in rows] + absent,
+                         'all_my': {**{str(r['rack']): r['my'] for r in rows}, **{str(rack): None for rack in absent}},
                          'graphs': old.get('graphs', {}) if old.get('table_sha') == digest else {},
                          'pages': old.get('pages', []) if old.get('table_sha') == digest else [], 'table_sha': digest,
                          'no_graph': old.get('no_graph', []) if old.get('table_sha') == digest else []}

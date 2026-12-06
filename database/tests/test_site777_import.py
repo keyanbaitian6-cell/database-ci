@@ -43,6 +43,28 @@ class ImportTest(unittest.TestCase):
         missing['rows'][1][5]='--'
         self.assertIsNone(capture.table_records(missing,'2026-11-06',NOW)[1]['my'])
 
+    def test_rows_without_data_are_listed_apart_only_when_the_caller_asks(self):
+        # 2026-12-07：累計ゲームに数字が無い台（BB・RB・最高出玉・ARTも数字なしか0だけ）は、受け取る側が望んだときだけ
+        # 別に数える。望まないとき（absent を渡さない）は、今までどおり止める。
+        table=self.table()
+        table['rows'][1]=['','102','','-','--','0','--']
+        with self.assertRaises(ValueError):
+            capture.table_records(table,'2026-11-06',NOW)
+        absent=[]
+        rows=capture.table_records(table,'2026-11-06',NOW,absent)
+        self.assertEqual(([r['rack'] for r in rows],absent),([101],[102]))
+        # 数字のある別の列があるなら、データなしとは見なさない（表示の崩れかもしれない）。
+        for broken in (['','102','--','1','0','0','0'],['','102','','0','0','5','--'],['','102','','0','0','0','2']):
+            table['rows'][1]=broken
+            with self.assertRaises(ValueError) as caught:
+                capture.table_records(table,'2026-11-06',NOW,[])
+            self.assertIn('[診断] 表示：',str(caught.exception))
+        # 台番号が読めない・重複する行は、データがなくても止める。
+        for rack in ('','x','0','101'):
+            table['rows'][1]=['',rack,'','','','','--']
+            with self.assertRaises(ValueError):
+                capture.table_records(table,'2026-11-06',NOW,[])
+
     def test_bad_scope_or_incomplete_table_is_not_accepted(self):
         for change in ({'selected_md': '11/5'}, {'count': 3},
                        {'headers': ['', '台番', '累計ゲーム', 'BB回数', 'RB回数', '合成確率', 'ART回数']}):

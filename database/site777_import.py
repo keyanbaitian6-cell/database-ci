@@ -77,8 +77,23 @@ def day_from_label(label, now=None):
     return choices[0]
 
 
-def table_records(payload, target_day, now=None):
-    """表示中の全台表を検証する。未知のBB/RB/G数では保存せず、ART/MY欠損は保持。"""
+def _without_data(row, columns):
+    """その日のデータがない台の行か（2026-12-07 利用者「データが全くない機種がかなり多く、取り込みが全く進まない。
+    こういうデータがない場合飛ばして行える仕組みにして」。入れ替え直後の機種などで、表に台番だけが出て
+    累計ゲームに数字が無く、取り込みが「gamesの数値が不明または不正です」で止まり続けた）。
+    累計ゲームに数字が1つも無く、BB・RB・最高出玉・ARTも「数字なし」か「0」だけの行。BB・RB などに1以上の数字が
+    あるのに累計ゲームだけ読めない行は、表示の崩れかもしれないので、今までどおり止める。"""
+    games = row[columns.index('games')]
+    if not isinstance(games, str) or re.search(r'\d', games):
+        return False
+    return all(isinstance(cell, str) and (not re.search(r'\d', cell) or cell.strip() == '0')
+               for cell, key in zip(row, columns) if key in ('bb', 'rb', 'my', 'at_art'))
+
+
+def table_records(payload, target_day, now=None, absent=None):
+    """表示中の全台表を検証する。未知のBB/RB/G数では保存せず、ART/MY欠損は保持。
+    absent：リストを渡すと、データのない台（_without_data）を止めずに、その台番号をこのリストへ足す
+    （返す一覧には入れない）。渡さないときは、今までどおりデータのない台でも止める。"""
     url = source_url(payload.get('url'), 'table')
     if day_from_label(payload.get('selected_md'), now) != target_day:
         raise ValueError('取り込み日と画面の日付が違います。保存しませんでした。')
@@ -95,8 +110,20 @@ def table_records(payload, target_day, now=None):
     for row in rows:
         if not isinstance(row, list) or len(row) != len(columns):
             raise ValueError('表の列数が一致しません。')
-        record = {key: _integer(row[i], key, key in ('my', 'at_art'))
-                  for i, key in enumerate(columns) if key}
+        if absent is not None and _without_data(row, columns):
+            rack = _integer(row[columns.index('rack')], 'rack')
+            if rack < 1 or rack in seen:
+                raise ValueError('台番号の重複または不正があります。')
+            seen.add(rack)
+            absent.append(rack)
+            continue
+        try:
+            record = {key: _integer(row[i], key, key in ('my', 'at_art'))
+                      for i, key in enumerate(columns) if key}
+        except ValueError as error:
+            # どんな表示で止まったかを残す（サイトの表示の確認用。台の数字だけで、個人の情報は含まない）
+            shown = '|'.join(str(cell) for cell in row)[:80]
+            raise ValueError(f'{error} [診断] 表示：{shown}') from None
         rack = record['rack']
         if rack < 1 or rack in seen:
             raise ValueError('台番号の重複または不正があります。')

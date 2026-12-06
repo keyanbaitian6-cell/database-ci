@@ -1196,6 +1196,42 @@ class SessionTest(unittest.TestCase):
                 self.cycle(day5(graph(2)))
         self.assertEqual(self.saved(),{101:3000,102:500})
 
+    def test_racks_without_data_are_skipped_and_count_as_done(self):
+        # 2026-12-07 利用者「サイトセブンの取り込み中、データが全くない機種がかなり多く、取り込みが全く進まない。
+        # こういうデータがない場合飛ばして行える仕組みにして」。累計ゲームに数字が無い台（入れ替え直後の機種など）で
+        # 「gamesの数値が不明または不正です」と止まり続けた。取り込まず、確定した日は済みに数え、グラフも読まない。
+        payload=table();payload['rows'][1]=['','102','','','','','--']
+        self.assertIn('D4300',self.cycle(payload)['action']['url'],'データのある台があれば、その台のグラフへ進む')
+        meta=graph(metadata=True);meta['graph_racks']=[101,102]
+        self.assertEqual(self.cycle(meta)['wanted_racks'],[101],'データのない台のグラフは待たない')
+        full=graph();full['graph_racks']=[101,102]
+        self.cycle(full)
+        self.assertEqual(self.saved(),{101:3000})
+        self.assertEqual(self.session.machine_status(json.dumps({'machines':self.index()['machines']}))['status'][0],
+                         {'done':2,'total':2,'excluded':False})
+        found=self.log('racks_without_data')[-1]
+        self.assertEqual((found['racks'],found['total'],found['shown']),([102],2,'|102|||||--'),'確認用に表示を1行残す')
+
+    def test_machine_with_no_data_at_all_is_passed_over_and_not_opened_again(self):
+        payload=table();payload['rows']=[['','101','','','','','--'],['','102','-','-','-','-','--']]
+        result=self.cycle(payload)
+        self.assertNotIn('D4300',result['action']['url'],'全台データがなければグラフへ進まず次へ')
+        self.assertIn('2台すべてデータがないため飛ばしました',result['state']['status'])
+        self.assertEqual(self.saved(),{})
+        self.assertEqual(json.loads((self.root/'site777-staging'/'2026-11-06-low.json').read_text(encoding='utf-8')),
+                         {'123':[101,102]})
+        self.session=self.new_session()
+        self.epoch=self.session.configure(False,'2026-11-06')['epoch']
+        self.assertEqual(self.cycle(self.index())['action']['url'],source_url(url('D2300',model='456'),'model'),
+                         'データのない台は済みに数え、その機種は開き直さない')
+
+    def test_row_with_real_numbers_but_unreadable_games_still_stops_with_a_hint(self):
+        # BB・RB に1以上の数字があるのに累計ゲームだけ読めない行は、表示の崩れかもしれないので止める（診断つき）。
+        payload=table();payload['rows'][1]=['','102','--','1','0','0','0']
+        result=self.session.capture(json.dumps(payload),self.epoch)
+        self.assertIn('gamesの数値が不明または不正です',result['error'])
+        self.assertIn('[診断] 表示：|102|--|1|0|0|0',result['error'])
+
     def test_low_racks_of_a_day_that_is_not_final_are_not_remembered(self):
         # 確定前（その日の23:30より前）の500G未満の台は、あとで500Gを超えることがあるので済みに数えない。
         session=self.evening_session(datetime.fromisoformat('2026-11-06T19:00:00+09:00'))
