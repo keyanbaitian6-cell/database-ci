@@ -1738,3 +1738,10 @@
 | 全体ゲート ALL PASSED | 済 | `C:\w\cbw-fix1207b` |
 | 実サイト・実 iPhone での見え方 | 未確認 | 対象サイトに接続していない。利用者の次の取り込み・貼り替えのあと |
 | Android | 未更新 | APK は利用者の指示待ち（Android アプリには印を出していない） |
+
+#### 送信と公開（12/7 18:17〜 Claude）
+
+- 正本：`tools/push_ci.py` で `83da7ea..08781a3` を1回送った（日本時間 12/7、前半なので正本）。CI [47788406072](https://github.com/imakurudev-eng/database/actions/runs/47788406072) は送った直後は実行中。結果は次に見たAIがここに書く（落ちていたら原因を調べてから直す。再実行はしない）。
+- 閲覧ページ（`keyanbaitian6-cell/database-viewer`）：`3d860e2..bbbf5c0`（source `08781a3`）。`tool/stage_viewer.py` で載せ、ゲート2回目の viewer-stage と全ファイル同じ。中身が変わったのは `main.dart.js`・`shared_events.mjs` だけ。配信 47788481294 は記録時点で実行中。
+- 共有カレンダー（`keyanbaitian6-cell/database-share`）：`ebd92a3..09c2a2c`（版 `4c69cf8e97b7`、source `08781a3`）。`tool/stage_share_viewer.py` で載せ、ゲート2回目の share-stage と全ファイル同じ。変わったのは9ファイル（`app.mjs`・`data.mjs` と版の付く物）。配信 47788489127 は記録時点で実行中。
+- 利用者にお願いすること：① PCアプリを閉じて `database/start.cmd` で起動し直す（今回の直しはそれまで効かない）。② Google の閲覧用スクリプト2本（自分用 `viewer_drive_script.gs`・共有用 `viewer_drive_script_readonly.gs`）を貼り替えて「新バージョン」でデプロイ（それまで閲覧ページ・共有カレンダーの「データが無い台」の行は出ないだけで、ほかは今までどおり動く）。Android の APK は未更新（利用者の指示待ち）。
