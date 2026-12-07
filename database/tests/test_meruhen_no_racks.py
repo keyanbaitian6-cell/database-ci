@@ -103,6 +103,31 @@ class NoRacksTests(unittest.TestCase):
         fresh.set_target_day('', None)
         self.assertEqual(json.loads(fresh.next_unimported_machine(dict(request, day=day)))['url'], same['url'])
 
+    def test_the_site_rewritten_table_url_still_matches_the_listed_link(self):
+        """2026-12-08 幸町：一覧は `standlist_slot/?kind_code=…`（機種名は二重の%）で開き、サイトは
+        `standlist_slot?kind_code=…` に書き換えて表示した。飛ばしたのに同じ機種へ15分で25回戻った。"""
+        day = recent_days()[0]
+        name = 'S パチスロ盾の勇者の成り上がり'
+        encoded = quote(quote(name, safe=''), safe='')
+        listed = f'{HOST}/standlist_slot/?kind_code=21&machine_name={encoded}'
+        shown = f'{HOST}/standlist_slot?kind_code=21&machine_name={encoded}&target_date={day}'
+        reordered = f'{HOST}/standlist_slot?target_date={day}&machine_name={encoded}&kind_code=21'
+        self.machines = [dict(name=name, url=listed, count=1)]
+        self.bridge.set_target_day(day, 'top')
+        self.assertEqual(self.ask()['url'], with_target_date(listed, day), '最初は開く')
+        self.skip(day=day, machine=name, url=shown)
+        self.assertEqual(self.ask()['reason'], 'all_done', '書き換えた形で飛ばしても、一覧の形と同じ表')
+        other = _Bridge(self.folder / 'test.db', self.folder, 'x')
+        other.set_target_day(day, 'bottom')
+        self.assertEqual(json.loads(other.next_unimported_machine(
+            dict(store='nagamachiminami', machines=self.machines)))['reason'], 'all_done', '別窓にも効く')
+        from browser_import import empty_table_link
+        self.assertEqual(empty_table_link(reordered, 'nagamachiminami', day),
+                         empty_table_link(shown, 'nagamachiminami', day), '項目の並びは問わない')
+        single = shown.replace(encoded, quote(name, safe=''))
+        self.assertNotEqual(empty_table_link(single, 'nagamachiminami', day),
+                            empty_table_link(shown, 'nagamachiminami', day), '機種名の符号化の違いは別の表')
+
     def test_an_empty_table_link_does_not_hide_a_saved_rack_graph(self):
         day = recent_days()[0]
         detail = f'{HOST}/standgraph/?rack_no=863&target_date={day}'

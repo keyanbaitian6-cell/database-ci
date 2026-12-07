@@ -1123,7 +1123,12 @@ def empty_table_link(url, store, day):
             or not any(query.get('machine_name', []))):
         return None
     # URLそのものは保存しない。フラグメントはサイトに送られないので照合から除く。
-    return sha256(parsed._replace(fragment='').geturl().encode()).hexdigest()
+    # 道の末尾の「/」と項目の並びはそろえる（2026-12-08）。一覧から開く `standlist_slot/?kind_code=…` を、サイトは
+    # `standlist_slot?kind_code=…` に書き換えて表示する。文字列のまま比べたため、幸町 12/7 の盾の勇者（台情報なし）を
+    # 飛ばしても一覧が同じ機種へ戻し、15分で25回繰り返した。機種名の符号化（値）はそのまま比べる。
+    query_text = '&'.join(sorted(part for part in parsed.query.split('&') if part))
+    canonical = parsed._replace(path=parsed.path.rstrip('/'), query=query_text, fragment='')
+    return sha256(canonical.geturl().encode()).hexdigest()
 
 
 # ---- メルヘン2店舗の一括取り込み（2026-11-28 利用者「メルヘン2店舗を一括取り込み」） ----
