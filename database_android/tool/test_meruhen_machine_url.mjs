@@ -6,7 +6,8 @@ const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const overlay = JSON.parse(execFileSync(process.env.PYTHON || 'python', ['-c',
   'import json,browser_import as b; print(json.dumps(b.OVERLAY_JS))'],
   {cwd: new URL('../../database/', import.meta.url), encoding: 'utf8'}));
-const rows = ['L炎炎ノ消防隊jG', 'L無職転生　NM', 'S ガメラ2 XR', 'L転生したら\n    スライムだった件']
+const rows = ['L炎炎ノ消防隊jG', 'L無職転生　NM', 'S ガメラ2 XR', 'L転生したら\n    スライムだった件',
+  'S パチスロ盾の勇者の成り上がり ']
   .map(name => `<tr class="teram2-link-block"><td class="wrap-machine-name">${name}</td><td>1台</td></tr>`).join('');
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined});
 try {
@@ -38,7 +39,10 @@ try {
   assert.match(byName['L無職転生NM'].url, /%25E3%2580%2580/);
   assert.equal(name(byName['SガメラXR'.replace('X', '2X')].url), 'S ガメラ2 XR');
   assert.equal(name(byName['L転生したらスライムだった件'].url), 'L転生したら スライムだった件', '改行・字下げは半角1つへ');
-  assert.equal(machines.length, 4);
+  // 2026-12-08 幸町：サイトの機種名の末尾の空白も保つ（削ると「台情報なし」の空のページになった）。
+  assert.equal(name(byName['Sパチスロ盾の勇者の成り上がり'].url), 'S パチスロ盾の勇者の成り上がり ', '末尾の空白を保つ');
+  assert.equal(byName['Sパチスロ盾の勇者の成り上がり'].name, 'S パチスロ盾の勇者の成り上がり', '照合用の名前は整えたまま');
+  assert.equal(machines.length, 5);
   // 手動（自動OFFの「この画面を取り込む」）では、URLの印（いま済ませた機種）を渡す。自動では渡さない。
   assert.equal(await page.evaluate(() => window.__asked.after), '', '自動の移動には印を渡さない');
   await page.goto('https://meruhenworld.pt.teramoba2.com/nagamachiminami/rack_info_kt/?kind_code=21#database_next_machine=1&database_day=2026-10-03&database_after=L%E7%84%A1%E8%81%B7%E8%BB%A2%E7%94%9F%E3%80%80NM');

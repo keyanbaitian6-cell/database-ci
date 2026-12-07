@@ -721,7 +721,10 @@ OVERLAY_JS = (
     # The site's own name keeps full-width spaces ("L無職転生　NM"). The URL must use that
     # spelling: collapsing it to an ASCII space opens an empty page. Only layout
     # whitespace (ASCII space/newline) is collapsed here.
-    "      const urlName = (element.textContent || '').replace(/[ \\t\\r\\n\\f\\v]+/g, ' ').trim();\n"
+    # 改行やタブの無い文字は、サイトが描いた機種名そのものとして前後の空白も残す（2026-12-08 幸町の
+    # 「S パチスロ盾の勇者の成り上がり 」は末尾に空白があり、削ると「台情報なし」の空のページになった）。
+    "      const rawName = element.textContent || '';\n"
+    "      const urlName = /[\\t\\r\\n\\f\\v]/.test(rawName) || !rawName.trim() ? rawName.replace(/[ \\t\\r\\n\\f\\v]+/g, ' ').trim() : rawName;\n"
     "      const encoded = encodeURIComponent(encodeURIComponent(urlName));\n"
     "      return {name, url: location.origin + '/' + currentStore + '/standlist_slot/?kind_code=' +\n"
     "        encodeURIComponent(kind) + '&machine_name=' + encoded,\n"
