@@ -98,6 +98,27 @@ class Site777BrowserTest(unittest.TestCase):
         core.NavigationCompleted.handlers[0](core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200))
         self.assertEqual(notes[-1][0],'navigation_done_failed')
 
+    def test_a_load_cut_off_by_the_next_navigation_is_logged_as_replaced(self):
+        # 2026-12-07 洗い出し#6：同じリンクの移動が2回続くと、前の読み込みが ConnectionAborted で記録されていた。
+        browser=SimpleNamespace(on_new_window_request=lambda *args:None)
+        core=FakeCore(browser.on_new_window_request)
+        window=SimpleNamespace(native=SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core),browser=browser))
+        notes,seen=[],[]
+        site777_browser.keep_popups_here(window,SimpleNamespace(write=lambda kind,**data:notes.append((kind,data))),
+                                         navigation_done=lambda *args:seen.append(args))
+        start,done=core.NavigationStarting.handlers[0],core.NavigationCompleted.handlers[0]
+        for number in (7,8):
+            a=FakeArgs('https://m.site777.jp/f/D3300.do?pmc&data');a.NavigationId=number
+            start(core,a)
+        done(core,SimpleNamespace(IsSuccess=False,HttpStatusCode=200,WebErrorStatus='ConnectionAborted',NavigationId=7))
+        done(core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200,NavigationId=8))
+        loaded=[data for kind,data in notes if kind=='loaded']
+        self.assertEqual(loaded,[{'ok':False,'status':200,'error':'ConnectionAborted','replaced':True},
+                                 {'ok':True,'status':200,'error':None}])
+        self.assertEqual(seen[0],(False,200,'ConnectionAborted'),'セッションへの知らせは今までどおり')
+        done(core,SimpleNamespace(IsSuccess=False,HttpStatusCode=0,WebErrorStatus='ConnectionAborted',NavigationId=8))
+        self.assertNotIn('replaced',[data for kind,data in notes if kind=='loaded'][-1])
+
     def test_content_loaded_is_told_whether_that_navigation_has_finished(self):
         # 2026-11-30：本文が出たとき（DOMContentLoaded）に、その移動の読み込みが完了したかを見られるようにする。
         browser=SimpleNamespace(on_new_window_request=lambda *args:None)

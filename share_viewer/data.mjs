@@ -277,6 +277,24 @@ export function lowGames(racks) {
 }
 
 /** 「（40台が0回転。8台が500回転未満）」。どちらも0台なら空。 */
+// サイトセブンで「データのない台」だった日ごとの機種数・台数（PCの database/site777_absent.py が書き、Googleの
+// 閲覧用スクリプトの ?file=pscube-absent で読む。2026-12-07）。形が違えば null（古いスクリプトの「指定できない」も null）。
+export function parseAbsentDays(raw) {
+  if (!raw || typeof raw !== 'object' || raw.error || raw.format !== 'pscube-absent-days' || raw.version !== 1 || !Array.isArray(raw.days)) return null;
+  const days = {};
+  for (const d of raw.days) {
+    if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d.day) || !Number.isSafeInteger(d.machines) || !Number.isSafeInteger(d.racks) || d.machines < 1 || d.racks < 1) continue;
+    days[d.day] = {machines: d.machines, racks: d.racks};
+  }
+  return {store: typeof raw.store === 'string' ? raw.store : 'pscube:c740601:20', days};
+}
+
+/** その店・その日の「サイトにデータが無い台」の1行。無ければ ''。 */
+export function absentDayText(doc, store, day) {
+  const entry = doc && doc.store === store ? doc.days?.[day] : null;
+  return entry ? `サイトにデータが無い台：${entry.machines}機種・${entry.racks}台（取り込んでいません）` : '';
+}
+
 export function lowGamesNote(racks) {
   const {zero, short} = lowGames(racks);
   const parts = [zero ? `${zero}台が0回転` : '', short ? `${short}台が${LOW_GAMES}回転未満` : ''].filter(Boolean);

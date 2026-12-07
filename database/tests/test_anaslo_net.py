@@ -173,6 +173,7 @@ class SyncFolderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             names = ['pscube-backup-anaslo-20261104-20261105.json', 'pscube-backup-anaslo-20261106.json',
                      'pscube-day-android-2026-11-06.json', 'pscube-backup-auto.json', 'pscube-viewer-drive.json',
+                     'pscube-absent-days.json',
                      'pscube-backup-anaslo-2026.json']
             for i, name in enumerate(names):
                 (Path(tmp) / name).write_text('{}', encoding='utf-8')

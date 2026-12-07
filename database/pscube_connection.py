@@ -238,6 +238,10 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None,
     """
     control = window.native.webview
     handlers = []
+    # 始まった移動の番号と場所（2026-12-07 洗い出し#6）。窓を開いた直後の ConnectionAborted は、すぐ次の移動が
+    # 始まって前の読み込みが打ち切られただけ（取り込みの妨げにならない）。記録で本当の失敗と分けるために使う。
+    started_urls = {}
+    latest = [None]
 
     def tell(kind, **data):
         if observe is None:
@@ -248,6 +252,10 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None,
             pass
 
     def started(sender, args):
+        latest[0] = args.NavigationId
+        started_urls[args.NavigationId] = str(args.Uri)
+        while len(started_urls) > 64:
+            started_urls.pop(next(iter(started_urls)))
         connection.start(str(args.Uri), args.NavigationId)
         if not connection.showing_error:
             on_start()
@@ -256,8 +264,10 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None,
         error = str(args.WebErrorStatus)
         if not args.IsSuccess and error != 'OperationCanceled':  # 取り消し＝次の移動に置き換わっただけ
             status = getattr(args, 'HttpStatusCode', None)
+            number = getattr(args, 'NavigationId', None)
+            extra = {'replaced': True} if latest[0] is not None and number != latest[0] else {}
             tell('navigation_failed', error=error, status=status if type(status) is int else None,
-                 href=connection.url)
+                 href=started_urls.get(number, connection.url), **extra)
         if connection.navigation_completed(args.NavigationId, args.IsSuccess, error):
             failed()
 

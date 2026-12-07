@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const load = (name) => fs.readFile(new URL('./' + name, import.meta.url), 'utf8');
 
-function drive(source) {
+function drive(source, extra = []) {
   const files = [];
   const writes = [];
   const logs = [];
@@ -31,6 +31,7 @@ function drive(source) {
     makeFile('database-events-shared.json', '{"format":"database-events","version":1,"kind":"meruhen","events":[{"day":"2026-10-04"}]}'),
   );
   files.push(makeFile('database-event-history.json', JSON.stringify({format:'database-event-history',version:1,cells:[],weeks:[],links:[],base:{version:2,store:'nagamachiminami',symbols:['😀'],weeks:[]}})));
+  for (const [name, text] of extra) files.push(makeFile(name, text));
   const old = makeFile('database-viewer.json', '{"old":true}');
   old.updated = 1; // 古い同名ファイルは選ばない
   const trashed = makeFile('database-viewer.json', '{"trashed":true}');
@@ -66,6 +67,14 @@ test('自分用スクリプトと同じ中身を返す（記録・P’s CUBE・�
   // まだ無い共有カレンダーは空の一覧（時刻だけ違うので形で比べる）。
   const empty = JSON.parse(shared.get({file: 'pscube-events'}));
   assert.deepEqual([empty.format, empty.kind, empty.events], ['database-events', 'pscube', []]);
+});
+
+test('データのない台の数（?file=pscube-absent）：2本とも同じファイルを返し、無ければ空の一覧', async () => {
+  const doc = JSON.stringify({format: 'pscube-absent-days', version: 1, store: 'pscube:c740601:20', days: [{day: '2026-12-06', machines: 23, racks: 69}]});
+  for (const name of ['viewer_drive_script.gs', 'viewer_drive_script_readonly.gs']) {
+    assert.equal(drive(await load(name), [['pscube-absent-days.json', doc]]).get({file: 'pscube-absent'}), doc, name);
+    assert.deepEqual(JSON.parse(drive(await load(name)).get({file: 'pscube-absent'})), {format: 'pscube-absent-days', version: 1, days: []}, name);
+  }
 });
 
 test('イベントの書き込み（POST）は断り、Googleドライブに何も書かない', async () => {

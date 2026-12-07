@@ -250,6 +250,9 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
     control = window.native.webview
     note = log.write if log else (lambda *a, **k: None)
     finished_navigations = deque(maxlen=64)  # 読み込みが完了した移動の番号（NavigationId）
+    # いちばん新しく始まった移動の番号（2026-12-07 洗い出し#6）。それより前の移動の失敗は「次の移動に置き換わった
+    # だけ」（同じリンクの移動が2回続いて前が ConnectionAborted になる、など）なので、記録に replaced を付ける。
+    latest_navigation = [None]
 
     def popup(sender, args):
         # ページの中の処理（PAGE_SCRIPT）で拾えなかった新しい窓。URLだけでこの窓を移動する。
@@ -260,6 +263,7 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
 
     def starting(sender, args):
         redirected = bool(getattr(args, 'IsRedirected', False))
+        latest_navigation[0] = getattr(args, 'NavigationId', None)
         note('navigate', href=str(args.Uri), redirected=redirected)
         if navigation_guard is not None and not navigation_guard(str(args.Uri), redirected):
             args.set_Cancel(True)
@@ -280,7 +284,9 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
         finished_navigations.append(getattr(args, 'NavigationId', None))
         ok, status = bool(args.IsSuccess), getattr(args, 'HttpStatusCode', None)
         error = None if ok else str(getattr(args, 'WebErrorStatus', '') or '')[:60] or None
-        note('loaded', ok=ok, status=status, error=error)
+        number = getattr(args, 'NavigationId', None)
+        replaced = not ok and None not in (number, latest_navigation[0]) and number != latest_navigation[0]
+        note('loaded', ok=ok, status=status, error=error, **({'replaced': True} if replaced else {}))
         if navigation_done is not None:
             try:
                 navigation_done(ok, status if type(status) is int else None, error)

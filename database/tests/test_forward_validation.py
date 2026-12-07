@@ -102,6 +102,9 @@ class ForwardValidationTests(unittest.TestCase):
         done, text = fv.run(self.plan(), self.dir, now=at(7))
         self.assertTrue(done, text)
         self.assertEqual(text, '前向き検証を自動で保存しました')
+        errors = self.dir / 'errors.log'
+        self.assertFalse(errors.is_file() and 'forward.auto' in errors.read_text(encoding='utf-8'),
+                         '成功は errors.log に書かない（2026-12-07 洗い出し#7）')
         self.write_scripts(0, 2)
         done, text = fv.run(self.plan(), self.dir, now=at(7))
         self.assertFalse(done)
@@ -199,7 +202,9 @@ class ForwardValidationTests(unittest.TestCase):
         self.assertEqual(reports, ['前向き検証を自動で保存しました'])
         self.assertEqual(fv._read_state(self.dir).get('done_target'), '2026-11-10')
         self.assertTrue((self.dir / fv.LOG_NAME).is_file())
-        self.assertIn('forward.auto', (self.dir / 'errors.log').read_text(encoding='utf-8'))
+        # 成功は errors.log に書かない（2026-12-07 洗い出し#7）
+        errors = self.dir / 'errors.log'
+        self.assertNotIn('forward.auto', errors.read_text(encoding='utf-8') if errors.is_file() else '')
         # 11/10 0:10 の確認では流れない
         why_again = fv.start_pending(self.dir, reports.append, now=at(0, 10, day=10), **kw)
         self.assertIsNotNone(why_again)

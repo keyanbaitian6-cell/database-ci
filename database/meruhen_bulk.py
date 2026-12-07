@@ -233,15 +233,16 @@ class BulkLauncher:
         """窓を開く営業日。起動中の組を補充するときは、3時をまたいでもその組の営業日を使う（2026-12-02 指摘6）。
         ただし、それは前の営業日の窓が残っていて、いまが翌日の3時〜正午のとき（3時またぎの朝）だけ。前の晩の窓が
         残ったまま次の晩に押すと、残りの5窓が前の晩の日で開き、その晩の分が取り込まれなかった（2026-12-03 指摘2）。
-        それ以外で別の日の窓が残っているときは、窓を開かずに案内の文を出す（LeftoverWindows）。"""
+        それ以外で別の日の窓が残っているときは、窓を開かずに案内の文を出す（LeftoverWindows）。
+        窓が残っていなくても、3時〜正午に押したときは前の営業日で開く（2026-12-07 洗い出し#1）。その時間はサイトが
+        まだ前の日を出していて、当日の日付で開いた6窓が「URL/ページ表示の日付が一致しません」で保存待機のまま止まった。"""
         today = self.today()
+        now = self.clock()
+        if now.date().isoformat() == today and now.hour < REFILL_UNTIL_HOUR:
+            today = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
         days = {record.day for record in live}
         if not days or days == {today}:
             return today
-        now = self.clock()
-        previous = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-        if days == {previous} and now.date().isoformat() == today and now.hour < REFILL_UNTIL_HOUR:
-            return previous
         left = [record for record in live if record.day != today]
         labels = '、'.join(bi.bulk_label(record.store, record.direction) for record in left)
         raise LeftoverWindows(f'{_month_day(min(record.day for record in left))}の取り込み窓が残っています（{labels}）。'

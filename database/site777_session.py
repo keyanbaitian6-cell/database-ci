@@ -19,6 +19,7 @@ from pscube_import import (PscubeStore, PscubeRandomCapture, auto_backup, busine
                            recent_business_days, site777_final, site777_final_at)
 from file_io import atomic_writer, write_notice
 from site777_browser import Bridge, LAST_STOP_NAME, WAIT_NOTICE_NAME, notice_path
+import site777_absent
 import site777_import as source
 
 # 移動を指示してから、読み込みの完了（成功・失敗）がこれだけ来なければ止める（2026-11-08）。
@@ -969,6 +970,17 @@ class Session(Bridge):
         except OSError:
             return False
 
+    def _remember_absent(self, model, machine, racks, captured_at=None):
+        """確定した日の、サイトにデータのない台を機種ごとに覚える（site777_absent。画面に「データが無い台」の数を出す）。
+        確定前の日は覚えない（あとで数値が出ることがあるため）。書けなくても取り込みは続ける。"""
+        if self._unfinished([self._day], self._unfinished_from(captured_at)):
+            return
+        try:
+            with _low_file_lock(self._folder):
+                site777_absent.remember(self._folder, self._day, model, machine, racks)
+        except (OSError, ValueError):
+            pass
+
     def _check(self, epoch):
         with self._state_lock:
             if epoch != self._epoch:
@@ -1309,6 +1321,7 @@ class Session(Bridge):
             # 500G未満（0Gを含む）の台は取り込まない（2026-11-10 利用者）。グラフも読まない。すでに保存してある台は消さない。
             # データのない台も同じ扱い（取り込まず、確定した日は済みに数えて、その機種を毎回開き直さない）。
             low = [r['rack'] for r in rows if r['games'] < MIN_SAVED_GAMES]
+            self._remember_absent(model, payload.get('machine'), absent, table_at)
             if self._remember_low(model, low + absent, table_at):
                 self._own_saves += 1
             wanted = [r for r in rows if r['rack'] not in occupied and r['games'] >= MIN_SAVED_GAMES]

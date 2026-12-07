@@ -1901,6 +1901,19 @@ class RobustnessTests(unittest.TestCase):
             self.assertEqual(len(snapshots), 1)
             self.assertEqual(len(json.loads(snapshots[0].read_text(encoding='utf-8'))['records']), 1)
 
+    def test_a_single_window_that_saved_nothing_writes_no_backup(self):
+        # 2026-12-07 洗い出し#8：開いただけの単独窓を閉じても、書き出しが走って17〜73秒かかっていた。
+        from browser_import import backup_after_session
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parents[1]) as folder:
+            data_dir = Path(folder)
+            db = Store(data_dir / 'database.sqlite3')
+            db.save([row(rack=1)])
+            db.close()
+            self.assertIsNone(backup_after_session([], data_dir / 'database.sqlite3', saved=False))
+            self.assertEqual(list(snapshot_dir(data_dir).glob('database-backup-*.json')), [])
+            backup_after_session([], data_dir / 'database.sqlite3', saved=True)
+            self.assertEqual(len(list(snapshot_dir(data_dir).glob('database-backup-*.json'))), 1)
+
     def test_backup_import_writes_events_racks_and_candidates_at_once(self):
         # 2026-09-27 見直し：途中で失敗したら、イベント名も台も翌日候補の記録も残さない。
         with tempfile.TemporaryDirectory(dir=Path(__file__).parents[1]) as folder:

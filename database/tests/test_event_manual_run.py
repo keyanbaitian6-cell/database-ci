@@ -272,3 +272,44 @@ class AppHoldsThePresenceLockTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SecondAppInstanceTests(unittest.TestCase):
+    """2026-12-07 洗い出し#3：PCアプリが2つ同時に動いていた（7:15 と 16:32）。2つ目は知らせて開かない。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self._tmp.name) / 'data'
+
+    def tearDown(self):
+        process_lock.release_app(self.data)
+        self._tmp.cleanup()
+
+    def test_second_app_tells_and_opens_no_window_while_another_app_holds_the_lock(self):
+        import app
+        from unittest import mock
+        child = subprocess.Popen([sys.executable, '-c', HOLD_SCRIPT, str(HERE), str(self.data)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), 'ready')
+            with mock.patch.object(app, 'DATA_DIR', self.data), \
+                    mock.patch.object(app, 'tell_already_running') as told, \
+                    mock.patch.object(app, '_main_window') as window:
+                app.main()
+            told.assert_called_once_with()
+            window.assert_not_called()
+        finally:
+            child.stdin.close()
+            child.wait(timeout=20)
+            child.stdout.close()
+
+    def test_first_app_opens_and_releases_the_lock_even_if_building_the_window_fails(self):
+        import app
+        from unittest import mock
+        with mock.patch.object(app, 'DATA_DIR', self.data), \
+                mock.patch.object(app, 'tell_already_running') as told, \
+                mock.patch.object(app, '_main_window', side_effect=RuntimeError('模擬')):
+            with self.assertRaises(RuntimeError):
+                app.main()
+        told.assert_not_called()
+        self.assertFalse(process_lock.app_running(self.data))

@@ -10,6 +10,7 @@ import sqlite3
 from core import FLIP7_CSS, FLIP7_FAN, SUMMARY_REPORT_CSS
 from pscube_import import is_excluded_machine
 import anaslo_net
+import site777_absent
 import site777_net
 
 
@@ -62,7 +63,10 @@ def build_report(path, folder, day=None, machine=None):
         row['source'] = {'anaslo': 'アナスロ（補完）', 'site777': 'サイトセブン（補完）'}.get(r.get('source_site'), 'P’s CUBE')
         row['combined'] = ((r.get('source_probabilities') or {}).get('combined') or {}).get('display')
         compact.append(row)
-    data = json.dumps({'records': compact, 'day': day, 'machine': machine}, ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')
+    # サイトにデータのない台（サイトセブンで飛ばした台）の日ごとの数（2026-12-07）。DB と同じフォルダの記録を読む。
+    absent = {d: site777_absent.note_text(e) for d, e in site777_absent.summary(Path(path).parent).items()}
+    data = json.dumps({'records': compact, 'day': day, 'machine': machine, 'absent': absent},
+                      ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')
     text = (PAGE.replace('__STYLE__', SUMMARY_REPORT_CSS + FLIP7_CSS)
             .replace('__FAN__', FLIP7_FAN).replace('__DATA__', data))
     folder = Path(folder)
@@ -82,7 +86,7 @@ select{font:inherit;padding:8px;border:1px solid var(--hairline);border-radius:6
 <div class="f7-brand">__FAN__<h1>P-STATION 保存データ</h1></div>
 <p class="sub">P-STATION&amp;IIスロット館 ｜ このPCの保存済み記録</p>
 <div class="filters"><label>日付 <select id="day"></select></label><label>機種名 <select id="machine"></select></label></div>
-<p class="sub" id="count"></p>
+<p class="sub" id="count"></p><p class="sub" id="absent" hidden></p>
 <p class="sub">アナスロ補完のMYは不明のため「—」です。補完の台の差枚は、グラフから読んだ推定です（「推定」。※は確かでない・勝ち負けを言い切れない台。サイトセブンは画像の目盛りから読み、見切れなどで読めない台は「—」）。補完データは採点・翌日候補の対象外です。BB・RB・ARTと合成確率は掲載値です。</p>
 <div class="card"><table><thead><tr><th>機種名</th><th>貸玉</th><th>台番号</th><th>総回転</th><th>BB</th><th>RB</th><th>ART</th><th>MY</th><th>差枚</th><th>合成確率（掲載）</th><th>出典</th></tr></thead><tbody id="rows"></tbody></table></div>
 </main><script type="application/json" id="data">__DATA__</script><script>
@@ -108,6 +112,8 @@ function render(){
     }body.append(tr);
   }
   document.getElementById('count').textContent=day.value+'：'+records.length+'台 ／ '+new Set(records.map(r=>r.machine)).size+'機種';
+  const absent=document.getElementById('absent'),note=(data.absent||{})[day.value];
+  absent.hidden=!note;absent.textContent=note||'';
 }
 day.addEventListener('change',()=>{machines(machine.value);render();});machine.addEventListener('change',render);
 machines(data.machine||'');render();

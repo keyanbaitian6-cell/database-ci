@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pscube_import import PscubeStore
 from file_io import atomic_writer
 from site777_browser import DiagnosticLog
+import site777_absent
 from site777_session import Session
 from site777_import import source_url
 from test_site777_import import bitmap
@@ -1220,6 +1221,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.saved(),{})
         self.assertEqual(json.loads((self.root/'site777-staging'/'2026-11-06-low.json').read_text(encoding='utf-8')),
                          {'123':[101,102]})
+        # 画面に「サイトにデータが無い台」の数を出すために、確定した日の分を覚える（2026-12-07）。
+        self.assertEqual(site777_absent.summary(self.root),{'2026-11-06':{'machines':1,'racks':2}})
         self.session=self.new_session()
         self.epoch=self.session.configure(False,'2026-11-06')['epoch']
         self.assertEqual(self.cycle(self.index())['action']['url'],source_url(url('D2300',model='456'),'model'),
@@ -1231,6 +1234,14 @@ class SessionTest(unittest.TestCase):
         result=self.session.capture(json.dumps(payload),self.epoch)
         self.assertIn('gamesの数値が不明または不正です',result['error'])
         self.assertIn('[診断] 表示：|102|--|1|0|0|0',result['error'])
+
+    def test_racks_without_data_of_a_day_that_is_not_final_are_not_remembered(self):
+        # 確定前の日のデータのない台は、あとで数値が出ることがあるので「データが無い台」に数えない（2026-12-07）。
+        session=self.evening_session(datetime.fromisoformat('2026-11-06T19:00:00+09:00'))
+        epoch=session.configure(False,'2026-11-06',None,None,True)['epoch']
+        payload=table();payload['rows'][1]=['','102','','','','','--']
+        self.assertNotIn('error',session.capture(json.dumps(payload),epoch))
+        self.assertEqual(site777_absent.summary(self.evening),{})
 
     def test_low_racks_of_a_day_that_is_not_final_are_not_remembered(self):
         # 確定前（その日の23:30より前）の500G未満の台は、あとで500Gを超えることがあるので済みに数えない。

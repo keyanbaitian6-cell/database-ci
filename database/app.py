@@ -453,7 +453,37 @@ def scroll_page(notebook):
     return page, inner
 
 
+def tell_already_running():
+    """2つ目のPCアプリを開こうとしたときの知らせ（2026-12-07 洗い出し#3）。"""
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        messagebox.showinfo('database', 'PCアプリはすでに起動しています。\n'
+                            'タスクバーにある開いているPCアプリを使ってください。この画面は開きません。', parent=root)
+    finally:
+        root.destroy()
+
+
 def main():
+    # 2つ目のPCアプリは開かない（2026-12-07 洗い出し#3）。12/7 に7:15と16:32のPCアプリが同時に動いていた。
+    # 鍵が取れないのに起動を続けると、定期確認・日次学習の依頼・書き出し・取り込み窓の後処理が2つから重ねて出る。
+    import process_lock
+    try:
+        first = process_lock.hold_app(DATA_DIR)
+    except OSError as error:
+        error_log.record(DATA_DIR, 'app.presence_lock', error)
+        first = True  # 鍵のファイルを開けないときは、今までどおり起動する
+    if not first:
+        tell_already_running()
+        return
+    try:
+        _main_window()
+    finally:
+        process_lock.release_app(DATA_DIR)  # 画面を作る途中で失敗したときも鍵を残さない（閉じたときは下でも手放す）
+
+
+def _main_window():
+    import process_lock
     # Collect old Tk interpreters on their owner thread before starting workers
     # (also relevant when an embedded caller opens and closes this UI repeatedly).
     import gc
@@ -1139,7 +1169,8 @@ def main():
             ports.tick(capture_tracker.has_open())
         except Exception as error:  # noqa: BLE001 - 見張りの失敗で画面を止めない
             error_log.record(DATA_DIR, 'ports.tick', error)
-        root.after(port_watch.INTERVAL_SECONDS * 1000, port_tick)
+        # 番号が足りない記録が出たあとの1分は5秒ごと（2026-12-07 洗い出し#5、port_watch.next_delay_ms）
+        root.after(ports.next_delay_ms(), port_tick)
 
     root.after(port_watch.INTERVAL_SECONDS * 1000, port_tick)
 
@@ -2826,12 +2857,7 @@ def main():
     root.protocol('WM_DELETE_WINDOW', close_app)
     # 起動中ずっと data/pc-app.lock の鍵を持つ（2026-12-05）。手で動かす run_event_learning.cmd は、この鍵で
     # PCアプリの起動中を見分けて計算をPCアプリに任せる（取り込み中の窓を知っているのはPCアプリだけのため）。
-    # 日次学習などの予約は mainloop の中でしか動かないので、mainloop の間だけ持てば足りる。
-    import process_lock
-    try:
-        process_lock.hold_app(DATA_DIR)
-    except OSError as error:
-        error_log.record(DATA_DIR, 'app.presence_lock', error)
+    # 鍵は main の最初に取っている（2つ目のPCアプリを開かないため。2026-12-07）。
     try:
         root.mainloop()
     finally:

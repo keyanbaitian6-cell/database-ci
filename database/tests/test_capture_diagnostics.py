@@ -10,6 +10,7 @@ import tempfile
 import threading
 import types
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -220,6 +221,20 @@ class ObserverTests(unittest.TestCase):
                                                             'href': LIST['saiwaichou']})])
         self.assertIsNotNone(self.c.failure, '今までどおり通信エラーの画面を出す')
 
+    def test_a_load_cut_off_by_the_next_navigation_is_marked_replaced_with_its_own_place(self):
+        # 2026-12-07 洗い出し#6：窓を開いた直後の ConnectionAborted が毎回記録され、本当の失敗と見分けられなかった。
+        self.install()
+        start = self.control.NavigationStarting.items[0]
+        start(self.control, types.SimpleNamespace(Uri=LIST['saiwaichou'] + '?kind_code', NavigationId=1))
+        start(self.control, types.SimpleNamespace(Uri=LIST['saiwaichou'], NavigationId=2))
+        self.completed(False, 'ConnectionAborted', number=1)
+        self.assertEqual(self.seen, [('navigation_failed', {'error': 'ConnectionAborted', 'status': None,
+                                                            'href': LIST['saiwaichou'] + '?kind_code',
+                                                            'replaced': True})])
+        self.completed(False, 'ConnectionAborted', number=2)  # いちばん新しい移動の失敗は、今までどおり
+        self.assertEqual(self.seen[-1], ('navigation_failed', {'error': 'ConnectionAborted', 'status': None,
+                                                               'href': LIST['saiwaichou']}))
+
     def test_document_http_errors_and_process_failures_are_observed(self):
         self.install()
         self.c.start(f'{HOST_URL}/saiwaichou/verify', 2)
@@ -324,13 +339,16 @@ class PortWatchTests(unittest.TestCase):
         self.data = Path(self.tmp.name)
         self.now = [1000.0]
         self.taken = []
+        self.events = []
+        self.wall = [datetime(2026, 12, 6, 21, 40, tzinfo=timezone.utc)]
 
     def watch(self, take=None, enabled=True):
         def default():
             self.taken.append(self.now[0])
             return {'tcp': 1, 'tcp_ephemeral': 1, 'udp': 0, 'udp_ephemeral': 0, 'tcp_top': [], 'udp_top': []}
         return port_watch.PortWatch(self.data, enabled=enabled, take=take or default, clock=lambda: self.now[0],
-                                    start_thread=lambda target: target())
+                                    start_thread=lambda target: target(), events=lambda: list(self.events),
+                                    wall=lambda: self.wall[0])
 
     def kinds(self):
         return [e['kind'] for e in read_log(self.data, port_watch.LOG_NAME)]
@@ -348,6 +366,47 @@ class PortWatchTests(unittest.TestCase):
         self.assertFalse(watch.tick(False))
         self.assertEqual(self.kinds(), ['watch_start', 'ports', 'ports', 'watch_end'])
         self.assertEqual(len(self.taken), 2)
+
+    def test_windows_port_shortage_events_are_logged_once_and_sampling_speeds_up_for_a_minute(self):
+        # 2026-12-07 洗い出し#5：6:42:45 の UDP 不足（4266）は、6:42:40 の数え（UDP 38）では見えなかった。
+        before = {'record': 1, 'at': datetime(2026, 12, 6, 21, 30, tzinfo=timezone.utc), 'proto': 'tcp'}
+        self.events = [before]
+        watch = self.watch()
+        watch.tick(True)
+        self.assertEqual(watch.next_delay_ms(), port_watch.INTERVAL_SECONDS * 1000, '見張る前の記録は残さない')
+        shortage = {'record': 2, 'at': datetime(2026, 12, 6, 21, 42, 45, tzinfo=timezone.utc), 'proto': 'udp'}
+        self.events = [before, shortage]
+        self.now[0] += 30
+        watch.tick(True)
+        self.now[0] += 5
+        watch.tick(True)  # 同じ記録は2回残さない
+        found = [e for e in read_log(self.data, port_watch.LOG_NAME) if e['kind'] == 'port_exhausted']
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0]['proto'], found[0]['record']), ('udp', 2))
+        self.assertTrue(found[0]['event_at'].startswith('2026-12-0'))
+        self.assertIn('ports.exhausted', (self.data / 'errors.log').read_text(encoding='utf-8'))
+        self.assertEqual(watch.next_delay_ms(), port_watch.BURST_INTERVAL_SECONDS * 1000)
+        self.now[0] += port_watch.BURST_SECONDS
+        self.assertEqual(watch.next_delay_ms(), port_watch.INTERVAL_SECONDS * 1000)
+
+    def test_unreadable_event_log_does_not_stop_counting(self):
+        watch = port_watch.PortWatch(self.data, enabled=True, take=lambda: {'tcp': 1}, clock=lambda: self.now[0],
+                                     start_thread=lambda target: target(),
+                                     events=lambda: (_ for _ in ()).throw(OSError('wevtutil が無い')))
+        watch.tick(True)
+        self.assertIn('ports', self.kinds())
+        self.assertIn('ports.events', (self.data / 'errors.log').read_text(encoding='utf-8'))
+
+    def test_wevtutil_xml_is_read_into_events(self):
+        xml = ("<Event><System><Provider Name='Tcpip'/><EventID Qualifiers='32768'>4266</EventID>"
+               "<TimeCreated SystemTime='2026-12-06T21:42:45.2470155Z'/><EventRecordID>54143</EventRecordID></System></Event>"
+               "<Event><System><Provider Name='Tcpip'/><EventID Qualifiers='32768'>4231</EventID>"
+               "<TimeCreated SystemTime='2026-12-05T15:08:10.1Z'/><EventRecordID>54001</EventRecordID></System></Event>"
+               "<Event><System><Provider Name='Tcpip'/><EventID>4227</EventID>"
+               "<TimeCreated SystemTime='2026-12-05T15:08:10Z'/><EventRecordID>54002</EventRecordID></System></Event>")
+        events = port_watch.parse_exhaustion_events(xml)
+        self.assertEqual([(e['record'], e['proto']) for e in events], [(54001, 'tcp'), (54143, 'udp')])
+        self.assertEqual(events[1]['at'], datetime(2026, 12, 6, 21, 42, 45, 247015, tzinfo=timezone.utc))
 
     def test_disabled_off_windows(self):
         watch = self.watch(enabled=False)
@@ -385,6 +444,35 @@ class PortWatchTests(unittest.TestCase):
 
 class WindowLifecycleLogTests(unittest.TestCase):
     """run_session の記録の流れ（start → state → closed）を、WebView2 を使わずに確かめる。"""
+
+    def run_closed_window(self, data, bulk=None, **kwargs):
+        """窓を開いてすぐ閉じたことにして run_session を通し、backup_after_session の呼ばれ方を返す。"""
+        class FakeEvents:
+            def __getattr__(self, name):
+                handlers = Handlers()
+                setattr(self, name, handlers)
+                return handlers
+
+        fake_webview = types.SimpleNamespace(
+            create_window=lambda title, url, **kw: types.SimpleNamespace(events=FakeEvents()),
+            start=lambda func=None, **kw: None)
+        registry = mock.Mock()
+        registry.admits.return_value = True
+        with mock.patch.dict(sys.modules, {'webview': fake_webview}),                 mock.patch.object(bi, 'BulkRegistry', return_value=registry),                 mock.patch.object(bi, 'backup_after_session') as backup,                 mock.patch.object(bi, 'load_browser_layout',
+                                  return_value={'window': {'width': 1, 'height': 1, 'x': None, 'y': None},
+                                                'overlay': {}}),                 mock.patch.object(bi, '_desktop_rect', return_value=None):
+            bi.run_session(data / 'database.sqlite3', data, bulk=bulk, **kwargs)
+        return backup
+
+    def test_a_single_window_closed_without_saves_tells_the_backup_to_skip(self):
+        # 2026-12-07 洗い出し#8
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            backup = self.run_closed_window(data, window_id='single1', store='saiwaichou')
+            backup.assert_called_once()
+            self.assertIs(backup.call_args.kwargs['saved'], False)
+            self.assertIsNone(backup.call_args.kwargs['bulk_window_id'])
+            self.assertIn('backup_skipped', [e['kind'] for e in read_log(data)])
 
     def test_session_logs_start_states_and_closed_and_marks_the_status(self):
         with tempfile.TemporaryDirectory() as tmp:

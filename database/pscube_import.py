@@ -712,6 +712,14 @@ def _auto_backup(store, export_path, data_dir, status, today, metrics):
         written(light)
         written(atomic_copy(light, folder / VIEWER_DRIVE_NAME), shared=True)
     status.done('viewer')
+    # サイトセブンで「データのない台」の日ごとの数（閲覧ページ・共有カレンダーの日の画面に出す、2026-12-07）。
+    # 書けなくてもバックアップは成功のまま（表示が出ないだけ）。
+    try:
+        import site777_absent
+        absent = site777_absent.write_export(data_dir)
+        atomic_copy(absent, folder / site777_absent.EXPORT_NAME)
+    except (OSError, ValueError):
+        pass
     status.finish('success')
     metrics.results['pscube'] = 'success'
     return 'バックアップ済み'

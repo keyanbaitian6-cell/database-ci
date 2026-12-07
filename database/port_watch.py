@@ -6,15 +6,21 @@
 （閉じたあとの書き出しの分として LINGER_SECONDS も）、INTERVAL_SECONDS ごとに手元の一覧（netstat -anoq）を読んで、
 数とプログラム別の上位を data/logs/ports.log に残す。サイトへのアクセスは増えない（自分のPCの一覧を読むだけ）。
 TIME_WAIT の接続はプログラムの番号（PID）が 0 になるので、相手の場所（IP:ポート）で数える。Windows 以外では何もしない。
+
+2026-12-07（洗い出し#5）：12/7 6:42:45 に Windows が UDP の不足（4266）を記録したが、直前 6:42:40 の数えでは UDP は38しか
+使っていなかった。30秒ごとの数えでは短い山を取り逃がすので、見張っている間に System ログの Tcpip 4231・4266 が新しく
+出たら ports.log に port_exhausted として残し、そこから BURST_SECONDS の間は BURST_INTERVAL_SECONDS ごとに数える。
 """
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 from collections import Counter
+from datetime import datetime, timezone
 
 import error_log
 from site777_browser import DiagnosticLog
@@ -28,6 +34,10 @@ EPHEMERAL_START = 49152
 EPHEMERAL_COUNT = 16384
 # この割合を超えたら errors.log にも1行残す（間引きは error_log が受け持つ）
 HIGH_SHARE = 0.75
+# Windows の System ログの「使い捨ての番号が足りない」（Tcpip）。4231 は TCP、4266 は UDP。
+EXHAUSTION_EVENTS = {4231: 'tcp', 4266: 'udp'}
+BURST_SECONDS = 60
+BURST_INTERVAL_SECONDS = 5
 TCP_STATES = {'LISTENING', 'ESTABLISHED', 'TIME_WAIT', 'CLOSE_WAIT', 'SYN_SENT', 'SYN_RECEIVED', 'FIN_WAIT_1',
               'FIN_WAIT_2', 'LAST_ACK', 'CLOSING', 'CLOSED', 'DELETE_TCB'}
 
@@ -159,12 +169,48 @@ def snapshot(run=subprocess.run, names=process_names):
     return line
 
 
+_EVENT = re.compile(r"<EventID[^>]*>(\d+)</EventID>.*?<TimeCreated SystemTime='([^']+)'/>.*?"
+                    r"<EventRecordID>(\d+)</EventRecordID>", re.S)
+
+
+def parse_exhaustion_events(text):
+    """wevtutil の XML から、番号が足りない記録を [{'record', 'at'(UTC), 'proto'}] にする（古い順）。"""
+    found = []
+    for event_id, stamp, record in _EVENT.findall(text or ''):
+        proto = EXHAUSTION_EVENTS.get(int(event_id))
+        if proto is None:
+            continue
+        parts = re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z?', stamp.strip())
+        if parts is None:
+            continue
+        moment = datetime.fromisoformat(parts[1]).replace(
+            microsecond=int((parts[2] or '0')[:6].ljust(6, '0')), tzinfo=timezone.utc)
+        found.append({'record': int(record), 'at': moment, 'proto': proto})
+    return sorted(found, key=lambda e: e['record'])
+
+
+def read_exhaustion_events(run=subprocess.run, minutes=10):
+    """直近 minutes 分の Tcpip 4231・4266 を System ログから読む（自分のPCの記録を読むだけ。1回 0.1秒ほど）。"""
+    query = ("*[System[Provider[@Name='Tcpip'] and (EventID=4231 or EventID=4266) and "
+             f"TimeCreated[timediff(@SystemTime) <= {int(minutes * 60000)}]]]")
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    done = run(['wevtutil', 'qe', 'System', '/q:' + query, '/rd:true', '/c:20', '/f:xml'],
+               capture_output=True, timeout=30, creationflags=flags)
+    return parse_exhaustion_events(done.stdout.decode('utf-8', errors='replace'))
+
+
 class PortWatch:
     """PCアプリの画面の定期処理（Tk の after）から tick(取り込み窓が開いているか) を呼ぶ。
     数えるのは別の糸で行い、前の回が終わっていなければその回は飛ばす（画面を止めない）。"""
 
-    def __init__(self, data_dir, *, enabled=None, take=snapshot, clock=time.monotonic, start_thread=None):
+    def __init__(self, data_dir, *, enabled=None, take=snapshot, clock=time.monotonic, start_thread=None,
+                 events=None, wall=lambda: datetime.now(timezone.utc)):
         self.data_dir = data_dir
+        self.events = events or (read_exhaustion_events if sys.platform == 'win32' else (lambda: []))
+        self.wall = wall
+        self._since = None  # 見張りを始めた時刻（UTC）。これより前の記録は残さない
+        self._seen = set()
+        self._burst_until = None
         self.enabled = sys.platform == 'win32' if enabled is None else enabled
         self.log = DiagnosticLog(data_dir, LOG_NAME)
         self.take = take
@@ -185,6 +231,7 @@ class PortWatch:
         active = self._last_open is not None and now - self._last_open <= LINGER_SECONDS
         if active and not self._watching:
             self._watching = True
+            self._since = self.wall()
             self.log.write('watch_start')
         elif not active:
             if self._watching:
@@ -200,10 +247,33 @@ class PortWatch:
             raise
         return True
 
+    def next_delay_ms(self):
+        """次に tick を呼ぶまでの時間。番号が足りない記録が出てから BURST_SECONDS の間は短くする。"""
+        burst = self._burst_until is not None and self.clock() < self._burst_until
+        return (BURST_INTERVAL_SECONDS if burst else INTERVAL_SECONDS) * 1000
+
+    def _check_events(self):
+        try:
+            found = self.events()
+        except Exception as error:  # noqa: BLE001 - ログを読めなくても数えるのは続ける
+            error_log.record(self.data_dir, 'ports.events', error)
+            return
+        for event in found:
+            if event['record'] in self._seen or self._since is None or event['at'] < self._since:
+                continue
+            self._seen.add(event['record'])
+            at = event['at'].astimezone().isoformat(timespec='seconds')
+            self.log.write('port_exhausted', proto=event['proto'], event_at=at, record=event['record'])
+            error_log.note(self.data_dir, 'ports.exhausted',
+                           f'Windows が {event["proto"].upper()} の使い捨ての番号の不足を記録しました（{at}）。'
+                           '詳しくは data/logs/ports.log')
+            self._burst_until = self.clock() + BURST_SECONDS
+
     def _sample(self):
         try:
             line = self.take()
             self.log.write('ports', **line)
+            self._check_events()
             for proto in ('tcp', 'udp'):
                 used = line.get(f'{proto}_ephemeral', 0)
                 if used >= EPHEMERAL_COUNT * HIGH_SHARE:

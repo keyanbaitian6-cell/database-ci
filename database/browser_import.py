@@ -1792,6 +1792,7 @@ class _Bridge:
         self._documents = 0
         self._connection = BrowserConnection(start_url, page_allowed=is_allowed_url, same_response=lambda a, b: same_page_url(a.split('#')[0], b.split('#')[0]))
         self._children = []  # review windows still open when the browser closes
+        self._saves_started = 0  # この窓で起こした保存の処理の数（_children は終わったものを捨てるので別に数える）
         self._submit_lock = threading.Lock()
         self._retrying = False
         self._auto = AutoCapture()
@@ -2030,7 +2031,11 @@ class _Bridge:
                         raw = self._checked(probe['raw'])
                         payload = json.loads(raw) if isinstance(raw, str) else raw
                         if not isinstance(payload, dict) or payload.get('error'):
-                            self._auto.pause('ON・保存待機：読み取り内容を確認してください。', generation)
+                            # 理由を文に入れる（2026-12-07 洗い出し#4）。12/7 朝は4窓がこの文で止まったが、理由（日付の不一致）が
+                            # 窓の記録（meruhen-browser.log の state）に残らず、errors.log の2行で偶然分かった。
+                            reason = str(payload.get('error')).strip() if isinstance(payload, dict) else ''
+                            self._auto.pause('ON・保存待機：読み取り内容を確認してください。' +
+                                             (f'（{reason[:100]}）' if reason else ''), generation)
                         else:
                             day = resolve_day(payload)
                             key = (probe['kind'], current.split('#')[0], day,
@@ -2672,6 +2677,7 @@ class _Bridge:
         self._children.append(subprocess.Popen(command, env={**os.environ,
             'DATABASE_ADVANCE_SIGNAL': str(self._signal_path),
             'DATABASE_CAPTURE_TABLES_ONLY': '1' if self._tables_only else '0'}))
+        self._saves_started += 1
 
 
 def _load_payload(payload_path):
@@ -3302,7 +3308,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
          message=str(starter.last_message)[:160] if starter is not None else None)
     if bridge._layout['window'].get('x') is not None:
         save_browser_layout(Path(db_path).parent, bridge._layout)
-    backup_after_session(bridge._children, db_path, bulk_window_id=window_id if bulk is not None else None)
+    saved = getattr(bridge, '_saves_started', 1) > 0
+    if not saved and bulk is None:
+        note('backup_skipped', reason='no_saves')
+    backup_after_session(bridge._children, db_path, bulk_window_id=window_id if bulk is not None else None,
+                         saved=saved)
 
 
 def webview_storage(db_path):
@@ -3312,18 +3322,23 @@ def webview_storage(db_path):
     return folder
 
 
-def backup_after_session(children, db_path, *, bulk_window_id=None):
+def backup_after_session(children, db_path, *, bulk_window_id=None, saved=True):
     """Take the automatic backup once, after the browser window has closed.
 
     A review window that is still open finishes (and saves) first, so the
     backup includes it. A failed backup never raises: it is retried on the
     next close, and the saved records are already safe in SQLite.
+    saved=False（この窓で保存の処理を1つも起こさなかった）単独の窓は書き出さない（2026-12-07 洗い出し#8。
+    12/7 7:20 に、開いただけの単独窓4つを閉じたあと、書き出しが4回重なって17〜73秒ずつかかった）。
+    一括の窓は、最後の窓がまとめて書き出す台帳の数え方があるので、今までどおり。
     """
     for child in children:
         try:
             child.wait()
         except Exception:  # noqa: BLE001 - a vanished child has nothing to wait for
             pass
+    if bulk_window_id is None and not saved and not children:
+        return None
     # 同じ時点の写しから書く（書き出し中に別の処理が台を消しても、台も削除印も無いファイルにしない。2026-11-01）。
     return backup_from_snapshot(db_path, Path(db_path).parent, bulk_window_id=bulk_window_id)
 

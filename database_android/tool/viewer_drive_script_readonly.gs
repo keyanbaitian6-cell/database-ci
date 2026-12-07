@@ -55,6 +55,13 @@ function doGet(e) {
   const key = (e && e.parameter && e.parameter.file) || '';
   if (key === 'daily-learning') return readDailyLearning();
   if (key === 'event-candidates') return readEventCandidates();
+  // サイトセブンで「データのない台」だった日ごとの機種数・台数（PCが pscube-viewer-drive.json の横に書く、2026-12-07）。
+  // 閲覧ページ・共有カレンダーの P-STATION の日の画面に1行出すだけ。無ければ空の一覧を返す。
+  if (key === 'pscube-absent') {
+    const file = latestFile('pscube-absent-days.json');
+    return respond(file && file.getSize() <= 256 * 1024 ? file.getBlob().getDataAsString('UTF-8')
+      : JSON.stringify({format: 'pscube-absent-days', version: 1, days: []}));
+  }
   if (key === '' && !(e && e.parameter && (e.parameter.parts || e.parameter.check))) logAccess(e && e.parameter && e.parameter.u);
   // 週の構成はPCが作り、共有で編集した記号を重ねて返す。
   if (key === 'event-history') {

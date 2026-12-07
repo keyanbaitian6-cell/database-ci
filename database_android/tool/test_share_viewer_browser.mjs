@@ -122,6 +122,7 @@ try {
     assert.deepEqual(storage, {'database-viewer-remote': 'mine', 'database-share-script-id': id, 'database-share-name': 'himawari'});
     assert.deepEqual(urls.slice().sort(), [
       '?file=event-candidates', '?file=event-history', '?file=events', '?file=pscube&check=1',
+      '?file=pscube-absent',
       '?file=pscube-events', '?file=rainbow', '?u=himawari&check=1&access=1',
     ], '呼び名は最初の読み込みにだけ付ける');
     assert.equal(await page.locator('[data-event-candidates]').count(), 0, '旧GASでは注目候補を表示しない');

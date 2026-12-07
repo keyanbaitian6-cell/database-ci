@@ -12,7 +12,7 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 // 利用者自身の閲覧ページ（database-viewer の保存名）とは別の名前を使う。スクリプトのIDはページに書かず、渡すリンクの # の後ろに付ける。
 import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
-import {
+import {absentDayText, parseAbsentDays, 
   MERUHEN_STORES, netEstimateNote, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, indexRecords, lowGamesNote,
   meruhenRecords, mergeEvents, monthWeeks, pscubeRecords, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
   IDLE_DAY_CHOICES, IDLE_DEFAULT_DAYS, IDLE_DEFAULT_GAMES, IDLE_GAMES_CHOICES, idleVarietyRacks, storeDays,
@@ -241,8 +241,8 @@ async function load() {
 
 async function updateDocuments(loadingId) {
   const base = `https://script.google.com/macros/s/${loadingId}/exec`;
-  const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates] = await Promise.allSettled(
-    [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates']
+  const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates, pscubeAbsent] = await Promise.allSettled(
+    [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates', '?file=pscube-absent']
       .map((q, i) => i < 2 ? fetchViewerDocument(base + q, i === 0 ? 'meruhen' : 'pscube', getJson) : getJson(base + q)));
   const doc = (r) => (r.status === 'fulfilled' && r.value && !r.value.error ? r.value : null);
   const m = doc(meruhen), p = doc(pscube);
@@ -274,6 +274,8 @@ async function updateDocuments(loadingId) {
   // 未更新GASや未生成環境では警告を出さず、取得状況の欄とイベントのある日の1行だけで知らせる（2026-12-05 レビュー⑤'）。
   metadata.eventCandidates = freshEventCandidates || parseEventCandidates(saved.eventCandidates) || null;
   state.eventCandidatesStatus = eventCandidatesStatus(eventCandidates);
+  // データのない台の数（2026-12-07）。古いスクリプト・読めないときは前に保存した分（無ければ出さない）。
+  metadata.pscubeAbsent = parseAbsentDays(doc(pscubeAbsent)) ? doc(pscubeAbsent) : saved.pscubeAbsent ?? null;
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
   for(const [site,value] of [['meruhen',m],['pscube',p]]) if(value) metadata.health[site]={
@@ -306,6 +308,7 @@ async function updateDocuments(loadingId) {
 function showDocuments(m, p, metadata = {}) {
   state.eventHistory = null;
   state.eventCandidates = parseEventCandidates(metadata.eventCandidates);
+  state.pscubeAbsent = parseAbsentDays(metadata.pscubeAbsent);
   state.historyDocument = metadata.eventHistory??null;
   try {
     if (metadata.eventHistory) state.eventHistory = parsePrivateHistory(mergeHistoryCells(metadata.eventHistory,localHistoryEdits(),{strict:false}));
@@ -587,6 +590,12 @@ const shortDate = (day) => `${Number(day.slice(5, 7))}/${Number(day.slice(8))}`;
 
 /** `2026-10-09` → `10/9（金）`（狭い選択欄用）。 */
 const shortDateWeek = (day) => `${shortDate(day)}（${WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()]}）`;
+
+/** P-STATION の日の画面：サイトにデータが無い台の数（無ければ ''）。 */
+function absentLine(day) {
+  const text = absentDayText(state.pscubeAbsent, state.store, day);
+  return text ? `<p class="event-line" data-absent-racks>${esc(text)}</p>` : '';
+}
 
 function eventLine(day) {
   const event = eventLabel(state.model.events.get(`${state.store}|${day}`));
@@ -1187,6 +1196,7 @@ function openDay(first) {
       <p class="store">${esc(storeLabel(state.store))}</p>
       <h2 id="sheet-title">${dateLabel(view.day)}</h2>
       ${eventLine(view.day)}
+      ${absentLine(view.day)}
       ${birthdayLines(view.day)}
       ${trendNotesBox(view.day)}
       ${nextDayEventCandidatesBox(view.day)}
@@ -1771,6 +1781,7 @@ function openSummary(first) {
       <p class="store">${esc(storeLabel(state.store))}</p>
       <h2 id="sheet-title">${dateLabel(view.day)}</h2>
       ${eventLine(view.day)}
+      ${absentLine(view.day)}
       ${birthdayLines(view.day)}
       ${trendNotesBox(view.day)}
       <p class="total total-card total-rate" data-win-rate><span class="label">勝率</span>
@@ -1792,6 +1803,7 @@ function openBirthdays(first) {
       <p class="store">${esc(storeLabel(state.store))}</p>
       <h2 id="sheet-title">${dateLabel(view.day)}</h2>
       ${eventLine(view.day)}
+      ${absentLine(view.day)}
       ${birthdayLines(view.day)}
       <p class="note">この日は台のデータがありません。</p>
       ${trendNotesBox(view.day)}`;

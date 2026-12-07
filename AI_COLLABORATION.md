@@ -19,12 +19,12 @@
 ## いま生きている引き継ぎ（未公開・未送信・確認待ち）
 
 - 月替わりや旬替わりで過去記録を `ai_collaboration/` へ移しても見落とさないよう、直近の未完了事項だけを短く置き、完了したら消す（恒久ルール・長期の期日は `AGENTS.md` が正）。
-- **担当表（12/5 Claude）**：末尾の「2026-12-05 Claude（Opus 5.5）：改善点の洗い出しと3AIの担当分け」の表（8件）。済んだ担当は、ここと表の行に「済」と書く。
-- **送信・公開**：12/5 昼、Claude が Gemini の一時ブランチ `198fff0`（イベント別自動学習）と Codex の未送信4コミットを取り込んで正本 `main` へ送信（末尾「2026-12-05 昼 Claude（Opus 5.5）：Gemini の一時ブランチ…」）。`database-ci` は16日に追いつかせる。閲覧ページ `f2699ac`・共有カレンダー `0a643e6`（12/5、イベント別候補）を公開済みで、今回の送信では公開は要らない。
-- **イベント別自動学習（Gemini、12/5）**：PCアプリを起動し直したあとの実データでの初回実行（`data/event-learning/state.sqlite3` ができる・`errors.log` に `event-candidates` が出ない）は未確認。手で動かすバッチの安全策（12/5 午後 Claude）と Gemini の担当4・5は、12/6 0時台に全体ゲートのあと正本へ送信。閲覧ページ（`3d860e2`）・共有カレンダー（`54042be`）にも12/6 0時台に公開。末尾の節。
-- **今夜（12/5の夜）の取り込みのあとに見るもの**：担当表の6（Claude、12/6朝）。
-- **取り込み窓の記録（A）とポートの見張り（B）**（12/6 Claude）：PCアプリを起動し直したあとの晩に、`data/logs/meruhen-browser.log`・`data/logs/ports.log` で、止まった窓の理由と0時台のポートの使い手を確かめる。末尾の 12/6 朝の2節。
-- **Codex 担当1〜3**：文書7件の整理、CI試験の修正・時間依存一覧、メルヘンの空リンク共有はローカルで済。担当1の `AGENTS.md` の予定2行は利用者の確認待ち。4コミットは 12/5 昼に利用者の決定で正本へ送信した（Claude）。
+- **12/7 夜の直し（Claude、末尾「2026-12-07 夜 Claude（Opus 5.5）：洗い出しの1〜9の直し」）**：PCアプリを `database/start.cmd` で起動し直すまで効かない。起動し直したあとの朝に、一括取り込みが前の営業日で開くこと・`errors.log` に日付の不一致が出ないことを見る。Google の閲覧用スクリプト2本（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`）は利用者の貼り替え待ち（貼り替えるまで「データが無い台」の行は閲覧ページ・共有カレンダーに出ないだけ）。
+- **担当1（Codex）**：`AGENTS.md` の予定2行（DeepSearch の前向き検証 2027-04-08以降・分割ツールの運用）は利用者の確認待ち。
+- **担当8（段階B）**：B5 は公開済み、iPhone の一致待ち。期限は 2027-01-05ごろ。
+- **iPhone で見るもの（利用者）**：共有カレンダーの帯の直し（12/6）、幸町のバラエティ週表の自動作成（12/1、12/7 の週から）。
+- **12/16**：月後半の送り先 `database-ci` を正本に追いつかせる（`tools/push_ci.py` が決める）。
+- 12/5〜12/6 の済んだ項目（担当2〜7、取り込み窓の記録 A・ポートの見張り B、イベント別自動学習の初回）は 12/7 夕方の洗い出しの「前回…の状態」の表で確かめたので、ここから外した。
 
 ### 2026-12-01 0時 Claude（Opus 5.5）：サイトセブンの窓に「読み込み待ち」のカードを足した
 
@@ -1696,3 +1696,45 @@
 | 決まりで説明できない欠けだけを挙げる | 済 | P-STATION は毎日295台で照合。メルヘンは毎日同じ台数 |
 | 見てはいけない成績を開かない | 済 | `journal.sqlite3` は開いていない。`daily-learning.json` は状態・時刻・件数だけ |
 | 対象サイトに接続しない・コードを変えない | 済 | 保存済みの記録だけを読んだ |
+
+## 2026-12-07 夜 Claude（Opus 5.5）：洗い出しの1〜9の直し
+
+- 依頼：利用者「修正したほうがいいものすべて修正お願いします。今回はclaudeのみで。」（上の「問題点・改善点の洗い出し」への答え）。#2 の印を出す画面は、利用者が「PC・閲覧ページ・共有カレンダー」を選んだ（Android の APK は作らない）。
+- 基準：`83da7ea`（手元の main＝正本の main）。対象サイトには接続していない。`journal.sqlite3` は開いていない。
+- しなかったこと（利用者の決定・この節の範囲外）：#2 の見直しでサイトへ取り直しに行く（アクセスが増える）、12/7 の前向き検証の数え方、#9 の古い写しの削除（利用者が決める）、案 C（根拠なし）。#11 は冒頭の引き継ぎ欄を書き直した。
+
+### 直したもの
+
+- **#1 朝の一括取り込みの日付**（`database/meruhen_bulk.py` `_refill_day`）：営業日の切り替え（3時）から正午（`REFILL_UNTIL_HOUR`）までは、窓を前の営業日で開く。12/7 6:37 に 12/7 で開いて、サイトの 12/6 と合わず止まった件。23:40・0:30 は今までどおりその営業日。
+- **#2 P-STATION のデータが無い台の印**（新規 `database/site777_absent.py`）：
+  - サイトセブンの取り込み（`site777_session.py`）が、確定した日（23:30以降に読んだ日）の「データのない台」を機種ごとに `data/site777-absent.json` に覚える。取り込み直しで数値が出た機種は外す。確定前の日は覚えない。採点・翌日候補・日次学習・前向き検証の数え方は変えない。
+  - 12/6 分は `data/logs/site777-browser.log` の `racks_without_data`（12/7 7:18 ごろ、確定後に読んだ行）から補った：**23機種・69台**（洗い出しの表の「22機種」は数え違い。機種コードで数えると23）。
+  - 書き出し：P’s CUBE のバックアップのたびに `pscube-absent-days.json`（日ごとの機種数・台数だけ。機種名・台番号は出さない）を `data/` と同期フォルダへ。12/6 分はこの作業で同期フォルダ（`G:\マイドライブ\database共有`）にも置いた。
+  - PC：P-STATION の保存データの画面（`pscube_report.py`）の台数の下に「サイトにデータが無い台：23機種・69台（取り込んでいません）」。
+  - Google の閲覧用スクリプト2本：`?file=pscube-absent` でそのファイルを返す（無ければ空の一覧）。自分用は `diagnostic` の capabilities に `pscube-absent` を足した。**利用者の貼り替えが要る**（照合用の版 `1f34387b136e` は変えていないので、ほかの2本の貼り替えは要らない）。
+  - 閲覧ページ（`viewer_main.dart`・新規 `pscube_absent_days.dart`）：P-STATION の日の画面のイベントのボタンの上に同じ1行。読み込むたびに取り直す。`web/shared_events.mjs` の読める一覧に `pscube-absent` を足した（1回目のゲートで、足し忘れを `test_daily_learning.mjs` が捕まえた）。
+  - 共有カレンダー（`share_viewer/app.mjs`・`data.mjs`）：日の画面（台のある日・集計だけの日・台の無い日）に同じ1行。取れないときは前に保存した分。
+- **#3 PCアプリの二重起動**（`database/app.py`）：起動の最初に `process_lock.hold_app` を取り、取れなければ「PCアプリはすでに起動しています…」と出して画面を開かずに終わる。鍵の確認自体が失敗したときは今までどおり起動する（`app.presence_lock` を記録）。終わるときに鍵を外す。
+- **#4 保存待機の理由**（`database/browser_import.py`）：「ON・保存待機：読み取り内容を確認してください。」の後ろに、読み取りの誤りの文（100字まで）を付けて `meruhen-browser.log` の状態に残す。
+- **#5 ポート不足の記録**（`database/port_watch.py`）：System ログの Tcpip 4231（TCP）・4266（UDP）を見張りの合間に読み、新しいものを `ports.log` に `port_exhausted`、`errors.log` に `ports.exhausted` で1回ずつ残す。出たあと60秒は5秒ごとに測る。読めないときは `ports.events` に残す。実ログで 11/30〜12/7 の9件を読めることを確かめた。
+- **#6 次の移動で切られた読み込み**（`pscube_connection.py`・`site777_browser.py`）：読み込みの失敗が、あとから始まった別の移動に切られたものなら記録に `replaced: true` を付け、失敗した URL はその移動を始めたときの URL を書く。窓を開いた直後の ConnectionAborted と本当の失敗を分けられる。
+- **#7 正常の知らせ**（`database/forward_validation.py`）：前向き検証の自動保存に成功したときは `errors.log` に書かない（失敗だけ書く）。
+- **#8 何も保存しなかった窓**（`database/browser_import.py`）：単独の窓（一括の子でない）で保存を1回も始めずに閉じたときは、閉じたあとの書き出しをしない（`backup_skipped` reason `no_saves`）。一括の子・保存した窓は今までどおり。
+
+### 試験
+
+- 足した試験：`test_meruhen_review.py` `MorningBulkDayTests` 3件（直しを外すと落ちることを確認）、`test_event_manual_run.py` `SecondAppInstanceTests` 2件（同）、`test_capture_diagnostics.py`（ポート不足・ログ読めない・XML の読み方・切られた読み込み・保存しなかった窓）、`test_site777_browser.py` 1件、`test_auto_capture.py` 2件、`test_database.py` 1件、`test_forward_validation.py` の期待を変更、新規 `test_site777_absent.py` 5件、`test_site777_session.py` 1件と確認の追加、`test_viewer_drive_script_readonly.mjs` 1件、新規 `test_absent_days.mjs` 2件、新規 `test/pscube_absent_days_test.dart` 2件。`test_pscube_sync.py`・`test_anaslo_net.py`・`test_share_viewer_browser.mjs` は、同期フォルダの新しいファイル・共有カレンダーの新しい読み込みに合わせて期待を直した（PC の取り込みが新しいファイルを拾わないことも確かめる）。
+- 全体ゲート1回目（`C:\w\cbw-fix1207`）：PC 1,555件 OK、Flutter 963件 OK。JS は `test_daily_learning`（読める一覧の足し忘れ）と `test_share_viewer_browser`（読み込みの一覧の期待）の2件が落ちた。直して2件を流し直して成功。
+- 全体ゲート2回目：`C:\w\cbw-fix1207b` で **ALL PASSED**（PC 1,555件・Flutter 963件・JS/画面試験 114項目 OK）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 朝の一括取り込みが前の営業日で開く | 済（試験） | `MorningBulkDayTests` 3件。実機は次の朝（PCアプリ起動し直し後） |
+| P-STATION のデータが無い台の数を PC・閲覧ページ・共有カレンダーに出す | 済（試験）・閲覧ページと共有カレンダーは Google の貼り替え待ち | `test_site777_absent.py`、`test_absent_days.mjs`、`pscube_absent_days_test.dart`、`test_viewer_drive_script_readonly.mjs`。12/6＝23機種・69台を `data/` と同期フォルダに置いた |
+| 数え方（採点・候補・日次学習・前向き検証）を変えない | 済 | 記録は別ファイル。DB の記録は変えていない |
+| 二重起動を止める | 済（試験） | `SecondAppInstanceTests` 2件 |
+| 止まった理由・ポート不足・切られた読み込みを記録に残す | 済（試験） | `test_capture_diagnostics.py` ほか。ポート不足は実ログ9件を読めた |
+| 正常の知らせを errors.log に書かない・保存しない窓は書き出さない | 済（試験） | `test_forward_validation.py` 39件、`test_database.py` |
+| 全体ゲート ALL PASSED | 済 | `C:\w\cbw-fix1207b` |
+| 実サイト・実 iPhone での見え方 | 未確認 | 対象サイトに接続していない。利用者の次の取り込み・貼り替えのあと |
+| Android | 未更新 | APK は利用者の指示待ち（Android アプリには印を出していない） |

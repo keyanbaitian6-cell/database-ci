@@ -391,6 +391,7 @@ class LeftoverWindowTests(LauncherReviewTests):
     def leave_one_window(self, day):
         """day の6窓を開き、長町南・上だけを残して5窓を閉じる。"""
         self.day = day
+        self.at(day, 20, 0)  # 朝に流すと前の営業日で開くため、押した時刻を夜に固定する
         self.launcher.launch()
         for process in self.processes[1:]:
             process.code = 0
@@ -449,6 +450,46 @@ class LeftoverWindowTests(LauncherReviewTests):
         started, skipped, failed = self.launcher.launch()
         self.assertEqual((len(started), len(skipped), failed), (5, 1, []))
         self.assertEqual({window.day for window in started}, {today})
+
+
+class MorningBulkDayTests(LauncherReviewTests):
+    """2026-12-07 洗い出し#1：3時を過ぎてから押すと6窓が当日の日付で開き、サイトはまだ前の日を出しているため
+    「URL/ページ表示の日付が一致しません」で保存待機のまま止まった。正午までは前の営業日で開く。"""
+
+    def days_opened(self):
+        return {c[c.index('--day') + 1] for c in (p.command for p in self.processes)}
+
+    def test_morning_press_without_windows_opens_the_previous_business_day(self):
+        today, yesterday = bi.recent_days()[:2]
+        self.day = today
+        self.at(today, 6, 37)
+        started, skipped, failed = self.launcher.launch()
+        self.assertEqual((len(started), skipped, failed), (6, [], []))
+        self.assertEqual(self.days_opened(), {yesterday})
+
+    def test_just_before_noon_is_still_the_previous_day_and_noon_is_today(self):
+        today, yesterday = bi.recent_days()[:2]
+        self.day = today
+        self.at(today, 11, 59)
+        self.launcher.launch()
+        self.assertEqual(self.days_opened(), {yesterday})
+        for process in self.processes:
+            process.code = 0
+        for record in self.launcher.registry.entries():
+            self.launcher.registry.finish(record.window_id)
+        self.processes.clear()
+        self.at(today, 12, 0)
+        self.launcher.launch()
+        self.assertEqual(self.days_opened(), {today})
+
+    def test_night_press_and_after_midnight_keep_the_business_day(self):
+        today = bi.recent_days()[0]
+        self.day = today
+        self.at(today, 23, 40)
+        self.launcher.launch()
+        self.assertEqual(self.days_opened(), {today})
+        self.at(today, 0, 30, next_day=True)  # 深夜0:30（暦では翌日）は、まだ同じ営業日
+        self.assertEqual(len(self.launcher.launch()[1]), 6)
 
 
 class LeftoverWindowAppTests(unittest.TestCase):

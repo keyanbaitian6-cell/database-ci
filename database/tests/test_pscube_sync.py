@@ -69,8 +69,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(status, 'バックアップ済み')
         names = {p.name for p in self.sync.iterdir()}
         # 同期フォルダの目印（2026-11-03、core.SYNC_MARK_NAME）も置く。
+        # サイトセブンのデータのない台の日ごとの数（2026-12-07、閲覧ページ・共有カレンダー用）も置く。
         self.assertEqual(names, {'database-backup-auto.json', AUTO_BACKUP_NAME, VIEWER_DRIVE_NAME, 'backups',
-                                 'database-sync-folder.json'})
+                                 'database-sync-folder.json', 'pscube-absent-days.json'})
         self.assertEqual((self.sync / 'database-backup-auto.json').read_text(encoding='utf-8'), '{"keep":1}')
         self.assertEqual([p.name for p in (self.sync / 'backups').iterdir()], ['pscube-backup-2026-10-01.json'])
         full = json.loads((self.sync / AUTO_BACKUP_NAME).read_text(encoding='utf-8'))

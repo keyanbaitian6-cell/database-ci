@@ -40,6 +40,7 @@ import 'store_pattern_page.dart';
 import 'theme.dart';
 import 'variety_idle.dart';
 import 'variety_week.dart';
+import 'pscube_absent_days.dart';
 import 'viewer_bridge.dart';
 import 'viewer_data.dart';
 import 'viewer_pages.dart';
@@ -138,6 +139,18 @@ class _ViewerHomeState extends State<ViewerHome> {
   /// Driveの自動読み込みに使う、Googleのスクリプトのアドレス（未設定なら null）。
   String? _remote;
   var _syncing = false;
+
+  /// サイトにデータが無い台の日ごとの1行（P-STATION、2026-12-07）。読み込むたびに取り直す。
+  Map<String, String> _absentDays = const {};
+  String? _absentFor;
+
+  void _loadAbsentDays(String url) {
+    _absentFor = url;
+    fetchSharedEvents(url, 'pscube-absent').then((text) {
+      final days = parsePscubeAbsentDays(text);
+      if (mounted && _absentFor == url) setState(() => _absentDays = days);
+    }, onError: (Object _) {});
+  }
 
   /// Driveの最新かどうかを最後に確かめた時刻（中身が同じで読み直さなかったときも）。
   DateTime? _checkedAt;
@@ -773,6 +786,9 @@ class _ViewerHomeState extends State<ViewerHome> {
       _attachRemoteCurves(data);
     }
     _dataVersion++;
+    if (!rainbowOnly && data.source == 'pscube' && _remote != null) {
+      _loadAbsentDays(_remote!);
+    }
     viewerDataRevision.value++;
     _scoredFor = null;
     final first = data.records.firstOrNull;
@@ -1621,6 +1637,15 @@ class _ViewerHomeState extends State<ViewerHome> {
           const SizedBox(height: 8),
         ],
         if (isPscubeStore(store) && day != null) ...[
+          if (_absentDays[day] case final absent?
+              when store == pscubeAbsentStore) ...[
+            Text(
+              absent,
+              key: const ValueKey('pscube-absent-racks'),
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+          ],
           OutlinedButton.icon(
             onPressed: () => _editPscubeEvent(store, day),
             icon: const Icon(Icons.event_note_outlined),

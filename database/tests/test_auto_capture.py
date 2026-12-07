@@ -145,6 +145,16 @@ class BridgeAutoCaptureTests(unittest.TestCase):
         self.bridge._spawn.assert_not_called()
         self.assertIn('ページ切り替え待ち', self.bridge.get_auto_capture()['message'])
 
+    def test_unreadable_page_states_the_reason_in_the_waiting_message(self):
+        # 2026-12-07 洗い出し#4：保存待機の理由が窓の記録に残らなかった。
+        self.probe = dict(self.probe, raw=json.dumps(dict(
+            error='取り込みできません：URL/ページ表示の日付が一致しません（2026-12-07, 2026-12-06）。')))
+        self.bridge._auto_tick()
+        self.bridge._spawn.assert_not_called()
+        message = self.bridge.get_auto_capture()['message']
+        self.assertIn('保存待機', message)
+        self.assertIn('日付が一致しません（2026-12-07, 2026-12-06）', message)
+
     def test_challenge_waits_then_resumes_without_off(self):
         valid = self.probe
         self.probe = dict(error='確認画面で待機')
@@ -303,6 +313,21 @@ class BridgeAutoCaptureTests(unittest.TestCase):
             thread.join(2)
             self.assertFalse(thread.is_alive(), 'save admission deadlock')
         bridge._spawn_unlocked.assert_called_once()
+
+    def test_started_saves_are_counted_even_after_the_finished_ones_are_dropped(self):
+        # 2026-12-07 洗い出し#8：閉じたときに保存を起こしたかで書き出しを決める。_children は終わった保存を捨てるので別に数える。
+        import subprocess
+        from unittest.mock import patch
+        bridge = _Bridge('unused.db', 'unused-reports', 'unused.py')
+        bridge._window = Mock()
+        bridge._window.get_current_url.return_value = 'https://example.invalid/'
+        self.assertEqual(bridge._saves_started, 0)
+        done = Mock(poll=Mock(return_value=0))
+        with patch.object(subprocess, 'Popen', return_value=done):
+            bridge._spawn_unlocked('graph', '{}')
+            bridge._spawn_unlocked('table', '{}')
+        self.assertEqual(bridge._children, [done])  # 終わった1つ目は捨てられる
+        self.assertEqual(bridge._saves_started, 2)
 
     def test_repaired_payload_on_same_page_can_resume(self):
         self.bridge._auto_tick()

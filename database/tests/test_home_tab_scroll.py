@@ -13,7 +13,7 @@ import app
 
 class HomeTabScrollTest(unittest.TestCase):
     def test_home_and_sync_tabs_use_scroll_page(self):
-        source = inspect.getsource(app.main)
+        source = inspect.getsource(app._main_window)  # 画面の本体（2026-12-07 に main から分けた）
         self.assertIn('home_page, tab_home = scroll_page(notebook)', source)
         self.assertIn('sync_page, tab_sync = scroll_page(notebook)', source)
         self.assertIn("notebook.add(home_page, text='  取り込み  ')", source)

@@ -369,7 +369,10 @@ def _run_once(plan, data_dir: Path, *, runner=subprocess.run, now=None) -> tuple
             '前向き検証の自動保存で止まったものがあります：' +
             (' / '.join(stops) or '終了コード ' + ', '.join(f'{n}={codes[n]}' for n in failed)))
     _append_log(data_dir, started, outs)
-    error_log.note(data_dir, 'forward.auto', text)
+    if not ok:
+        # 成功の知らせは errors.log に書かない（2026-12-07 洗い出し#7。毎日1行入り、エラーの一覧が読みにくかった）。
+        # 成功したことは forward-validation.log と画面の文に残る。
+        error_log.note(data_dir, 'forward.auto', text)
     return ok, text
 
 
