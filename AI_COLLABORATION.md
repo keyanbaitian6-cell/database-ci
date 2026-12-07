@@ -19,7 +19,7 @@
 ## いま生きている引き継ぎ（未公開・未送信・確認待ち）
 
 - 月替わりや旬替わりで過去記録を `ai_collaboration/` へ移しても見落とさないよう、直近の未完了事項だけを短く置き、完了したら消す（恒久ルール・長期の期日は `AGENTS.md` が正）。
-- **12/7 夜の直し（Claude、末尾「2026-12-07 夜 Claude（Opus 5.5）：洗い出しの1〜9の直し」）**：PCアプリを `database/start.cmd` で起動し直すまで効かない。起動し直したあとの朝に、一括取り込みが前の営業日で開くこと・`errors.log` に日付の不一致が出ないことを見る。Google の閲覧用スクリプト2本（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`）は利用者の貼り替え待ち（貼り替えるまで「データが無い台」の行は閲覧ページ・共有カレンダーに出ないだけ）。
+- **12/7 夜の直し（Claude、末尾「2026-12-07 夜 Claude（Opus 5.5）：洗い出しの1〜9の直し」）**：PCアプリを `database/start.cmd` で起動し直すまで効かない。起動し直したあとの朝に、一括取り込みが前の営業日で開くこと・`errors.log` に日付の不一致が出ないことを見る。Google の閲覧用スクリプト2本は貼り替え済み（利用者の報告）。閲覧ページ・共有カレンダーの 12/6 に「データが無い台」の行が出るかは未確認。
 - **担当1（Codex）**：`AGENTS.md` の予定2行（DeepSearch の前向き検証 2027-04-08以降・分割ツールの運用）は利用者の確認待ち。
 - **担当8（段階B）**：B5 は公開済み、iPhone の一致待ち。期限は 2027-01-05ごろ。
 - **iPhone で見るもの（利用者）**：共有カレンダーの帯の直し（12/6）、幸町のバラエティ週表の自動作成（12/1、12/7 の週から）。
@@ -1745,3 +1745,4 @@
 - 閲覧ページ（`keyanbaitian6-cell/database-viewer`）：`3d860e2..bbbf5c0`（source `08781a3`）。`tool/stage_viewer.py` で載せ、ゲート2回目の viewer-stage と全ファイル同じ。中身が変わったのは `main.dart.js`・`shared_events.mjs` だけ。配信 47788481294 は記録時点で実行中。
 - 共有カレンダー（`keyanbaitian6-cell/database-share`）：`ebd92a3..09c2a2c`（版 `4c69cf8e97b7`、source `08781a3`）。`tool/stage_share_viewer.py` で載せ、ゲート2回目の share-stage と全ファイル同じ。変わったのは9ファイル（`app.mjs`・`data.mjs` と版の付く物）。配信 47788489127 は記録時点で実行中。
 - 利用者にお願いすること：① PCアプリを閉じて `database/start.cmd` で起動し直す（今回の直しはそれまで効かない）。② Google の閲覧用スクリプト2本（自分用 `viewer_drive_script.gs`・共有用 `viewer_drive_script_readonly.gs`）を貼り替えて「新バージョン」でデプロイ（それまで閲覧ページ・共有カレンダーの「データが無い台」の行は出ないだけで、ほかは今までどおり動く）。Android の APK は未更新（利用者の指示待ち）。
+- 追記（12/7 夜）：利用者の報告「張り替えたよ」＝Google の閲覧用スクリプト2本（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`）を貼り替え済み（利用者の報告。AI は Google 側を見ていない）。正本の CI [47788406072](https://github.com/imakurudev-eng/database/actions/runs/47788406072)（`08781a3`）は3ジョブとも**成功**（AI が確認）。閲覧ページ・共有カレンダーの P-STATION 12/6 に「サイトにデータが無い台：23機種・69台」が出るかは、利用者の画面で未確認。
