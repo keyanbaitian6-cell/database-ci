@@ -94,6 +94,18 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
     return Map<String, dynamic>.from(raw as Map);
   }
 
+  /// 送信待ちの顔文字があるか。無いときは「未送信の顔文字を再送」を出さない（2026-12-08 利用者の画面写真：
+  /// 送るものが無いのに押せて「共有用Apps Scriptの更新後に再読み込みしてください。」と出た）。
+  bool get _hasPendingWebHistory {
+    try {
+      final pending = _pendingWebHistory();
+      return (pending['cells'] as List).isNotEmpty ||
+          (pending['recommendation_results'] as List? ?? []).isNotEmpty;
+    } on Object {
+      return true; // 読めない送信待ちは、再送の失敗の知らせで気づけるように残す
+    }
+  }
+
   bool get _saiwaichou => widget.store == saiwaichouHistoryStore;
   String get _title => _saiwaichou ? '幸町のバラエティ履歴' : '長町南のイベント履歴';
   bool get _editable => !_saiwaichou && (widget.onSave != null || kIsWeb);
@@ -284,6 +296,10 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
       throw const FormatException('共有するにはGoogleドライブの自動読み込みを設定してください。');
     }
     final pending = _pendingWebHistory();
+    if ((pending['cells'] as List).isEmpty &&
+        (pending['recommendation_results'] as List? ?? []).isEmpty) {
+      throw const FormatException('未送信の顔文字はありません。');
+    }
     final cells = _sharedEditing
         ? (pending['cells'] as List).take(100).toList()
         : <dynamic>[];
@@ -1020,7 +1036,7 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
               child: Text(_status),
             ),
           if (_busy) const LinearProgressIndicator(),
-          if (kIsWeb && !_saiwaichou)
+          if (kIsWeb && !_saiwaichou && _hasPendingWebHistory)
             TextButton(
               onPressed: () async {
                 try {

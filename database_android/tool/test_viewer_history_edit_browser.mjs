@@ -40,6 +40,8 @@ try{
       const json=body=>route.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(body)});
       if(request.method()==='POST'){
         const body=JSON.parse(request.postData());posts.push(body);
+        // 393px では1回目の送信を失敗させ、送信待ちが残る間だけ再送ボタンが出ることを確かめる（2026-12-08）。
+        if(width===393&&posts.length===1) return json({ok:false,error:'試験の送信失敗'});
         shared={...shared,cells:[...shared.cells,...body.cells]};
         return json({ok:true,history:shared});
       }
@@ -60,10 +62,19 @@ try{
       await page.getByRole('button',{name:/4台構成/}).click();
       await page.getByRole('menuitem',{name:'バラエティ',exact:true}).click();
       await page.getByText(/^対象週\s*2026-10-19〜2026-10-25$/).waitFor();
+      const resend=page.getByRole('button',{name:'未送信の顔文字を再送',exact:true});
+      assert.equal(await resend.count(),0,'送信待ちが無いときは再送ボタンを出さない（2026-12-08）');
       // 読み上げ名は「日付 機種の顔文字」のあとに、いまの値（—）が続く。
       await page.getByRole('button',{name:/^2026-10-21 機種Aの顔文字/}).click();
       await page.getByRole('menuitem',{name:'😍',exact:true}).click();
       for(let i=0;i<80&&!posts.length;i++) await page.waitForTimeout(100);
+      if(width===393){
+        await resend.waitFor({timeout:10000});  // 送信に失敗して送信待ちが残る間は出す
+        await resend.click();
+        for(let i=0;i<80&&posts.length<2;i++) await page.waitForTimeout(100);
+        assert.equal(posts.length,2,'再送ボタンで送り直す');
+        posts.shift();
+      }
       assert.equal(posts.length,1,'PCの週単位の週の顔文字を共有へ送る');
       assert.deepEqual(posts[0].cells.map(c=>[c.type,c.week,c.machine,c.day,c.value,c.device]),
         [['バラエティ','2026-10-19','機種A','2026-10-21','😍','shared']]);
@@ -73,6 +84,8 @@ try{
       for(let i=0;i<80&&pending.some(p=>p.cells.length);i++){await page.waitForTimeout(100);pending=await pendingLists();}
       assert.equal(pending.length,1);
       assert.ok(pending.every(p=>!p.cells.length && !p.weeks.length),'送信後は送信待ちを残さず、週の定義も保存しない');
+      for(let i=0;i<50&&await resend.count();i++) await page.waitForTimeout(100);
+      assert.equal(await resend.count(),0,'送り終えたら再送ボタンを消す');
       assert.deepEqual(errors,[]);
     }catch(error){console.error(JSON.stringify({width,errors,posts,labels:await page.locator('flt-semantics').allTextContents()}));throw error;}
     finally{await context.close();}

@@ -487,6 +487,79 @@ def machine_day_totals(db, first, last, location=STORE):
     return {k: (totals[k], counts[k]) for k in totals}
 
 
+# 差枚の分からない台がある機種の顔文字（2026-12-08 利用者「顔文字空欄のところ何個かあるからついでに見直して」）。
+# 12/7の半列で空欄だった6機種は、どれも1台だけ差枚が出ていなかった：未稼働（0回転）の台と、グラフの目盛りの段階が
+# 決まらない台。差枚は出せなくても、未稼働なら0枚、グラフの終点がゼロ線より下ならマイナス・上ならプラス、
+# 当たりなしで回した台（グラフを取らない）はマイナスと分かる。その勝ち負けだけで顔文字が1つに決まるときだけ入れる：
+# マイナスの台だけなら合計は「分かる台の合計」より小さいので、それが0以下なら🥶。プラスの台だけなら合計はそれより
+# 大きいので、それがいちばん上の段（半列は😇、ほかは😍）なら同じ段。決まらなければ今までどおり空欄。
+def rack_net_sign(row):
+    """差枚の分からない台の差枚の範囲：0（ちょうど0枚）、-1（マイナス）、1（プラス）、分からなければ None。"""
+    from core import implausible_numbers, meruhen_net_hidden, no_hits, _MERUHEN_END_PIXEL_CORRECTION
+    if implausible_numbers(row) or meruhen_net_hidden(row.get('store'), row.get('day')):
+        return None
+    if row.get('games') == 0 and no_hits(row):
+        return 0
+    measurement = row.get('graph_measurement')
+    if isinstance(measurement, dict):
+        try:
+            end = float(measurement['baseline_y']) - float(measurement['end_y']) - _MERUHEN_END_PIXEL_CORRECTION
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not math.isfinite(end):
+            return None
+        return (end > 0) - (end < 0)
+    if isinstance(row.get('games'), int) and row['games'] > 0 and no_hits(row):
+        return -1
+    return None
+
+
+def machine_day_signs(db, first, last, location=STORE):
+    """{(日, 機種名): dict(known=分かる台の合計, count=台数, losers=マイナスの台, winners=プラスの台, unknown=範囲も分からない台)}。"""
+    from core import rack_net, implausible_numbers
+    query = ("SELECT day, machine, json_extract(payload,'$.games'), json_extract(payload,'$.bb'), json_extract(payload,'$.rb'),"
+             " json_extract(payload,'$.max_hold'), json_extract(payload,'$.graph_measurement'),"
+             " json_extract(payload,'$.jo_net') FROM days"
+             " WHERE store=? AND day BETWEEN ? AND ? AND json_valid(payload)")
+    out = {}
+    for d, name, games, bb, rb, max_hold, measurement, jo_net in db.db.execute(query, (location, first, last)):
+        try:
+            measurement = json.loads(measurement) if measurement else None
+        except ValueError:
+            measurement = None
+        row = {'jo_net': jo_net, 'graph_measurement': measurement, 'max_hold': max_hold, 'games': games,
+               'bb': bb, 'rb': rb, 'store': location, 'day': d}
+        item = out.setdefault((d, name), dict(known=0, count=0, losers=0, winners=0, unknown=0))
+        item['count'] += 1
+        bad = implausible_numbers({'games': games, 'bb': bb, 'rb': rb, 'max_hold': max_hold})
+        net = None if bad else rack_net(row)[0]
+        if net is not None:
+            item['known'] += net
+            continue
+        sign = None if bad else rack_net_sign(row)
+        if sign is None:
+            item['unknown'] += 1
+        elif sign < 0:
+            item['losers'] += 1
+        elif sign > 0:
+            item['winners'] += 1
+    return out
+
+
+def bounded_face(kind, signs):
+    """machine_day_signs の1件から、勝ち負けだけで決まる顔文字。決まらなければ None。"""
+    if signs is None or signs['unknown'] or (signs['losers'] and signs['winners']):
+        return None
+    known, count = signs['known'], signs['count']
+    if signs['losers']:
+        return NET_FACE_LOSS if known <= 0 else None
+    face = week_net_face(kind, known, count)
+    if signs['winners']:
+        top = HALF_ROW_FACES[0][1] if kind == HALF_ROWS else NET_FACES[0][1]
+        return face if face == top else None
+    return face
+
+
 def machine_day_nets(db, first, last, location=STORE, expected_counts=None):
     """{(日, 機種名): 合計差枚}。全台の差枚が分かる機種・日だけ（一部の台しか分からない合計は出さない）。
     数値異常の台がある機種・日も出さない。"""
@@ -557,7 +630,7 @@ def grade_gap(weeks, item, end_day, totals, names_by_day):
     return True
 
 
-def auto_faces(week, nets, names_by_day, symbols, blank_days=(), only_day=None, classify=None):
+def auto_faces(week, nets, names_by_day, symbols, blank_days=(), only_day=None, classify=None, signs=None):
     """週表の空欄のセルに入れる顔文字。戻り値は (入れるセル[(機種名, 日, 記号)], 入れなかった空欄の数)。
     only_day があればその日だけ。入力済みのセルは変えない。その日の記録が無いセルは数えず、記録はあるが差枚の分からない機種・日は空欄のまま数える。"""
     first = day(week['from'])
@@ -573,6 +646,10 @@ def auto_faces(week, nets, names_by_day, symbols, blank_days=(), only_day=None, 
             total = nets.get((d, name))
             face = (None if total is None else classify(total) if classify is not None
                     else week_net_face(week['type'], total, item['count']))
+            if face is None and classify is None and signs is not None:
+                # 差枚の分からない台があっても、勝ち負けだけで決まれば入れる（2026-12-08、bounded_face）。
+                found = signs.get((d, name))
+                face = bounded_face(week['type'], found) if found and found['count'] == item['count'] else None
             if face is None or face not in symbols:
                 skipped += 1
                 continue

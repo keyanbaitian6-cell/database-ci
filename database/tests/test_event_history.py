@@ -433,6 +433,35 @@ class HistoryTests(unittest.TestCase):
         # 七台は平均428.6＝😇、八台は平均100＝😀（合計の基準なら😍と😌になる）。
         self.assertEqual(sorted(cells), [('七台','2026-12-07','😇'), ('八台','2026-12-07','😀')])
 
+    def test_faces_are_decided_by_win_or_loss_when_a_net_is_unknown(self):
+        # 2026-12-08 利用者「顔文字空欄のところ何個かあるからついでに見直して」：差枚の分からない台があっても、
+        # 勝ち負け（未稼働＝0、グラフの終点の上下、当たりなしで回した台＝負け）だけで決まれば入れる。
+        from event_history_data import rack_net_sign, bounded_face
+        graph = lambda end_y: dict(baseline_y=200.5, end_y=end_y, peak_y=150, trough_y=210)
+        rack = lambda **kw: dict(dict(store='nagamachiminami', day='2026-12-07', games=500, bb=1, rb=1, max_hold=150), **kw)
+        self.assertEqual(rack_net_sign(rack(games=0, bb=0, rb=0, max_hold=0)), 0, '未稼働は0枚')
+        self.assertEqual(rack_net_sign(rack(graph_measurement=graph(230))), -1, '終点がゼロ線より下')
+        self.assertEqual(rack_net_sign(rack(graph_measurement=graph(120))), 1, '終点がゼロ線より上')
+        self.assertEqual(rack_net_sign(rack(bb=0, rb=0)), -1, '当たりなしで回した台はグラフが無くても負け')
+        self.assertIsNone(rack_net_sign(rack()), 'グラフも無く当たりのある台は分からない')
+        sign = lambda **kw: dict(dict(known=0, count=7, losers=0, winners=0, unknown=0), **kw)
+        self.assertEqual(bounded_face('半列', sign(known=-3723, losers=1)), '🥶')
+        self.assertEqual(bounded_face('半列', sign(known=0, losers=1)), '🥶', '分かる台の合計が0でも、負けの台があればマイナス')
+        self.assertIsNone(bounded_face('半列', sign(known=500, losers=1)), 'プラスかマイナスか決まらない')
+        self.assertEqual(bounded_face('半列', sign(known=3505, winners=1)), '😇', '平均500超に勝ちの台が足されても😇のまま')
+        self.assertIsNone(bounded_face('半列', sign(known=700, winners=1)), '平均100に勝ちの台が足されると段が決まらない')
+        self.assertEqual(bounded_face('半列', sign(known=10561)), '😇', '未稼働の台だけ（0枚）なら合計で決まる')
+        self.assertEqual(bounded_face('バラエティ', sign(known=3500, count=2, winners=1)), '😍')
+        self.assertIsNone(bounded_face('半列', sign(known=-500, losers=1, winners=1)))
+        self.assertIsNone(bounded_face('半列', sign(known=-500, unknown=1)))
+        week = dict(type='半列', **{'from':'2026-12-07','to':'2026-12-13'}, machines=[
+            dict(name='七台', record_name='七台', count=7, results=['']*7),
+            dict(name='台数違い', record_name='台数違い', count=7, results=['']*7)])
+        names = {'2026-12-07': {'七台', '台数違い'}}
+        signs = {('2026-12-07','七台'): sign(known=-100, losers=1), ('2026-12-07','台数違い'): sign(known=-100, count=6, losers=1)}
+        cells, skipped = auto_faces(week, {}, names, self.base['symbols'], signs=signs)
+        self.assertEqual((cells, skipped), ([('七台','2026-12-07','🥶')], 1), '台数が週表と違えば入れない')
+
     def test_auto_faces_fill_only_blank_cells_with_known_net(self):
         week = dict(type='バラエティ', **{'from':'2026-10-12','to':'2026-10-18'}, machines=[
             dict(name='A', record_name='A', count=2, results=['','😍','','','','','']),

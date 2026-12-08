@@ -11,7 +11,7 @@ import recommendations as rec
 from event_history_data import (ASSET, KINDS, STORE, FOUR_RACKS, HALF_ROWS, load_base, empty_edits, materialize,
     clean_edits, edit_key, saved_name, machine_candidates, variety_week_lineup, capture_shortfall, stamp,
     SHORTFALL_DAYS, machine_day_nets, auto_faces, SAIWAI_STORE, VARIETY_KEY,
-    saiwaichou_base, store_edits, store_kinds, net_face, week_net_face, machine_day_totals, auto_grades,
+    saiwaichou_base, store_edits, store_kinds, net_face, week_net_face, machine_day_signs, bounded_face, machine_day_totals, auto_grades,
     gap_end, gap_range, grade_gap, GAP_NET, item_day_net)
 
 HISTORY_FILE = ASSET
@@ -126,6 +126,7 @@ def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM, today=None):
     for d, m in db.db.execute('SELECT day, machine FROM days WHERE store=? AND day BETWEEN ? AND ?', (location, first, latest)):
         names.setdefault(d, set()).add(m)
     totals = machine_day_totals(db, first, latest, location)
+    signs = machine_day_signs(db, first, latest, location)
     entries, filled = [], {}
     for w in materialize(base, raw)[0]:
         if w['type'] not in KINDS or w['to'] < first or w['from'] > latest:
@@ -139,6 +140,11 @@ def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM, today=None):
                     continue
                 total = item_day_net(item, d, totals, names)
                 face = week_net_face(w['type'], total, item['count']) if total is not None else None
+                if face is None:
+                    # 差枚の分からない台があっても、勝ち負けだけで決まれば入れる（2026-12-08、bounded_face）。
+                    name = saved_name(item, names.get(d, set()))
+                    found = signs.get((d, name)) if name else None
+                    face = bounded_face(w['type'], found) if found and found['count'] == item['count'] else None
                 if face is None or face not in base['symbols']:
                     continue
                 entries.append(dict(store=location, type=w['type'], week=w['from'], machine=item['name'], day=d, value=face))
@@ -519,10 +525,11 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
             db = Store(db_path)
             try:
                 nets = machine_day_nets(db, target, target, location)
+                signs = machine_day_signs(db, target, target, location)
             finally:
                 db.close()
             cells, skipped = auto_faces(w, nets, index, base['symbols'], base.get('user_blank_days', ()),
-                                        only_day=target)
+                                        only_day=target, signs=signs)
             if not cells:
                 messagebox.showinfo('自動挿入', f'{target_label}に入れられる空欄がありません。' + (f'\n{skipped_text}が{skipped}件あります。' if skipped else ''), parent=window)
                 return

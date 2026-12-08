@@ -20,7 +20,7 @@
 
 - 月替わりや旬替わりで過去記録を `ai_collaboration/` へ移しても見落とさないよう、直近の未完了事項だけを短く置き、完了したら消す（恒久ルール・長期の期日は `AGENTS.md` が正）。
 - **12/7 夜の直し（Claude、末尾「2026-12-07 夜 Claude（Opus 5.5）：洗い出しの1〜9の直し」）**：PCアプリを `database/start.cmd` で起動し直すまで効かない。起動し直したあとの朝に、一括取り込みが前の営業日で開くこと・`errors.log` に日付の不一致が出ないことを見る。Google の閲覧用スクリプト2本は貼り替え済み（利用者の報告）。閲覧ページ・共有カレンダーの 12/6 に「データが無い台」の行が出るかは未確認。
-- **Googleスクリプトの貼り替え**（12/8）：手順は `GOOGLE_SCRIPTS.md`（どのAIでも同じ手順。Claude in Chrome は Chrome の左のプロフィール、Apps Script は `/u/1/`）。`AGENTS.md` から指す1行は利用者の確認待ち。
+- **Googleスクリプトの貼り替え**（12/8）：手順は `GOOGLE_SCRIPTS.md`（どのAIでも同じ手順。Claude in Chrome は Chrome の左のプロフィール、Apps Script は `/u/1/`）。`AGENTS.md` にも節を足した。
 - **担当1（Codex）**：`AGENTS.md` の予定2行（DeepSearch の前向き検証 2027-04-08以降・分割ツールの運用）は利用者の確認待ち。
 - **担当8（段階B）**：B5 は公開済み、iPhone の一致待ち。期限は 2027-01-05ごろ。
 - **iPhone で見るもの（利用者）**：共有カレンダーの帯の直し（12/6）、幸町のバラエティ週表の自動作成（12/1、12/7 の週から）。
@@ -1783,3 +1783,11 @@
 - 手順書：`GOOGLE_SCRIPTS.md`（利用者「どのエージェントでも可能なように」）。`AGENTS.md` から指す1行は利用者の確認待ち。
 - iPhone閲覧ページ（12/8 昼、利用者「iPhone閲覧ページ は同じように更新してください。Androidアプリに関しては進めないでくださいという意味でした」）：共通のDart `database_android/lib/event_history_model.dart`（`halfRowHistoryType`・`creatableHistoryTypes`・台数7〜8の判定）を直し、共通の試験データ `event_history_cases.json` に半列の週（7台・8台＝表示）と6台の週（除外）を足した（正解はPCの `materialize` の結果、除外7→8）。PC `test_event_history` 34件・JS 9件・Flutter全体 963件成功。直す前のDartでは共通データの試験が落ちることを確かめた。`flutter build web`（`a4e1678`）→ `stage_viewer.py`（記録の文字列90件、該当なし）→ `keyanbaitian6-cell/database-viewer` を `bbbf5c0..8c975e6`。変わったのは `main.dart.js` だけ（前回の公開元 `08781a3` からDartの変更は今回だけ）。戻すときは `8c975e6` を `git revert`。**APKは作っていない**（利用者の指示どおり）。
 - `AGENTS.md` に「Googleスクリプトの貼り替え」の節を足した（利用者「手順に足しておいて」）。
+
+### 2026-12-08 午後 Claude（Opus 5.5）：iPhoneの「未送信の顔文字を再送」の誤表示を直した／空欄の顔文字を見直した
+
+- 再送（利用者のスクショ「再送できません：FormatException: 共有用Apps Scriptの更新後に再読み込みしてください。」「送信のスクリプトはまだないのか」→「はいお願いします」）：送信は済んでいて、未送信が無いのにボタンが常に出ており、押すと古い文言のエラーになっていた（`database_android/lib/event_history.dart` の `_flushWebHistory`）。未送信があるときだけボタンを出し、無ければ「未送信の顔文字はありません。」にした（`_hasPendingWebHistory`。読めないときは出す）。画面試験 `tool/test_viewer_history_edit_browser.mjs` に、最初の送信を失敗させて再送ボタンが出る・押すと送れる・送信前後は出ない、を足した（直す前のビルドでは落ちる）。閲覧ページを `keyanbaitian6-cell/database-viewer` へ公開（`28e53e7`）。Android のAPKは作っていない。
+- 空欄の顔文字（利用者「顔文字空欄のところ何個かあるからついでに見直して」）：空欄は、機種の中に差枚の分からない台（未稼働の台・グラフの目盛りが決まらない台）が1台あり、合計差枚が出せなかったマスだった。差枚が分からなくても勝ち負けで顔文字が決まるときは入れるようにした（`event_history_data.rack_net_sign`・`machine_day_signs`・`bounded_face`。未稼働＝0枚、グラフの終点がゼロ線の上か下、当たりなしで回した台は負け。分からない台があれば入れない。負けの台を足してもマイナスなら🥶、勝ちの台を足しても一番上の段のままならその段。台数が週表と違えば入れない）。PCの自動挿入と窓のボタンの両方。
+- 本物のDBへ（先に写しで確かめた）：半列 12/7 の6マス（化物語🥶・戦国コレクション🥶・星矢😇・青春ブタ野郎🥶・バンドリ😇・ゴッドイーター🥶）、バラエティ 11/30 の週の7マス（どれも1台の機種で、終わりがマイナス＝🥶：12/2・12/3・12/6 の4マスと、自動挿入の範囲〔直近7日〕から外れていた 11/30 の3マス）。12/7 の半列・11/30 の週とも空欄は0。`refresh_outputs(history=True, backup=True)`、知らせなし。控え `before-blank-faces-20261208.sqlite3`（スクラッチ）。
+- 試験：PC全体 1559件、JSの履歴、Flutter 963件、閲覧ページの画面試験すべて通過。
+- 残り：PCアプリを `database/start.cmd` で起動し直すまで、窓のボタンは古い規則のまま。
