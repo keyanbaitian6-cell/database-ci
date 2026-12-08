@@ -506,8 +506,8 @@ def rack_net_sign(row):
             end = float(measurement['baseline_y']) - float(measurement['end_y']) - _MERUHEN_END_PIXEL_CORRECTION
         except (KeyError, TypeError, ValueError):
             return None
-        if not math.isfinite(end):
-            return None
+        if not math.isfinite(end) or abs(end) < 1:
+            return None  # ゼロ線から1画素未満で終わる台は、読み取りの誤差で上下が逆になりうる
         return (end > 0) - (end < 0)
     if isinstance(row.get('games'), int) and row['games'] > 0 and no_hits(row):
         return -1

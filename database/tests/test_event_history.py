@@ -442,6 +442,8 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rack_net_sign(rack(games=0, bb=0, rb=0, max_hold=0)), 0, '未稼働は0枚')
         self.assertEqual(rack_net_sign(rack(graph_measurement=graph(230))), -1, '終点がゼロ線より下')
         self.assertEqual(rack_net_sign(rack(graph_measurement=graph(120))), 1, '終点がゼロ線より上')
+        self.assertIsNone(rack_net_sign(rack(graph_measurement=graph(200.5))), 'ゼロ線ちょうどは上下が分からない')
+        self.assertIsNone(rack_net_sign(rack(graph_measurement=graph(199.2))), 'ゼロ線から1画素未満は上下が分からない')
         self.assertEqual(rack_net_sign(rack(bb=0, rb=0)), -1, '当たりなしで回した台はグラフが無くても負け')
         self.assertIsNone(rack_net_sign(rack()), 'グラフも無く当たりのある台は分からない')
         sign = lambda **kw: dict(dict(known=0, count=7, losers=0, winners=0, unknown=0), **kw)
