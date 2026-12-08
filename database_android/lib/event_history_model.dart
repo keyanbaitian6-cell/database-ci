@@ -17,10 +17,12 @@ List<String> historyTypesForStore(String store) =>
 /// PCで作れる週表の種類（PC `event_history_data.creatable_kinds` と同じ。2026-11-17 利用者「PCで作れるように」で
 /// 長町南の4台構成を足した。4台構成は設置ちょうど4台の機種）。
 const fourRackHistoryType = '4台構成';
+/// 半列も足した（2026-12-08 利用者「今週の長町南の半列のイベントの表」。設置7〜8台の機種）。
+const halfRowHistoryType = '半列';
 List<String> creatableHistoryTypes(String store) =>
     store == saiwaichouHistoryStore
     ? const ['バラエティ']
-    : const ['バラエティ', fourRackHistoryType];
+    : const ['バラエティ', fourRackHistoryType, halfRowHistoryType];
 
 Map<String, dynamic> saiwaichouHistoryBase() => {
   'version': 2,
@@ -416,6 +418,8 @@ cleanHistoryEdits(dynamic raw, Map<String, dynamic> base) {
           machines.any(
             (m) => kind == fourRackHistoryType
                 ? m['count'] != 4
+                : kind == halfRowHistoryType
+                ? m['count'] != 7 && m['count'] != 8
                 : m['count'] > maxRacks,
           ) ||
           machines.map((m) => m['name']).toSet().length != machines.length) {

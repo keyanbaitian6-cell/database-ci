@@ -95,6 +95,41 @@
       ],
       "updated_at": "2026-11-17T00:00:00Z",
       "removed": false
+    },
+    {
+      "store": "nagamachiminami",
+      "type": "半列",
+      "week": "2026-11-02",
+      "lineup_day": "2026-11-02",
+      "machines": [
+        {
+          "name": "機種H",
+          "record_name": "保存名H",
+          "count": 7
+        },
+        {
+          "name": "機種I",
+          "record_name": null,
+          "count": 8
+        }
+      ],
+      "updated_at": "2026-12-08T00:00:00Z",
+      "removed": false
+    },
+    {
+      "store": "nagamachiminami",
+      "type": "半列",
+      "week": "2026-11-09",
+      "lineup_day": "2026-11-09",
+      "machines": [
+        {
+          "name": "機種J",
+          "record_name": null,
+          "count": 6
+        }
+      ],
+      "updated_at": "2026-12-08T00:00:00Z",
+      "removed": false
     }
   ],
   "cells": [
@@ -134,6 +169,15 @@
       "machine": "機種B",
       "value": "😍",
       "updated_at": "2026-11-17T01:00:00Z"
+    },
+    {
+      "store": "nagamachiminami",
+      "type": "半列",
+      "week": "2026-11-02",
+      "day": "2026-11-03",
+      "machine": "機種I",
+      "value": "😍",
+      "updated_at": "2026-12-08T01:00:00Z"
     }
   ],
   "links": [
@@ -165,8 +209,36 @@
     }
   ],
   "expected": {
-    "rejected": 7,
+    "rejected": 8,
     "weeks": [
+      {
+        "type": "半列",
+        "from": "2026-11-02",
+        "results": [
+          [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          [
+            "",
+            "😍",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ]
+        ],
+        "links": [
+          "保存名H",
+          null
+        ]
+      },
       {
         "type": "4台構成",
         "from": "2026-10-19",
