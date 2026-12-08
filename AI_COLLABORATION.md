@@ -1766,3 +1766,15 @@
 - 試験：`database_android/tool/test_meruhen_machine_url.mjs`（PCの画面のJS）に末尾の空白の機種を足した。直す前は「末尾の空白を保つ」で落ち、直したあとは通る。メルヘンのPC画面試験8本・PC全試験 1,556件成功。
 - **Android は直していない。** 利用者「androidは今後つくらなくていいよ」（2026-12-08）。Android の `web_import_page.dart` の `_machineLinksScript` にも同じ `trim()` が残っている。
 - 効くのは PCアプリを `database/start.cmd` で起動し直したあと。
+
+### 2026-12-08 9時 Claude（Opus 5.5）：長町南の今週（12/7〜12/13）の半列の週表を作った／PCで半列の週表を作れるようにした
+
+- 依頼：利用者「今週の長町南の半列のイベントの表作ってないね。いつも通りおねがい」。調べると、半列は画像から書き写した元データ（8/24・9/28の週）だけで、PCで作れるのはバラエティ・4台構成だった（`creatable_kinds`）。4台構成のとき（`f19ff96`）と同じ形で、半列をPCで作れるようにした。
+- 基準：分類日に**設置7〜8台**の機種（`event_candidates.py` の半列の対象範囲と同じ）。元データの 9/28 の週の16機種は、9/28 に設置7〜8台だった16機種とちょうど一致した。
+- 変更：`database/event_history_data.py`（`HALF_ROWS`・`creatable_kinds`・`week_machines_fit`・`variety_week_lineup(kind='半列')`、doubtful は周辺の日に7〜8台あったのに分類日は6台以下の機種）、`database/event_history.py`（ボタン「半列の週表を作成」と確認の文）、`share_viewer/event_history.mjs`（`creatableHistoryTypes`・台数の判定）、それを埋め込む Googleスクリプト2本（`build_event_history_share.mjs` で作り直し、CRLFに戻した）、`EVENT_HISTORY.md`。**Dart（Androidアプリ・iPhone閲覧ページ）は変えていない**（利用者「Androidは…検討することすらしなくていい」）。共通の試験データ `event_history_cases.json` にも半列は足していない（Dartの試験が落ちるため）。
+- 今週の表：本物のDBへ `save_entries` で1件保存（先に写しで確認、不一致0・形式違い0）。分類日 12/7・16機種。11/30〜12/7 は毎日356台で取り込み不足なし。手動なら確認が出る4機種（北斗転生 8→4、デビルメイクライ 8→4、プリズムナナ 7→4、革命機2jF 8→1）は、12/7 の入れ替え（革命機2jF→D、からくりサーカス2jG→G が 1↔8 で入れ替わり、総台数は同じ）で、取りこぼしではないと判断して入れていない。
+- 顔文字：最初は今までの合計差枚の基準で 12/7 の10マス（😍3・😀2・🥶5）を入れた。そのあと利用者が半列の基準を指定（1台平均：301以上＝😇〔「👼」の代わりに記号一覧の😇と確認〕・101〜300＝😍・0〜100＝😀・マイナス＝🥶。区切りの重なりは確認して決めた）。PC `event_history_data.half_row_face`・`week_net_face` を足し、窓のボタン（`auto_faces`）と取り込み後の `auto_insert_faces` の両方で半列だけ平均にした。12/7 の10マスは、入れたままで誰も触っていないことを確かめて入れ直した（😇3・😍2・🥶5。変わったのは5マス）。6機種は差枚の分からない台が1台ずつあり空欄（12/7は全体で85台、ふだん72〜103台）。
+- 共有への書き出し：`refresh_outputs(backup=True)`（47.6秒、知らせなし）。同期フォルダの `database-event-history.json`（8:53）に半列 12/7 の週（16機種）と10マスが入ったことを確かめた。
+- 試験：PC `test_event_history.py` に2件（週表・顔文字の基準）（直す前は落ち、直したあとは通る）。JS `test_event_history.mjs` に1件（同じく確認）。関係するJS・画面の試験9本（履歴・共有ビューア・Googleスクリプト2本・履歴の画面4本・カレンダー見直し）すべて成功。PC全試験は下の表。
+- 残り：①PCアプリを `database/start.cmd` で起動し直すまで、古いコードの窓では半列の週を「形式が合わない編集」として出さない ②共有カレンダーは、送信とGoogleスクリプト2本の貼り替えまで出ない ③iPhone閲覧ページはDartを変えるまで出ない（利用者に確認）。送信は未（利用者の承認待ち）。
+- Googleスクリプトの貼り替え（12/8 11:38〜39、利用者「スクリプト張り替えってそちらでできたりしないかな？」）：Claude in Chrome（Chromeの Default プロフィール、Apps Script は2つ目のアカウント `/u/1/`）で、「自分用閲覧のApps Script」を `viewer_drive_script.gs`、「読み取り専用スクリプト」を `viewer_drive_script_readonly.gs` の新しい版に差し替え、既存のデプロイを「新バージョン」で更新した（自分用 バージョン32、読み取り専用 バージョン25。URLは同じ）。差し替え前の中身は2本とも `2969dbb` の版と一致（改行をそろえたSHA-256）、差し替え後は新しい版と一致したことを確かめた。`appsscript.json` は触っていない。共有カレンダーのページ（`share_viewer`）の公開し直しはまだ。

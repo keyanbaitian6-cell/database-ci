@@ -14,16 +14,22 @@ KINDS = ('4台構成', '半列', 'バラエティ')
 # PCで作れる週表の種類（2026-11-17 利用者「PCで作れるように」。今までは長町南の4台構成・半列は画像から書き写した
 # 元データ（2026-10-11の週まで）だけで、PCで足せるのはバラエティだけだった）。4台構成は設置ちょうど4台の機種。
 FOUR_RACKS = '4台構成'
+# 半列もPCで作る（2026-12-08 利用者「今週の長町南の半列のイベントの表…いつも通りおねがい」）。分類日に設置7〜8台の機種。
+# 元データの半列の週（2026-09-28〜、16機種）は、分類日 9/28 に設置7〜8台だった16機種とちょうど一致した。
+HALF_ROWS = '半列'
+HALF_ROW_COUNTS = (7, 8)
 
 
 def creatable_kinds(location):
-    return ('バラエティ',) if location == SAIWAI_STORE else ('バラエティ', FOUR_RACKS)
+    return ('バラエティ',) if location == SAIWAI_STORE else ('バラエティ', FOUR_RACKS, HALF_ROWS)
 
 
 def week_machines_fit(kind, machines, location):
     """PCで作った週表の機種の台数が、その種類に合うか。"""
     if kind == FOUR_RACKS:
         return all(m['count'] == 4 for m in machines)
+    if kind == HALF_ROWS:
+        return all(m['count'] in HALF_ROW_COUNTS for m in machines)
     return all(m['count'] <= (2 if location == SAIWAI_STORE else 3) for m in machines)
 ASSET = Path(__file__).resolve().parents[1] / 'database_android/assets/event_history.json'
 FILE_NAME = 'database-event-history.json'
@@ -351,7 +357,8 @@ def machine_candidates(name, names):
 
 def variety_week_lineup(records, monday, location=STORE, kind='バラエティ'):
     """対象週とその前13暦日で最多台数の8割以上ある、週内の最初の日を選ぶ。
-    kind が4台構成なら、その日に設置ちょうど4台の機種（doubtful は、周辺の日に4台あったのにその日は3台以下＝取りこぼしの疑い）。"""
+    kind が4台構成なら、その日に設置ちょうど4台の機種（doubtful は、周辺の日に4台あったのにその日は3台以下＝取りこぼしの疑い）。
+    kind が半列なら、その日に設置7〜8台の機種（doubtful は、周辺の日に7〜8台あったのにその日は6台以下）。"""
     first = day(monday)
     if first.weekday():
         raise ValueError('週開始日は月曜日を選んでください。')
@@ -372,6 +379,10 @@ def variety_week_lineup(records, monday, location=STORE, kind='バラエティ')
         machines = [dict(name=n, record_name=n, count=c) for n, c in sorted(counts.items()) if c == 4]
         if not machines:
             raise ValueError('対象日に設置4台の機種がありません。')
+    elif kind == HALF_ROWS:
+        machines = [dict(name=n, record_name=n, count=c) for n, c in sorted(counts.items()) if c in HALF_ROW_COUNTS]
+        if not machines:
+            raise ValueError('対象日に設置7〜8台の機種がありません。')
     else:
         machines = [dict(name=n, record_name=n, count=c) for n, c in sorted(counts.items()) if c <= max_racks]
         if not machines:
@@ -385,6 +396,8 @@ def variety_week_lineup(records, monday, location=STORE, kind='バラエティ')
             peak[name] = max(peak.get(name, 0), count)
     if kind == FOUR_RACKS:
         doubtful = [n for n, c in sorted(counts.items()) if c < 4 and peak.get(n, 0) == 4]
+    elif kind == HALF_ROWS:
+        doubtful = [n for n, c in sorted(counts.items()) if c < min(HALF_ROW_COUNTS) and peak.get(n, 0) in HALF_ROW_COUNTS]
     else:
         doubtful = [m['name'] for m in machines if peak.get(m['name'], 0) > max_racks]
     return candidates[0], machines, doubtful
@@ -420,6 +433,25 @@ def net_face(total):
         if total >= floor:
             return face
     return NET_FACE_LOSS
+
+
+# 半列の週表は1台あたりの平均差枚で決める（2026-12-08 利用者指定）。301枚以上＝😇、101〜300枚＝😍、0〜100枚＝😀、
+# マイナス＝🥶（利用者の「👼」は記号一覧にある😇を使うと確認済み）。平均の小数は、300を超えれば😇、100を超えれば😍とする。
+HALF_ROW_FACES = ((300, '😇'), (100, '😍'))
+HALF_ROW_FACE_EVEN = '😀'
+
+
+def half_row_face(average):
+    """半列の機種のその日の1台あたりの平均差枚に対応する顔文字。"""
+    for above, face in HALF_ROW_FACES:
+        if average > above:
+            return face
+    return HALF_ROW_FACE_EVEN if average >= 0 else NET_FACE_LOSS
+
+
+def week_net_face(kind, total, count):
+    """週表の種類に合わせた顔文字。半列は平均差枚（合計÷台数）、ほかは合計差枚（net_face）。"""
+    return half_row_face(total / count) if kind == HALF_ROWS else net_face(total)
 
 
 def net_grade(total):
@@ -525,7 +557,7 @@ def grade_gap(weeks, item, end_day, totals, names_by_day):
     return True
 
 
-def auto_faces(week, nets, names_by_day, symbols, blank_days=(), only_day=None, classify=net_face):
+def auto_faces(week, nets, names_by_day, symbols, blank_days=(), only_day=None, classify=None):
     """週表の空欄のセルに入れる顔文字。戻り値は (入れるセル[(機種名, 日, 記号)], 入れなかった空欄の数)。
     only_day があればその日だけ。入力済みのセルは変えない。その日の記録が無いセルは数えず、記録はあるが差枚の分からない機種・日は空欄のまま数える。"""
     first = day(week['from'])
@@ -539,7 +571,8 @@ def auto_faces(week, nets, names_by_day, symbols, blank_days=(), only_day=None, 
             if not name:
                 continue  # その日の記録が無い（未来の日・取り込み前）。数えない
             total = nets.get((d, name))
-            face = classify(total) if total is not None else None
+            face = (None if total is None else classify(total) if classify is not None
+                    else week_net_face(week['type'], total, item['count']))
             if face is None or face not in symbols:
                 skipped += 1
                 continue

@@ -30,6 +30,21 @@ test('バラエティの保存した構成・分類日・結果を表示', () =>
   const w=parsePrivateHistory(d).weeks[0];
   assert.equal(w.lineup_day,'2026-10-13');assert.equal(w.machines[0].results[1],'😍');
 });
+test('PCで作った半列の週表（設置7〜8台）を表示し、台数違い・幸町は表示しない', () => {
+  // 2026-12-08 利用者「今週の長町南の半列のイベントの表」。PC event_history_data.week_machines_fit と同じ規則。
+  const week={store:'nagamachiminami',type:'半列',week:'2026-12-07',lineup_day:'2026-12-07',machines:[{name:'七台',record_name:'七台',count:7},{name:'八台',record_name:'八台',count:8}],updated_at:'2026-12-08T00:00:00Z',removed:false};
+  const d=doc();d.weeks=[week];
+  d.cells=[{...cell('😍'),week:'2026-12-07',machine:'八台',day:'2026-12-08'}];
+  const parsed=parsePrivateHistory(d);
+  assert.equal(parsed.rejected,0);
+  const w=parsed.weeks.find(x=>x.from==='2026-12-07');
+  assert.equal(w.type,'半列');assert.equal(w.machines[1].results[1],'😍');
+  for(const count of [6,9]) {
+    const bad=doc();bad.weeks=[{...week,machines:[{...week.machines[0],count}]}];
+    assert.equal(parsePrivateHistory(bad).rejected,1,`${count}台`);
+  }
+  assert.equal(parsePrivateHistory({...doc(),weeks:[{...week,store:'saiwaichou'}]}).rejected,1);
+});
 test('機種名を推測で結び付けず、確認した保存名を使う', () => {
   const m={name:'L甲鉄城のカバネリ',record_name:null};
   assert.equal(historySavedName(m,new Set(['L 甲鉄城のｶﾊﾞﾈﾘ'])),null);

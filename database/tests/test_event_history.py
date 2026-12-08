@@ -152,6 +152,41 @@ class HistoryTests(unittest.TestCase):
         saiwai_edits['weeks'] = [dict(week, store='saiwaichou')]
         self.assertEqual(clean_edits(saiwai_edits, saiwai)[1], 1)
 
+    def test_half_row_week_is_created_on_pc_and_shown(self):
+        # 2026-12-08 利用者「今週の長町南の半列のイベントの表」：分類日に設置7〜8台の機種だけで半列の週表を作る。
+        def rows(d, layout):
+            out, rack = [], 1
+            for name, n in layout:
+                for _ in range(n):
+                    out.append(dict(store='nagamachiminami', day=d, machine=name, rack=rack)); rack += 1
+            return out
+        records = (rows('2026-12-06', [('七台', 7), ('八台', 8), ('九台', 9), ('四台', 4), ('減った八台', 8)])
+                   + rows('2026-12-07', [('七台', 7), ('八台', 8), ('九台', 9), ('四台', 4), ('減った八台', 4)]))
+        lineup, machines, doubtful = variety_week_lineup(records, '2026-12-07', kind='半列')
+        self.assertEqual(lineup, '2026-12-07')
+        self.assertEqual([(m['name'], m['count']) for m in machines], [('七台', 7), ('八台', 8)])
+        self.assertEqual(doubtful, ['減った八台'], '周辺の日に7〜8台あったのに6台以下の機種は、作る前に知らせる')
+        week = dict(store='nagamachiminami', type='半列', week='2026-12-07', lineup_day=lineup, machines=machines,
+                    updated_at='2026-12-08T00:00:00Z', removed=False)
+        incoming = empty_edits(); incoming['weeks'] = [week]
+        incoming['cells'] = [dict(cell(self.base), type='半列', week='2026-12-07', machine='七台', day='2026-12-08')]
+        merged, _, _, bad, _ = merge_edits(empty_edits(), incoming, self.base)
+        self.assertEqual(bad, 0)
+        shown = next(w for w in materialize(self.base, merged)[0] if w['from'] == '2026-12-07')
+        self.assertEqual((shown['type'], shown['to'], shown['lineup_day']), ('半列', '2026-12-13', '2026-12-07'))
+        self.assertEqual(shown['machines'][0]['results'][1], '😀')
+        # 台数が7〜8でない機種・元データの別の種類の週・幸町の半列は受け付けない。
+        for bad_week in (dict(week, machines=[dict(machines[0], count=6)]),
+                         dict(week, machines=[dict(machines[0], count=9)]),
+                         dict(week, week='2026-10-05')):                    # 元データの4台構成の週
+            other = empty_edits(); other['weeks'] = [bad_week]
+            self.assertEqual(clean_edits(other, self.base)[1], 1, bad_week)
+        saiwai = dict(saiwaichou_base()); saiwai_edits = empty_edits()
+        saiwai_edits['weeks'] = [dict(week, store='saiwaichou')]
+        self.assertEqual(clean_edits(saiwai_edits, saiwai)[1], 1)
+        with self.assertRaisesRegex(ValueError, '7〜8台'):
+            variety_week_lineup(rows('2026-12-07', [('九台', 9)]), '2026-12-07', kind='半列')
+
     def test_backup_round_trip_and_private_export(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -380,6 +415,23 @@ class HistoryTests(unittest.TestCase):
         for total, face in [(5000,'😍'),(3000,'😍'),(2999,'😀'),(1000,'😀'),(999,'😌'),(0,'😌'),(-1,'🥶'),(-8000,'🥶')]:
             self.assertEqual(net_face(total), face, total)
         self.assertTrue({'😍','😀','😌','🥶'} <= set(self.base['symbols']))
+
+    def test_half_row_faces_use_the_average_net(self):
+        # 2026-12-08 利用者指定：半列は1台あたりの平均差枚で、301以上＝😇（👼の代わり）、101〜300＝😍、0〜100＝😀、マイナス＝🥶。
+        from event_history_data import half_row_face, week_net_face
+        for average, face in [(2000,'😇'),(301,'😇'),(300.5,'😇'),(300,'😍'),(101,'😍'),(100,'😀'),(0,'😀'),(-0.5,'🥶'),(-1,'🥶')]:
+            self.assertEqual(half_row_face(average), face, average)
+        self.assertEqual(week_net_face('半列', 2408, 8), '😇')     # 平均301
+        self.assertEqual(week_net_face('半列', 2400, 8), '😍')     # 平均300
+        self.assertEqual(week_net_face('バラエティ', 2400, 8), '😀')  # ほかの週表は合計のまま
+        self.assertIn('😇', self.base['symbols'])
+        week = dict(type='半列', **{'from':'2026-12-07','to':'2026-12-13'}, machines=[
+            dict(name='七台', record_name='七台', count=7, results=['']*7),
+            dict(name='八台', record_name='八台', count=8, results=['']*7)])
+        names = {'2026-12-07': {'七台', '八台'}}
+        cells, _ = auto_faces(week, {('2026-12-07','七台'): 3000, ('2026-12-07','八台'): 800}, names, self.base['symbols'])
+        # 七台は平均428.6＝😇、八台は平均100＝😀（合計の基準なら😍と😌になる）。
+        self.assertEqual(sorted(cells), [('七台','2026-12-07','😇'), ('八台','2026-12-07','😀')])
 
     def test_auto_faces_fill_only_blank_cells_with_known_net(self):
         week = dict(type='バラエティ', **{'from':'2026-10-12','to':'2026-10-18'}, machines=[

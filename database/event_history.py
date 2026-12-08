@@ -8,10 +8,10 @@ from tkinter import ttk, messagebox, simpledialog
 
 import recommendations as rec
 
-from event_history_data import (ASSET, KINDS, STORE, FOUR_RACKS, load_base, empty_edits, materialize,
+from event_history_data import (ASSET, KINDS, STORE, FOUR_RACKS, HALF_ROWS, load_base, empty_edits, materialize,
     clean_edits, edit_key, saved_name, machine_candidates, variety_week_lineup, capture_shortfall, stamp,
     SHORTFALL_DAYS, machine_day_nets, auto_faces, SAIWAI_STORE, VARIETY_KEY,
-    saiwaichou_base, store_edits, store_kinds, net_face, machine_day_totals, auto_grades,
+    saiwaichou_base, store_edits, store_kinds, net_face, week_net_face, machine_day_totals, auto_grades,
     gap_end, gap_range, grade_gap, GAP_NET, item_day_net)
 
 HISTORY_FILE = ASSET
@@ -138,7 +138,7 @@ def auto_insert_faces(db, location=STORE, *, since=AUTO_FACES_FROM, today=None):
                         or (w['type'], w['from'], item['name'], d) in touched):
                     continue
                 total = item_day_net(item, d, totals, names)
-                face = net_face(total) if total is not None else None
+                face = week_net_face(w['type'], total, item['count']) if total is not None else None
                 if face is None or face not in base['symbols']:
                     continue
                 entries.append(dict(store=location, type=w['type'], week=w['from'], machine=item['name'], day=d, value=face))
@@ -155,7 +155,8 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
     saiwaichou = location == SAIWAI_STORE
     title = '幸町のバラエティ履歴' if saiwaichou else '長町南のイベント履歴'
     result_name = '優・良' if saiwaichou else '顔文字'
-    rule_text = '+3000枚以上＝😍　1000〜2999枚＝😀　0〜999枚＝😌　マイナス＝🥶'
+    rule_text = ('+3000枚以上＝😍　1000〜2999枚＝😀　0〜999枚＝😌　マイナス＝🥶'
+                 '（半列は1台平均：301枚以上＝😇　101〜300枚＝😍　0〜100枚＝😀　マイナス＝🥶）')
     skipped_text = '差枚の分からない空欄'
     window = tk.Toplevel(parent)
     window.history_store = location
@@ -474,7 +475,9 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
 
     def create_week(week_kind='バラエティ'):
         # 4台構成（設置ちょうど4台の機種）も同じ流れで作る（2026-11-17 利用者「PCで作れるように」）。
+        # 半列（設置7〜8台の機種）も同じ流れ（2026-12-08 利用者「今週の長町南の半列のイベントの表…」）。
         four=week_kind==FOUR_RACKS
+        half=week_kind==HALF_ROWS
         value=simpledialog.askstring(f'{week_kind}の週表を作成','週開始日（月曜日、例：2026-10-12）',parent=window)
         if not value: return
         try:
@@ -486,10 +489,13 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
             if shortfall:
                 notes.append(f'分類日（{lineup}）の保存台数は{shortfall[0]}台で、前後{SHORTFALL_DAYS}日で最も多い日（{shortfall[1]}台）の8割に届きません。'
                              + ('この時期は取り込みが少なく、4台の機種が3台以下に見えている可能性があります。' if four else
+                                'この時期は取り込みが少なく、7〜8台の機種が6台以下に見えている可能性があります。' if half else
                                 'この時期は取り込みが少なく、3台以上の機種が1〜2台に見えている可能性があります。' if saiwaichou else
                                 'この時期は取り込みが少なく、4台以上の機種が1〜3台に見えている可能性があります。'))
             if doubtful and four:
                 notes.append(f'次の機種は周辺の日に4台ありましたが、分類日（{lineup}）は3台以下で、この週表に入りません（取り込み不足の可能性）。\n' + '\n'.join(doubtful))
+            elif doubtful and half:
+                notes.append(f'次の機種は周辺の日に7〜8台ありましたが、分類日（{lineup}）は6台以下で、この週表に入りません（取り込み不足か入れ替えの可能性）。\n' + '\n'.join(doubtful))
             elif doubtful:
                 notes.append(f'次の機種は周辺の日に{3 if saiwaichou else 4}台以上あり、取り込み不足の可能性があります。\n' + '\n'.join(doubtful))
             if notes and not messagebox.askyesno('機種台数の確認',
@@ -539,6 +545,7 @@ def open_event_history(parent, on_pick, *, db_path, on_changed=None, path=HISTOR
     ttk.Button(controls,text='バラエティの週表を作成',command=create_week).pack(side='left')
     if not saiwaichou:
         ttk.Button(controls,text='4台構成の週表を作成',command=lambda:create_week(FOUR_RACKS)).pack(side='left',padx=4)
+        ttk.Button(controls,text='半列の週表を作成',command=lambda:create_week(HALF_ROWS)).pack(side='left',padx=4)
         ttk.Button(controls,text='4大オススメの週を追加',command=create_recommendation_week).pack(side='left',padx=4)
     ttk.Button(footer,text='共有へ反映',command=publish).pack(side='right')
     ttk.Button(footer,text='閉じる',command=close).pack(side='right',padx=8)
