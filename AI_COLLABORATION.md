@@ -1849,5 +1849,5 @@
 | 実際の夜の実行（PCアプリを起動し直してから） | 未確認 | 次の晩の run.log の「先回り学習を使いました」・時間、スリープに入らないか（イベントログの Kernel-Power 42） |
 | サイトセブンの取り込みでの `captured` 行 | 未確認 | サイトに接続していない。次に利用者が取り込んだあとの `data/logs/site777-browser.log` で見る |
 
-- 状態：ソースは手元の作業コピーだけ（未コミット・未push）。Flutter・JS は触っていない（閲覧ページ・共有カレンダー・APK は関係なし）。効かせるには、push のあとで PC アプリを `database/start.cmd` から起動し直す。先回りは、起動し直したあとの最初の晩に準備され、その次の晩から使われる。
+- 状態：2026-12-10 7:56 JST、利用者「お願いします」で `3ae8aaa`（コード・試験・この記録）をコミットし、正本の main に先にあった Codex の記録 `a3cc16b`・`38b4cda`（AI_COLLABORATION.md だけ）を merge して（`0281dd4`。両方の記録を日付順に残した）、`python tools/push_ci.py` で正本 `imakurudev-eng/database` へ1回送った（`38b4cda..0281dd4`）。CI：Regression checks https://github.com/imakurudev-eng/database/actions/runs/48425531005 （送った時点で待ち。結果は未確認）。Flutter・JS は触っていない（閲覧ページ・共有カレンダー・APK は関係なし）。効かせるには、push のあとで PC アプリを `database/start.cmd` から起動し直す。先回りは、起動し直したあとの最初の晩に準備され、その次の晩から使われる。
 - 次の手順：利用者の承認を得てコミットし、`python tools/push_ci.py`（12/10 は前半なので正本 `imakurudev-eng/database`）で1回だけ送る。次の晩の run.log で上の未確認2つを見る。取り込み窓（サイトセブン・メルヘン）にもスリープ防止を入れるかは利用者が決める。
