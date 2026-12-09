@@ -1231,7 +1231,10 @@ class Session(Bridge):
                     raise ValueError('読み取り資料と表示中のページ番号が違います。')
             self._stage = kind
             saves_before = self._own_saves
+            started = monotonic()
             result = self._capture(payload, epoch)
+            # PC側の処理時間（読み取り資料の解析・保存）と、次のページまでの待ちを残す（2026-12-10）。サイトへの通信は増えない。
+            pc_ms = round((monotonic() - started) * 1000)
             with self._state_lock:
                 current = epoch == self._epoch
                 if current and result.get('action'):
@@ -1244,6 +1247,8 @@ class Session(Bridge):
             if not current:
                 raise StaleRun('取り込みの設定が変わったため停止しました。')
             self._pace.pause('次のページを待ちます。')
+            self._log.write('captured', page=kind, pc_ms=pc_ms, saved=self._own_saves - saves_before,
+                            wait=self._pace.state()['seconds'], next=bool(result.get('action')))
             result['state'] = self.state()
             return result
         except Exception as error:

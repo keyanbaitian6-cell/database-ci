@@ -205,7 +205,7 @@ class RunDueTest(unittest.TestCase):
                 rows += [{'store': 'pscube:c740601:20', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
             return rows, {'records': [], 'machines': []}
 
-        def fake_build(store_rows, ps, target, journal, node, history_rows=None):
+        def fake_build(store_rows, ps, target, journal, node, history_rows=None, **_):
             store = store_rows[0]['store']
             built_stores.append(store)
             return {'target': target, 'input_day': '2026-11-13', 'version': 'test',
@@ -275,7 +275,7 @@ class RunDueTest(unittest.TestCase):
                 rows += [{'store': 'pscube:c740601:20', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
             return rows, {'records': [], 'machines': []}
 
-        def fake_build(store_rows, ps, target, journal, node, history_rows=None):
+        def fake_build(store_rows, ps, target, journal, node, history_rows=None, **_):
             store = store_rows[0]['store']
             built_stores.append(store)
             return {'target': target, 'input_day': '2026-11-13', 'version': 'test',

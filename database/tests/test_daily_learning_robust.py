@@ -107,7 +107,7 @@ class RobustTests(unittest.TestCase):
         def fake_load(data_dir, target, sources=('meruhen', 'pscube')):
             return [row(day=d.shift(target, -1), store=s) for s in runtime.STORES], {'records': [], 'machines': []}
 
-        def fake_build(rows, pscube, target, journal, node=None, history_rows=None):
+        def fake_build(rows, pscube, target, journal, node=None, history_rows=None, **_):
             g = dict(key='k', store=rows[0]['store'], name='試験機', current=[], learned=[], selected=[],
                      active='current', trained=False, status='学習データ不足・従来方式', pool=[])
             return dict(input_day=d.shift(target, -1), groups=[g], models={}, source_sha256={})

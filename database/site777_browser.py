@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
@@ -189,17 +190,22 @@ def safe_url(url) -> str:
 
 class DiagnosticLog:
     # name：data/logs の中のファイル名。メルヘンの取り込み窓も同じ形で meruhen-browser.log に残す（2026-12-06）。
-    def __init__(self, data_dir, name='site777-browser.log'):
+    # window：窓の番号（2026-12-10）。同じファイルに複数の窓が書くので、行ごとに win として残す（無ければ付けない）。
+    def __init__(self, data_dir, name='site777-browser.log', window=None):
         self.path = Path(data_dir).resolve() / 'logs' / name
         self.lock = threading.Lock()
+        self.window = window
 
     def write(self, kind, **data):
         # 移動先（href）・フォームの送信先（action）は、場所と項目名だけ残す（action は 2026-11-08 から。値ごと残っていた）。
         for key in ('href', 'action'):
             if key in data:
                 data[key] = safe_url(data[key])
-        line = json.dumps({'at': datetime.now().isoformat(timespec='seconds'), 'kind': kind, **data},
-                          ensure_ascii=False)
+        # t_ms：ミリ秒の時刻（2026-12-10）。at は秒までで、PC側の処理とサイトの待ちを分けて測れなかった。at の形は変えない。
+        record = {'at': datetime.now().isoformat(timespec='seconds'), 'kind': kind, 't_ms': int(time.time() * 1000)}
+        if self.window and 'win' not in data:
+            record['win'] = self.window
+        line = json.dumps({**record, **data}, ensure_ascii=False)
         with self.lock:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -388,7 +394,8 @@ def run(data_dir, start_url=START_URL, window_id=None):
     # 最小化はこれでも見えないままなので、グラフ待ちはカード側（prepare）が見えるまで待つ。
     keep_page_timers()
     window_id = clean_window_id(window_id)
-    log = DiagnosticLog(data_dir)
+    # 窓ごとに分けて測れるよう、行に窓の番号を付ける（窓の番号が無い単独の窓はプロセス番号。2026-12-10）。
+    log = DiagnosticLog(data_dir, window=window_id or f'p{os.getpid()}')
     from site777_session import Session
     from capture_card import CARD_JS
     session = Session(data_dir, log, window_id=window_id)

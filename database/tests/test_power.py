@@ -1,7 +1,10 @@
 """PCのスリープの扱い（2026-11-06 利用者「取り込み中はスリープ禁止」。取り込み後の5分後のスリープは
 2026-11-22 利用者「自動スリープは取り消そう」でやめた。取り込み後の確認の記録は残す）。"""
+import contextlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +23,56 @@ class PowerTests(unittest.TestCase):
         self.assertTrue(power.keep_awake(False, kernel32=kernel))
         self.assertEqual([c.args[0] for c in kernel.SetThreadExecutionState.call_args_list],
                          [0x80000001, 0x80000000], 'ONの間は ES_CONTINUOUS|ES_SYSTEM_REQUIRED、解くときは ES_CONTINUOUS だけ')
+
+    def test_awake_while_holds_during_the_body_and_clears_after(self):
+        # 2026-12-10：日次学習の計算中は眠らせない。解くのも同じ裏のスレッド（スレッドごとの設定のため）。
+        kernel = mock.Mock()
+        threads = []
+        kernel.SetThreadExecutionState.side_effect = lambda flags: threads.append(threading.get_ident()) or 0x80000000
+        with power.awake_while(60, kernel32=kernel):
+            for _ in range(200):
+                if kernel.SetThreadExecutionState.call_count:
+                    break
+                time.sleep(.01)
+            self.assertEqual([c.args[0] for c in kernel.SetThreadExecutionState.call_args_list], [0x80000001])
+        self.assertEqual([c.args[0] for c in kernel.SetThreadExecutionState.call_args_list], [0x80000001, 0x80000000])
+        self.assertEqual(len(set(threads)), 1, '入れるのと解くのは同じスレッド')
+        self.assertNotEqual(threads[0], threading.get_ident(), '呼んだ側のスレッドには残さない')
+
+    def test_awake_while_clears_at_the_limit_even_if_the_body_is_still_running(self):
+        kernel = mock.Mock()
+        kernel.SetThreadExecutionState.return_value = 0x80000000
+        hit = threading.Event()
+        with power.awake_while(.05, kernel32=kernel, on_limit=hit.set):
+            self.assertTrue(hit.wait(5), '上限で on_limit が呼ばれる')
+            for _ in range(200):
+                if kernel.SetThreadExecutionState.call_count >= 2:
+                    break
+                time.sleep(.01)
+            self.assertEqual([c.args[0] for c in kernel.SetThreadExecutionState.call_args_list],
+                             [0x80000001, 0x80000000], '中の処理が続いていても、上限で解く')
+
+    def test_awake_while_does_nothing_without_windows(self):
+        with mock.patch.object(power, '_kernel32', return_value=None):
+            with power.awake_while(60):
+                pass
+
+    def test_daily_learning_runs_inside_awake_while(self):
+        import daily_learning_runtime as runtime
+        seen = []
+
+        @contextlib.contextmanager
+        def fake(limit, **kwargs):
+            seen.append(('in', limit))
+            yield
+            seen.append(('out', limit))
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(runtime.power, 'awake_while', fake), \
+                mock.patch.object(runtime, '_run', side_effect=lambda *a, **k: seen.append('run') or {'status': 'ok'}):
+            runtime.run(tmp)
+        self.assertEqual(seen, [('in', runtime.KEEP_AWAKE_SECONDS), 'run', ('out', runtime.KEEP_AWAKE_SECONDS)])
+        self.assertLessEqual(runtime.KEEP_AWAKE_SECONDS, 30 * 60, '止まったままでも眠れるよう、上限は短く')
 
     def test_the_app_never_puts_the_pc_to_sleep_after_a_capture(self):
         # 2026-11-22 利用者「自動スリープは取り消そう」。取り込み窓が閉じると日次学習・前向き検証が裏で動き始めるので、

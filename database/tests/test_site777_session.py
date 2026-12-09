@@ -56,6 +56,31 @@ class SessionTest(unittest.TestCase):
         self.session=self.new_session()
         self.epoch=self.session.configure(True,'2026-11-06')['epoch']
 
+    def test_each_capture_logs_pc_time_and_the_next_wait(self):
+        # 2026-12-10：PC側の処理時間とサイトの待ちを分けて測れるように残す（サイトへの通信は増えない）。
+        self.cycle(table())
+        captured=self.log('captured')
+        self.assertEqual(len(captured),1)
+        entry=captured[0]
+        self.assertEqual(entry['page'],'table')
+        self.assertIsInstance(entry['pc_ms'],int)
+        self.assertGreaterEqual(entry['pc_ms'],0)
+        self.assertTrue(3<=entry['wait']<=5,'次のページまでの待ちは3〜5秒（変えていない）')
+        self.assertIsInstance(entry['saved'],int)      # 表のページでは保存しない（グラフのページで保存する）
+        self.assertGreaterEqual(entry['saved'],0)
+        for row in self.log():
+            self.assertIsInstance(row['t_ms'],int)
+            self.assertEqual(len(row['at']),19,'at は今までどおり秒まで')
+
+    def test_log_lines_carry_the_window_number(self):
+        log=DiagnosticLog(self.root,'w.log',window='win7')
+        log.write('a',x=1)
+        log.write('b',win='other')
+        rows=[json.loads(line) for line in (self.root/'logs'/'w.log').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([(r['kind'],r['win']) for r in rows],[('a','win7'),('b','other')])
+        DiagnosticLog(self.root,'n.log').write('c')
+        self.assertNotIn('win',json.loads((self.root/'logs'/'n.log').read_text(encoding='utf-8')))
+
     def new_session(self):
         return Session(self.root,DiagnosticLog(self.root),now=lambda:NOW,
                        store_factory=lambda path:PscubeStore(path,recording=False))

@@ -17,8 +17,10 @@ import tempfile
 import time
 
 import core
+import power
 import daily_learning_archive
 import daily_learning_blind
+import daily_learning_blind_ahead
 import daily_learning_fixed
 from daily_learning import (JST, VERSION, RULE_VERSION, MATURITY, PERIOD, STORE_COUNT, STORE_MODEL, VARIETY_MODEL, History,
                             BLEND_STORES, BLEND_VERSION, Journal, LateError, blend_weights, candidate_rates, comparison, digest,
@@ -57,6 +59,8 @@ DB_FILES = {'meruhen': 'database.sqlite3', 'pscube': 'pscube.sqlite3'}
 PREDICTION_INPUT_DAYS = 210
 # 原本DBにこの秒数だけ書き込みが無ければ、その店の取り込みは一区切りとみなす（2026-11-25 利用者の決定で10分→2分へ短縮）。
 QUIET_SECONDS = 120
+# 日次学習の計算中にPCを眠らせない時間の上限（2026-12-10）。ふだんは1〜2分、原本の読み込みの遅い晩でも数分。
+KEEP_AWAKE_SECONDS = 15 * 60
 
 
 def unsaved_stores(data_dir, target):
@@ -356,12 +360,37 @@ def read_database(path, table):
     return read_tables(path, (table,))[table]
 
 
+def _read_wal_directly(path, tables):
+    """WAL の原本は、一時コピーを作らずに1つの読み取りの取引の中で読む（2026-12-10）。WAL でなければ None。
+
+    本体DB（2026-12-04 から WAL）は約385MiBあり、読み込みのたびに一時フォルダへ丸ごと写していた（中央値2.4秒、
+    遅い晩は26秒。取り込みの保存と同じ時間帯にディスクを使う）。WAL では読み取りの取引が保存を待たせず、
+    取引の中では開始時点の内容だけが見えるので、写しと同じ一貫した内容を読める。読む表・並び・解読は写しと同じ。
+    """
+    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        db.execute('PRAGMA query_only=ON')
+        if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+            return None
+        db.execute('BEGIN')
+        try:
+            return {table: [decode(row[0]) for row in db.execute(f'SELECT payload FROM {table}')]
+                    for table in tables}
+        finally:
+            db.rollback()
+    finally:
+        db.close()
+
+
 def read_tables(path, tables):
     """原本から短い単位でコピーを作り、行の解析中は原本のロックを持たない。複数の表も1回のコピーで読む。"""
     if not tables or any(t not in ('days', 'records', 'machines') for t in tables):
         raise ValueError('入力表が不正です')
     if not Path(path).is_file():
         raise FileNotFoundError(f'{Path(path).name} がありません')
+    direct = _read_wal_directly(path, tables)
+    if direct is not None:
+        return direct
     with tempfile.TemporaryDirectory(prefix='database-daily-read-') as temporary:
         snapshot = sqlite3.connect(Path(temporary) / 'snapshot.sqlite3')
         try:
@@ -394,10 +423,24 @@ class MemoryStore:
 
     def __init__(self, rows):
         self.all = rows
+        self._index = {}
 
     def rows(self, day=None, machine=None, store=None):
-        return [r for r in self.all if (not day or r['day'] == day) and
-                (not machine or r['machine'] == machine) and (not store or r['store'] == store)]
+        """条件に合う行を、元の並びのまま新しい一覧で返す（core.Store.rows と同じ呼び方）。
+
+        2026-12-10：以前は呼ぶたびに全行（幸町は約7万行）を調べ、1晩217回で2.4秒かかっていた。条件の組み合わせ
+        （日・機種・店のどれを指定したか）ごとに、初回に1回だけ全行を元の並びのまま振り分けて覚える。返す行と並びは
+        以前と同じ（一覧は毎回作り直すので、呼んだ側が並べ替えても次の答えは変わらない）。"""
+        fields = tuple(name for name, value in (('day', day), ('machine', machine), ('store', store)) if value)
+        if not fields:
+            return list(self.all)
+        index = self._index.get(fields)
+        if index is None:
+            index = defaultdict(list)
+            for r in self.all:
+                index[tuple(r[name] for name in fields)].append(r)
+            self._index[fields] = index
+        return list(index.get(tuple(value for value in (day, machine, store) if value), ()))
 
 
 def load_inputs(data_dir, target, sources=('meruhen', 'pscube'), *, outcome_days=()):
@@ -534,8 +577,57 @@ def ready(rows, target, stores=STORES, low=None):
     return reasons
 
 
-def build_prediction(rows, pscube, target, journal, node=None, history_rows=None):
-    """history_rows：学習・特徴に使う行（分析用JSONを足したもの）。従来候補（baseline）は原本DBの rows だけで作る。"""
+def light_ready(data_dir, target, source, stores):
+    """全体を読まずに、ready() と同じ「取り込み待ち」の判定をする（2026-12-10）。できないときは None。
+
+    12/1〜12/10 は、原本を読んだ33回のうち13回（読み込み227秒／538秒）が、どの店も保存せずに終わっていた
+    （多くは「前日データが不足」）。ready() が見るのは前日とその前7日（8日分）の行だけなので、その行だけを読んで
+    同じ ready() に渡す。本体DB（WAL）の列 day・store で絞るので、全行の中身の day・store が列と同じことを
+    同じ読み取りの取引の中で確かめ、1行でも違えば None（全体を読む）。WAL でない原本（P’s CUBE の保存）も None。
+    戻り値は ({店: ready() の理由の一覧}, 読んだ行数)。"""
+    if source != 'meruhen':
+        return None
+    first, last = shift(target, -8), shift(target, -1)
+    path = Path(data_dir) / DB_FILES[source]
+    if not path.is_file():
+        return None
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        db.execute('PRAGMA query_only=ON')
+        if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+            return None
+        db.execute('BEGIN')
+        try:
+            mismatch = db.execute("SELECT 1 FROM days WHERE json_extract(payload, '$.day') IS NOT day "
+                                  "OR json_extract(payload, '$.store') IS NOT store LIMIT 1").fetchone()
+            if mismatch:
+                return None
+            payloads = [decode(row[0]) for row in
+                        db.execute('SELECT payload FROM days WHERE day BETWEEN ? AND ?', (first, last))]
+        finally:
+            db.rollback()
+    finally:
+        db.close()
+    # load_inputs と同じ絞り込み（入力期間は first より前から始まるので、この8日はすべて入力期間の中）。
+    rows = [r for r in payloads if first <= r['day'] <= last and r['store'] in STORES
+            and not core.is_hidden_machine(r['store'], r['machine'])]
+    return {store: ready(rows, target, (store,)) for store in stores}, len(rows)
+
+
+def blind_days(history_rows, store, cutoff):
+    """盲検モデルに入れる行（日 → 行）。cutoff の日まで。"""
+    by_day = defaultdict(list)
+    for r in history_rows:
+        if r.get('store') == store and r.get('day', '') <= cutoff:
+            by_day[r['day']].append(_blind_row(r))
+    return by_day
+
+
+def build_prediction(rows, pscube, target, journal, node=None, history_rows=None, *, ahead_dir=None, notes=None):
+    """history_rows：学習・特徴に使う行（分析用JSONを足したもの）。従来候補（baseline）は原本DBの rows だけで作る。
+
+    ahead_dir：盲検モデルの先回り学習の保存先（daily_learning_blind_ahead）。今夜の入力とそっくり同じときだけ使い、
+    結果は最初から学習したときと同じ。notes には、使ったか・使えなかった理由を足す（run.log 用）。"""
     all_history_rows = history_rows or rows
     groups = baseline_groups(rows, pscube, shift(target, -1), node)
     needs_ridge = any(g['store'] not in BLIND_STORES or g['name'] == core.VARIETY_GROUP_NAME for g in groups)
@@ -546,14 +638,21 @@ def build_prediction(rows, pscube, target, journal, node=None, history_rows=None
     def blind_model_for(store):
         bm = blind_models.get(store)
         if bm is None:
-            bm = daily_learning_blind.BlindModel(store)
-            by_day = defaultdict(list)
-            cutoff = shift(target, -1)
-            for r in all_history_rows:
-                if r.get('store') == store and r.get('day', '') <= cutoff:
-                    by_day[r['day']].append(_blind_row(r))
-            for day in sorted(by_day):
-                bm.ingest_day(day, by_day[day])
+            by_day = blind_days(all_history_rows, store, shift(target, -1))
+            if ahead_dir is not None:
+                try:
+                    bm = daily_learning_blind_ahead.restore(ahead_dir, store, target, by_day)
+                except Exception as error:     # noqa: BLE001 - 読めなければ最初から学習する（結果は同じ）
+                    bm = None
+                    if notes is not None:
+                        notes.append(f'先回り学習を読めないため最初から学習しました（{type(error).__name__}）')
+                else:
+                    if notes is not None:
+                        notes.append('先回り学習を使いました' if bm is not None else '先回り学習が今夜の入力と違うため最初から学習しました')
+            if bm is None:
+                bm = daily_learning_blind.BlindModel(store)
+                for day in sorted(by_day):
+                    bm.ingest_day(day, by_day[day])
             blind_models[store] = bm
         return bm
 
@@ -1018,8 +1117,21 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
         wanted |= {store_of(k) for k in due if store_of(k) in STORES and SOURCES[store_of(k)] not in blocked}
         if any(store_of(k) not in STORES for k in due):
             wanted |= {s for s in STORES if SOURCES[s] not in blocked}
-        loaded, failed = {}, {}
+        loaded, failed, light = {}, {}, {}
         for source in sorted({SOURCES[s] for s in wanted}):
+            # 2026-12-10：記録すべき結果が無く、この原本の店がどれも「取り込み待ち」なら、全体（約10万行）を読まない。
+            # 判定は同じ ready() を、それが見る8日分の行だけで動かす（light_ready）。1店でもそろっていれば今までどおり全体を読む。
+            if not older_days[source] and not any(SOURCES.get(store_of(k)) in (source, None) for k in due):
+                stores = sorted(s for s in wanted if SOURCES[s] == source)
+                try:
+                    checked = light_ready(data_dir, target, source, stores)
+                except Exception as error:     # noqa: BLE001 - 軽い判定ができなければ、今までどおり全体を読む
+                    error_log.note(data_dir, 'daily-learning', f'{source}: 軽い判定: {type(error).__name__}: {error}')
+                    checked = None
+                if checked is not None and all(checked[0].values()):
+                    light.update(checked[0])
+                    trace(data_dir, f'原本を軽く確かめました：{source}・{checked[1]}行（どの店もそろっていないため、全体は読みません）')
+                    continue
             try:
                 extra = {'outcome_days': older_days[source]} if older_days[source] else {}
                 rows, pscube = load_inputs(data_dir, target, (source,), **extra)
@@ -1049,6 +1161,7 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
             error_log.note(data_dir, 'daily-learning', f'採用判定: {type(error).__name__}: {error}')
             problems.append(f'採用判定で処理失敗（{explain(error)}）。採用の状態は変えていません')
         statuses = []
+        ahead = []
         low = None
         rows = [r for r in rows if r['day'] >= prediction_start]
         for store in STORES:
@@ -1068,6 +1181,12 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                 continue
             if SOURCES[store] in failed:
                 statuses.append(f'{name}：処理失敗（{explain(failed[SOURCES[store]])}）。従来方式を使用してください')
+                continue
+            if store in light:
+                # 全体を読んだときと同じ ready() の結果（light_ready）。文も同じ。
+                trace(data_dir, f'{name}：データを確かめます')
+                statuses.append(f'{name}：取り込み待ち：' + '。'.join(light[store]))
+                trace(data_dir, statuses[-1])
                 continue
             try:
                 trace(data_dir, f'{name}：データを確かめます')
@@ -1092,7 +1211,12 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                 except Exception as error:     # noqa: BLE001 - 分析用JSONが読めなくても、原本DBだけで予測する
                     error_log.note(data_dir, 'daily-learning', f'{store}: 分析用JSON: {type(error).__name__}: {error}')
                     history_rows, archive_note = store_rows, {'archive_error': f'{type(error).__name__}: {error}'[:200]}
-                prediction = build_prediction(store_rows, ps, target, journal, node, history_rows=history_rows)
+                notes = []
+                prediction = build_prediction(store_rows, ps, target, journal, node, history_rows=history_rows,
+                                              ahead_dir=data_dir / 'daily-learning' / daily_learning_blind_ahead.FOLDER,
+                                              notes=notes)
+                for note in notes:
+                    trace(data_dir, f'{name}：{note}')
                 if not prediction['groups']:
                     statuses.append(f'{name}：候補を選べるデータが不足しています')
                     continue
@@ -1113,6 +1237,8 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                 statuses.append(f'{name}：{label}の事前予測を固定保存しました'
                                 + (ARCHIVE_NOTE if 'archive_error' in archive_note else ''))
                 trace(data_dir, f'{name}：固定保存しました')
+                if store in BLIND_STORES and prediction.get('blind'):
+                    ahead.append((store, history_rows))
             except LateError:
                 statuses.append(f'{name}：計算中に23:30（対象日の切替）を過ぎたため、{label}の事前予測は保存していません')
                 trace(data_dir, statuses[-1])
@@ -1124,7 +1250,12 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
         folder = core.resolve_sync_dir(data_dir) if sync else None
         if sync and folder is None:
             status += '／同期先未設定または利用不可'
-        return export(journal, data_dir, status, clock(), folder)
+        result = export(journal, data_dir, status, clock(), folder)
+        # 表示を書き出したあとで、次の対象日の盲検モデルの学習を先に済ませる（daily_learning_blind_ahead）。
+        # 失敗しても今夜の予測・表示は変わらず、次の晩は最初から学習するだけ。
+        for store, store_rows in ahead:
+            prepare_ahead(data_dir, store, shift(target, 1), store_rows)
+        return result
     except Exception as error:
         try:
             export(journal, data_dir, f'処理失敗（{explain(error)}）。従来方式を使用してください', clock(),
@@ -1134,6 +1265,29 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
         raise
     finally:
         journal.close()
+
+
+def prepare_ahead(data_dir, store, next_target, history_rows):
+    """next_target の盲検モデルを、その入力期間の next_target - 2 日までの行で先に学習して保存する（2026-12-10）。
+
+    history_rows は今夜の学習に使った行（原本DBの行＋分析用JSON）。それを next_target の入力期間で切る（いちばん古い
+    1日が外れる）。分析用JSONを next_target の範囲で合流し直すと幸町で約3秒かかるため、今夜の合流結果を使う。
+    次の晩の行（合流し直したもの）と1日でも違えば、daily_learning_blind_ahead.restore が使わずに最初から学習するので、
+    結果は変わらない（12/9→12/10 の実データの写しでは同じだった）。失敗は記録して続ける。"""
+    name = STORE_NAMES.get(store, store)
+    started = time.monotonic()
+    try:
+        first = shift(next_target, -PREDICTION_INPUT_DAYS)
+        rows = [r for r in history_rows if r['day'] >= first]
+        by_day = blind_days(rows, store, shift(next_target, -2))
+        daily_learning_blind_ahead.prepare(Path(data_dir) / 'daily-learning' / daily_learning_blind_ahead.FOLDER,
+                                           store, next_target, by_day)
+        trace(data_dir, f'{name}：{int(next_target[5:7])}/{int(next_target[8:])}の盲検モデルの学習を先に済ませました'
+                        f'（{time.monotonic() - started:.0f}秒）')
+    except Exception as error:     # noqa: BLE001 - 先回りの失敗で今夜の結果を変えない
+        import error_log
+        error_log.note(data_dir, 'daily-learning', f'{store}: 先回り学習: {type(error).__name__}: {error}')
+        trace(data_dir, f'{name}：先回り学習に失敗しました（次の晩は最初から学習します）')
 
 
 TRACE_NAME = 'run.log'
@@ -1164,7 +1318,11 @@ def run(data_dir, **kwargs):
     # 既存のOSファイルロックはプロセス終了時にも解除される。
     with output_lock(Path(data_dir) / 'daily-learning', 'meruhen'):
         try:
-            result = _run(data_dir, **kwargs)
+            # 計算中はPCを自動でスリープさせない（2026-12-10。12/10 は計算の途中で眠り、保存が約5時間半ずれた）。
+            # ふだんの実行は1〜2分。止まったままでも KEEP_AWAKE_SECONDS で必ず解く（power.awake_while）。
+            with power.awake_while(KEEP_AWAKE_SECONDS,
+                                   on_limit=lambda: trace(data_dir, f'スリープ防止の上限（{KEEP_AWAKE_SECONDS // 60}分）に達したので解きました')):
+                result = _run(data_dir, **kwargs)
         except Exception as error:
             trace(data_dir, f'失敗で終了：{type(error).__name__}: {error}')
             raise

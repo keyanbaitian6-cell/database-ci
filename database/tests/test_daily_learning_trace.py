@@ -28,7 +28,7 @@ class RunTraceTest(unittest.TestCase):
         def fake_load(data_dir, target, sources=('meruhen', 'pscube')):
             return [row(d.shift(target, -1), s) for s in runtime.STORES], {'records': [], 'machines': []}
 
-        def fake_build(rows, pscube, target, journal, node=None, history_rows=None):
+        def fake_build(rows, pscube, target, journal, node=None, history_rows=None, **_):
             if rows[0]['store'] == runtime.STORES[2]:
                 raise RuntimeError('計算できません')
             group = dict(key='k', store=rows[0]['store'], name='試験機', current=[], learned=[], selected=[],

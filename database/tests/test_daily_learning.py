@@ -240,6 +240,80 @@ class LearningTests(unittest.TestCase):
             finally:
                 writer.close()
 
+    def test_wal_inputs_are_read_directly_and_consistently(self):
+        # 2026-12-10：WAL の本体DBは一時コピーを作らずに読む。途中の保存は待たせず、読んだ内容には混ぜない。
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'input.db'
+            writer = sqlite3.connect(path, timeout=.05)
+            try:
+                writer.execute('PRAGMA journal_mode=WAL')
+                writer.execute('CREATE TABLE days(payload TEXT)')
+                writer.execute('CREATE TABLE machines(payload TEXT)')
+                originals = [row(rack=i) for i in range(1, 5)]
+                writer.executemany('INSERT INTO days VALUES (?)', [(json.dumps(r),) for r in originals])
+                writer.execute('INSERT INTO machines VALUES (?)', (json.dumps({'name': '試験機'}),))
+                writer.commit()
+                before = path.read_bytes()
+                original_decode = runtime.decode
+                committed = []
+                def decode_and_save(value):
+                    if not committed:
+                        with writer:
+                            writer.execute('UPDATE days SET payload=? WHERE rowid=1', (json.dumps(row(rack=1, win=False)),))
+                            writer.execute('INSERT INTO machines VALUES (?)', (json.dumps({'name': '途中の機種'}),))
+                        committed.append(True)
+                    return original_decode(value)
+                with patch.object(runtime, 'decode', side_effect=decode_and_save), \
+                        patch.object(runtime.tempfile, 'TemporaryDirectory', side_effect=AssertionError('一時コピーを作った')):
+                    result = runtime.read_tables(path, ('days', 'machines'))
+                self.assertEqual(committed, [True], '読み込み中の保存は待たされずに確定する')
+                self.assertEqual(result, {'days': originals, 'machines': [{'name': '試験機'}]},
+                                 '2つの表とも、読み始めた時点の内容だけ（途中の保存は混ぜない）')
+                self.assertEqual(path.read_bytes(), before, '本体ファイルは変えない')
+                self.assertEqual(len(runtime.read_database(path, 'days')), 4)
+            finally:
+                writer.close()
+
+    def test_wal_and_copied_reads_give_the_same_rows_in_the_same_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'input.db'
+            db = sqlite3.connect(path)
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE days(payload TEXT)')
+            rows = [row(d.shift('2026-11-01', i % 5), rack) for i, rack in enumerate([7, 3, 9, 1, 4, 8, 2, 6, 5])]
+            db.executemany('INSERT INTO days VALUES (?)', [(json.dumps(r),) for r in rows])
+            db.execute('DELETE FROM days WHERE rowid=4')
+            db.execute('INSERT INTO days VALUES (?)', (json.dumps(row(rack=99)),))
+            db.commit()
+            direct = runtime.read_database(path, 'days')
+            with patch.object(runtime, '_read_wal_directly', return_value=None):
+                copied = runtime.read_database(path, 'days')
+            db.close()
+            self.assertEqual(direct, copied)
+            self.assertEqual(len(direct), 9)
+
+    def test_memory_store_index_returns_the_same_rows_in_the_same_order(self):
+        # 2026-12-10：MemoryStore.rows を索引にした。全件を調べていたときと同じ行・同じ並びで返す。
+        import random
+        rng = random.Random(20261210)
+        rows = [row(d.shift('2026-11-01', rng.randrange(6)), rng.randrange(1, 40), store=rng.choice(runtime.STORES[:2]),
+                    machine=rng.choice(['試験機', 'A機', 'B機'])) for _ in range(400)]
+        def naive(day=None, machine=None, store=None):
+            return [r for r in rows if (not day or r['day'] == day) and
+                    (not machine or r['machine'] == machine) and (not store or r['store'] == store)]
+        memory = runtime.MemoryStore(rows)
+        for _ in range(300):
+            args = dict(day=rng.choice([None, '', '2026-11-03', d.shift('2026-11-01', rng.randrange(7))]),
+                        machine=rng.choice([None, '試験機', 'A機', '無い機種']),
+                        store=rng.choice([None, *runtime.STORES[:2]]))
+            got = memory.rows(**args)
+            self.assertEqual(got, naive(**args), args)
+            self.assertTrue(all(a is b for a, b in zip(got, naive(**args))), '同じ行の物')
+            got.reverse()                                   # 呼んだ側が並べ替えても、次の答えは変わらない
+            self.assertEqual(memory.rows(**args), naive(**args))
+        self.assertEqual(memory.rows(), rows)
+        self.assertEqual(memory._machine_rows('A機', 'saiwaichou'), naive(machine='A機', store='saiwaichou'))
+
     def test_baseline_same_candidates_and_pool(self):
         rows = [row(d.shift('2026-11-01', i), rack, rack % 2 == 0) for i in range(10) for rack in range(1, 9)]
         groups = runtime.baseline_groups(rows, {'records': [], 'machines': []}, '2026-11-10')
@@ -438,7 +512,7 @@ class LearningTests(unittest.TestCase):
                 load(sources)
             return [row(day=d.shift(target, -1), store=s) for s in runtime.STORES], {'records': [], 'machines': []}
 
-        def fake_build(rows, pscube, target, journal, node=None, history_rows=None):
+        def fake_build(rows, pscube, target, journal, node=None, history_rows=None, **_):
             if build:
                 build(rows[0]['store'])
             group = dict(key='k', store=rows[0]['store'], name='試験機', current=[], learned=[], selected=[],
@@ -592,7 +666,7 @@ class LearningTests(unittest.TestCase):
             loaded.append(target)
             return [row(day=d.shift(target, -1), store=s) for s in runtime.STORES], {'records': [], 'machines': []}
 
-        def fake_build(rows, pscube, target, journal, node=None, history_rows=None):
+        def fake_build(rows, pscube, target, journal, node=None, history_rows=None, **_):
             built.append((target, rows[0]['store'], rows[0]['day']))
             group = dict(key='k', store=rows[0]['store'], name='試験機', current=[], learned=[], selected=[],
                          active='current', trained=False, status='学習データ不足・従来方式', pool=[])
@@ -648,7 +722,7 @@ class LearningTests(unittest.TestCase):
                         for r in range(1, 11)]
         valid_ps = [row(prev_day, r, store=ps_store) | {'games': 2000} for r in range(1, 11)]
 
-        def fake_build(rows, pscube, t, journal, node=None, history_rows=None):
+        def fake_build(rows, pscube, t, journal, node=None, history_rows=None, **_):
             g = dict(key='k', store=rows[0]['store'], name='試験機', current=[list(d.identity(rows[0]))],
                      learned=[list(d.identity(rows[0]))], selected=[list(d.identity(rows[0]))],
                      active='current', trained=False, status='学習データ不足・従来方式', pool=[])
