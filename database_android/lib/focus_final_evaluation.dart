@@ -18,6 +18,9 @@ const focusFinalMinimumDays = 20;
 const focusFinalMainBlockDays = 5;
 const focusFinalSensitivityBlockDays = 10;
 
+/// 固定期間（2026-09-30〜10-29）の評価対象2店舗。新店舗追加で過去プロトコルの判定を変えない。
+const focusEvaluationStores = ['nagamachiminami', 'saiwaichou'];
+
 /// 移動ブロックの区間を判断に使うには、予測日数 ÷ ブロック日数が4以上。
 const focusFinalMinimumBlocks = 4;
 
@@ -274,7 +277,7 @@ Map<String, Object?> focusOutcomeSummary(List<FocusValidationGroup> groups) {
   return {
     'all': part(groups),
     'by_store': {
-      for (final store in storeNames.keys)
+      for (final store in focusEvaluationStores)
         store: part(groups.where((g) => g.baseline.store == store).toList()),
     },
   };
@@ -284,7 +287,7 @@ Map<String, Object?> focusOutcomeSummary(List<FocusValidationGroup> groups) {
 Map<String, Object?> focusAdoptionJudgment(List<FocusValidationGroup> groups) {
   final direct = focusDirectDifference(groups);
   final storeMeans = {
-    for (final store in storeNames.keys)
+    for (final store in focusEvaluationStores)
       store: focusDirectDifference(
         groups.where((g) => g.baseline.store == store).toList(),
       ).mean,
@@ -351,7 +354,7 @@ String? focusFinalBlocker(
     return '$labelDay（最後の予測日の翌日）の取り込みの締切（翌日$focusCutoffHour時）より前です（日本時間 $today）';
   }
   if (!lastLabelDayMissingOk) {
-    for (final store in storeNames.keys) {
+    for (final store in focusEvaluationStores) {
       if (!full.any((r) => r.store == store && r.day == labelDay)) {
         return '$labelDay（最後の予測日の翌日）の記録が無い店舗があります：$store';
       }
@@ -397,7 +400,7 @@ Map<String, Object?> focusRecordQuality(
   String from = '2026-09-29',
 }) {
   final result = <String, Object?>{};
-  for (final store in storeNames.keys) {
+  for (final store in focusEvaluationStores) {
     final byDay = <String, Map<String, int>>{};
     var firstAfterLast = 0;
     for (final r in full) {
@@ -443,7 +446,7 @@ Map<String, Object?> focusProgress(
     }
   }
   final result = <String, Object?>{};
-  for (final store in storeNames.keys) {
+  for (final store in focusEvaluationStores) {
     final days = <String, Object?>{};
     var evaluableDays = 0;
     for (var day = from; day.compareTo(through) <= 0; day = shiftDay(day, 1)) {

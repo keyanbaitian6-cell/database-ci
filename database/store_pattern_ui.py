@@ -16,7 +16,7 @@ import core
 import store_pattern as sp
 
 PSCUBE = 'pscube:c740601:20'
-STORES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', PSCUBE: 'P-STATION'}
+STORES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'vegasnakakecho': 'ベガス名掛丁', PSCUBE: 'P-STATION'}
 WEEK = '月火水木金土日'
 NOTE = ('プラスで終わった台（勝率と同じ数え方）が、機種・末尾・台番の並びに、ランダムに配ったときより偏っていたかを見ます。'
         '「偶然では出にくい」は、何通りも比べた中の一番であることを割り引いても5%未満、「ときどき出る」は20%未満です。'

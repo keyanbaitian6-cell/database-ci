@@ -7,6 +7,7 @@ import 'meruhen_net.dart';
 const storeNames = <String, String>{
   'nagamachiminami': 'メルヘンワールド長町南店',
   'saiwaichou': 'スーパーメルヘンワールド幸町',
+  'vegasnakakecho': 'ベガスベガス名掛丁店',
 };
 
 /// Viewer scopes keep P's CUBE shops and rates apart from the original stores.

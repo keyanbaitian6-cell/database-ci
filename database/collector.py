@@ -24,9 +24,10 @@ def _load_selenium():
         webdriver, By, Select, WebDriverWait = _webdriver, _By, _Select, _WebDriverWait
         WebDriverException, StaleElementReferenceException = _WebDriverException, _Stale
 
-from core import STORE_NAMES, Store, report
+from core import STORE_NAMES, STORE_SITES, Store, report
 
-HOST = 'meruhenworld.pt.teramoba2.com'
+DEFAULT_MERUHEN_HOST = 'meruhenworld.pt.teramoba2.com'
+HOST = DEFAULT_MERUHEN_HOST
 DEFAULT_URL = 'https://' + HOST + '/nagamachiminami/standlist_slot?kind_code=21&machine_name=L%25E6%2588%25A6%25E5%259B%25BD%25E4%25B9%2599%25E5%25A5%25B35L8'
 HEADERS = ['台番号','BB','RB','総回転数','合成確率','前日最終スタート','最大持玉']
 # saiwaichou's own list page never shows a 最大持玉 column at all (confirmed
@@ -37,21 +38,66 @@ HEADERS_NO_MAX_HOLD = HEADERS[:-1]
 DASHES = ('-', '－', '−', '‐', '—', '―')
 
 
+def store_host(location):
+    """店舗のデータサイトホスト。テストで HOST がローカルへ差し替えられている間はそのホストを使う。"""
+    cfg = STORE_SITES.get(location)
+    if cfg is None:
+        return None
+    if cfg['host'] == DEFAULT_MERUHEN_HOST or HOST != DEFAULT_MERUHEN_HOST:
+        return HOST
+    return cfg['host']
+
+
+def store_url_path(location):
+    """店舗のデータサイト上のパス先頭セグメント（例：vegasnakakecho -> 'hl-117'）。"""
+    cfg = STORE_SITES.get(location)
+    return cfg['path'] if cfg is not None else location
+
+
+def store_kind_code(location):
+    """店舗の対象スロット種別コード（既定 '21'）。"""
+    cfg = STORE_SITES.get(location)
+    return str(cfg['kind_code']) if cfg is not None else '21'
+
+
+def allowed_hosts():
+    """許可されたデータサイトホストの集合。"""
+    return {store_host(shop) for shop in STORE_SITES}
+
+
+def store_from_url_parts(hostname, path):
+    """URLのホスト名とパスから店舗キーを特定する。対象外なら None。"""
+    first = path.strip('/').split('/')[0] if path and path.strip('/') else ''
+    if not first or not hostname:
+        return None
+    local_override = HOST != DEFAULT_MERUHEN_HOST
+    for shop in STORE_SITES:
+        if hostname != store_host(shop):
+            continue
+        if first == store_url_path(shop) or (local_override and first == shop):
+            return shop
+    return None
+
+
 def check_url(url):
     p = urlparse(url)
     q = parse_qs(p.query)
-    location = p.path.strip('/').split('/')[0] if p.path.strip('/') else ''
-    expected_path = f'/{location}/standlist_slot'
-    if (p.scheme != 'https' or p.netloc != HOST or location not in STORE_NAMES
-            or p.path.rstrip('/') != expected_path or q.get('kind_code') != ['21']
+    location = store_from_url_parts(p.hostname, p.path)
+    if location is None:
+        raise ValueError('対象店舗・1000円46枚の機種別一覧URLを指定してください。')
+    path_seg = p.path.strip('/').split('/')[0]
+    expected_path = f'/{path_seg}/standlist_slot'
+    if (p.scheme != 'https' or p.path.rstrip('/') != expected_path
+            or q.get('kind_code') != [store_kind_code(location)]
             or not q.get('machine_name')):
-        raise ValueError('長町南店または幸町店・1000円46枚の機種別一覧URLを指定してください。')
+        raise ValueError('対象店舗・1000円46枚の機種別一覧URLを指定してください。')
     return unquote(q['machine_name'][0])
 
 
 def store_from_url(url):
     check_url(url)
-    return urlparse(url).path.strip('/').split('/')[0]
+    p = urlparse(url)
+    return store_from_url_parts(p.hostname, p.path)
 
 
 def parse_table(matrix, links, day, machine, source, updated, location='nagamachiminami'):
@@ -59,6 +105,10 @@ def parse_table(matrix, links, day, machine, source, updated, location='nagamach
         raise ValueError('一覧の列構成が変わりました。保存を止めました。')
     has_max_hold = matrix[0] == HEADERS
     expected_cols = len(matrix[0])
+    expected_host = store_host(location)
+    path_prefixes = (f'/{store_url_path(location)}/',)
+    if HOST != DEFAULT_MERUHEN_HOST:
+        path_prefixes = (f'/{store_url_path(location)}/', f'/{location}/')
     rows = []
     for cells, link in zip(matrix[1:], links, strict=True):
         if len(cells) != expected_cols:
@@ -78,7 +128,8 @@ def parse_table(matrix, links, day, machine, source, updated, location='nagamach
             maximum = None
         parsed_link = urlparse(link)
         q = parse_qs(parsed_link.query)
-        if (parsed_link.hostname != HOST or not parsed_link.path.startswith(f'/{location}/')
+        if (parsed_link.hostname != expected_host
+                or not any(parsed_link.path.startswith(prefix) for prefix in path_prefixes)
                 or q.get('rack_no') != [str(rack)] or q.get('target_date') != [day]):
             raise ValueError('選択日と台リンクの日付が一致しません。')
         rows.append(dict(store=location,kind_code=21,day=day,machine=machine,rack=rack,bb=bb,rb=rb,games=games,previous_start=previous,max_hold=maximum,combined_display=cells[4],source_url=source,detail_url=link,updated_at_display=updated))
@@ -113,7 +164,7 @@ class Collector:
         self.pause()
         self.driver.get(url)
         current = urlparse(self.driver.current_url)
-        if current.hostname != HOST:
+        if current.hostname not in allowed_hosts():
             raise ValueError('対象外のサイトに移動したため停止しました。')
         if current.path.endswith('/protection_redirect'):
             buttons = self.driver.find_elements(By.ID, 'submittos')

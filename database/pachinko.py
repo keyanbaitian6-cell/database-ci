@@ -79,7 +79,7 @@ def parse_pachinko_table(payload):
     from core import STORE_NAMES, normalize_machine_name
     location = payload.get('store')
     if location not in STORE_NAMES:
-        raise PachinkoError('対象外の店舗のページです。長町南店・幸町店の一覧を開いてください。')
+        raise PachinkoError('対象外の店舗のページです。対象店舗の一覧を開いてください。')
     machine = normalize_machine_name(payload.get('machine'))
     if not machine:
         raise PachinkoError('機種名を取得できません。機種別の台一覧を表示してください。')

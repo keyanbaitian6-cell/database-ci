@@ -1851,3 +1851,69 @@
 
 - 状態：ソースは手元の作業コピーだけ（未コミット・未push）。Flutter・JS は触っていない（閲覧ページ・共有カレンダー・APK は関係なし）。効かせるには、push のあとで PC アプリを `database/start.cmd` から起動し直す。先回りは、起動し直したあとの最初の晩に準備され、その次の晩から使われる。
 - 次の手順：利用者の承認を得てコミットし、`python tools/push_ci.py`（12/10 は前半なので正本 `imakurudev-eng/database`）で1回だけ送る。次の晩の run.log で上の未確認2つを見る。取り込み窓（サイトセブン・メルヘン）にもスリープ防止を入れるかは利用者が決める。
+
+### 2026-12-10 Gemini（Antigravity・クラウド）：ベガスベガス名掛丁店（`vegasnakakecho`）の追加基板（PC取り込み・Google同期・iPhone閲覧ページ・共有カレンダー）
+
+- 依頼：利用者より「`https://vegasmobile.pt.teramoba2.com/hl-117/rack_info` 今メルヘン2店舗分の取り込みをpcで行なっているが、ベガスベガス名掛丁も追加して欲しい。iPhoneブラウザ用、共有カレンダーにも追加してほしい。pcに戻ったら即追加できるように取り込み用の基板も作っておいて欲しい」。
+- 基準コミット：`0281dd4`（`imakurudev-eng/database` `main`）。作業・送信ブランチ：`cloud/20261210-vegas-nakakecho`（クラウド作業ルールのとおり `main` へ直接 push せず、PR も作らない）。
+- 利用者と確認して固定した仕様：
+  - **内部店舗キー**：`vegasnakakecho`（英小文字・数字のみ。運用中の `viewer_drive_script.gs`・`viewer_drive_script_readonly.gs` がイベント・🌈 の店舗キーを `/^[a-z0-9]{1,40}$/` で検査するため、このキーなら閲覧用・共有用 Apps Script の貼り替え不要でイベント・🌈 がそのまま動く）。
+  - **表示名**：正式名 `ベガスベガス名掛丁店`、短縮名 `ベガス名掛丁`。
+  - **対象サイト設定**：ホスト `vegasmobile.pt.teramoba2.com`、パス `hl-117`、既定 `kind_code` `'21'`（1000円46枚スロット）。`database/core.py` の `STORE_SITES` に集約（実サイトで `kind_code` 等が違った場合にすぐ直せる構造。なお `kind_code` が `21` 以外だった場合は `core.py` の `kind_code != 21` 検査・`backup_service.dart`・`meruhen_cloud_sync.gs` も合わせて見直す）。
+  - **一括取り込み**：既存の「メルヘン2店舗を一括取り込み（6窓）」ボタンは維持し、別ボタン **「ベガス名掛丁を一括取り込み（上・下・10機種目からの3窓）」** を追加。単一取り込み窓内の店舗切替ボタンにも全登録店舗への切替を並べ、PCホームでベガス名掛丁を選んで「ブラウザで取り込む」を押すと直接ベガス名掛丁を開く。
+  - **取り込み対象外機種**：なし（ジャグラー・沖ドキ等も含め全機種を取り込む）。
+  - **閲覧ページ・共有カレンダー**：基本機能（カレンダー・日別推定差枚・機種一覧・順位・バラエティ🌈・イベントカレンダー・検索・翌日候補・店舗比較）に加え、**末尾別データまとめ**をベガス名掛丁でも有効化。共有カレンダーの 46貸50換 の交換額換算はベガス名掛丁には出さない（長町南・幸町・P-STATION のみ維持）。共有カレンダーの店舗比較グリッドは4店舗時に2列（`.cols-2`）へ折り返す。
+  - **保持した仕様（変更しないもの）**：日次学習（`daily_learning_*`）・イベント別自動学習・前向き検証・2026年10月の固定プロトコル評価（`focus_final_evaluation.dart` は `storeNames.keys` 参照だったため本来の固定2店舗 `focusEvaluationStores = ['nagamachiminami', 'saiwaichou']` へ明示）の対象店舗は既存のまま保持し、進行中の2027年評価や多重検定の閾値に影響させない。Android APK は作成しない（`AGENTS.md` の決まり：利用者の指示待ち）。
+- 実サイト調査の制約：クラウド VM から `https://vegasmobile.pt.teramoba2.com/hl-117/rack_info` を1回だけ開いたところ **CloudFront HTTP 403**（海外/データセンター IP 制限）で本文を取得できなかったため、`AGENTS.md` に従い再試行はせず打ち切った。公開検索でページタイトル「台データ情報 - ベガスベガス名掛丁店」および 1000円46枚スロット営業を確認したのみ。実サイトの `kind_code`・機種一覧の表列数（6列/7列とも既存パーサ対応）・SVG グラフの基準線/高さは **未確認** であり、PC 側での初回接続時に確認する。
+- 変更ファイル（30ファイル変更＋3試験ファイル新規）：
+  - **PC Python**：
+    - `database/core.py`：`STORE_NAMES`・`SHORT_STORE_NAMES` に `vegasnakakecho` を追加、店舗ごとのサイト定義 `STORE_SITES` を新設、`auto_backup` の店舗名参照を `SHORT_STORE_NAMES` 化、`VIEWER_STORE_FILE_NAMES` へ `database-viewer-vegasnakakecho.json` を自動含入。
+    - `database/collector.py`：`DEFAULT_MERUHEN_HOST`・`store_host()`・`store_url_path()`・`store_kind_code()`・`allowed_hosts()`・`store_from_url_parts()` を追加（既存試験の `collector.HOST = '127.0.0.1'` 差し替え互換を維持）、`check_url()`・`store_from_url()`・`parse_table()`・`Collector.load()` を複数ホスト／URL パス対応化。
+    - `database/browser_import.py`：`STORE_SITES` から `BROWSER_URLS` を生成、`DETECT_STORE_JS` を `READ_DAY_JS`／`OVERLAY_JS` へ埋め込み、`OVERLAY_JS` の店舗切替ボタンを現在店舗以外の全店舗ボタン群へ拡張（`switchBtn` 変数名は `auto_capture.py` 互換で維持）、`VEGAS_BULK_ORDER`（3窓：`top`・`bottom`・`tenth`）・`ALL_BULK_ORDER`・`BULK_STORE_LABELS` を追加（既存 `BULK_ORDER` のメルヘン6窓は維持）、窓のカスケード上限を 5→8 へ拡張、対象外機種注記が無い店舗で不要な括弧を出さないよう調整。
+    - `database/auto_capture.py`：機種一覧のフォールバック判定を `currentStorePath`・`currentStoreKind` 基準へ更新。
+    - `database/meruhen_bulk.py`：`BulkLauncher.launch()`・`launch_slots()`・`_launch_slots()` に省略可能な `order` 引数を追加（既定 `bi.BULK_ORDER`）、`rows()` を `bi.ALL_BULK_ORDER` 基準へ更新。
+    - `database/app.py`：ダウンロードファイル名正規表現へ `vegasnakakecho` を追加、ホームに `vegas_bulk_button` と `open_vegas_bulk()` を追加（`test_meruhen_review.py` の AST 抽出対象である `open_meruhen_bulk()` および `test_meruhen_close.py` の `open_browser_import()` の該当行は破壊せず維持）、`open_browser_import()` でベガス名掛丁選択時は `--store vegasnakakecho` を渡すよう対応、`watch_bulk_window()` の窓タイトルを調整。
+    - `database/sync_health.py`・`database/store_pattern_ui.py`・`database/pachinko.py`：`vegasnakakecho` の店舗表示名・エラー文言を対応。
+    - `database/tests/test_vegas_nakakecho.py`（新規、10件）・`database/tests/test_store_pattern.py`（P-STATION の選択を固定 index 2 から `list(ui.STORES).index(ui.PSCUBE)` へ修正）・`database/tests/test_viewer_split_export.py`（`split_stores` 期待値を3店舗へ更新）。
+  - **Google同期・Web診断**：
+    - `database_android/tool/meruhen_cloud_sync.gs`：`MERUHEN_STORES` に `'vegasnakakecho'` を追加。
+    - `database_android/web/capture_health.mjs`・`database_android/web/storage_report.mjs`：`vegasnakakecho: 'ベガス名掛丁'` を追加。
+    - `node database_android/tool/build_viewer_parts.mjs` を実行し、`meruhen_cloud_sync.gs`・`pscube_cloud_sync.gs`（共通部品 `capture_health.mjs` の1行同期のみ）・`share_viewer/capture_health.mjs` を同期（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs` は無変更）。
+  - **iPhone閲覧ページ（Flutter）**：
+    - `database_android/lib/models.dart`（`storeNames`）・`list_views.dart`（`storeShortNames`）・`rack_site_link.dart`（`_teramobaStoreUrls` に `https://vegasmobile.pt.teramoba2.com/hl-117`）・`pscube_suffix.dart`（`meruhenSuffixStores` に `'vegasnakakecho'`）・`viewer_data.dart`・`capture_health.dart`・`home_widget.dart`・`app_controller.dart`（短縮名マップ）・`daily_learning_page.dart`（ベガス名掛丁表示中から日次学習を開いたときの安全なフォールバック）・`focus_final_evaluation.dart`（2026年10月の固定2店舗評価を `focusEvaluationStores` に明示）。
+    - `database_android/test/vegas_nakakecho_test.dart`（新規、4件）。
+  - **共有カレンダー（HTML/JS）**：
+    - `share_viewer/data.mjs`（`MERUHEN_STORES`・`SUFFIX_STORES`）・`share_viewer/app.mjs`（4店舗時の `.cols-2` 付与・換金換算を長町南／幸町／P-STATION に限定）・`share_viewer/index.html`（`.store-compare-grid.cols-2`）・`share_viewer/daily_learning.mjs`（`TERAMOBA_STORE_URLS`・日次学習フォールバック）。
+    - `database_android/tool/test_vegas_nakakecho.mjs`（新規、5件：Google同期・データ層・診断表示・日次学習フォールバック・取り込みカードJS＋共有カレンダー実ブラウザ）。
+- 確認の表（クラウド VM 環境での検証。なお VM の Flutter は 3.50.0 で CI の `pubspec.lock`（3.47.1）と版差があるため、検証時のみ `flutter pub get` と `database_seed.example.json` の一時配置を行い、コミット前に `database_android/pubspec.lock` を元へ戻した）：
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| PC側全試験（JST） | 済 | `database/` で `TZ=Asia/Tokyo xvfb-run -a .venv/bin/python -m unittest discover -s tests`：1,595件 OK（247.5秒。新規 `test_vegas_nakakecho.py` 10件含む） |
+| PC側イベント時刻試験（UTC） | 済 | `database/` で `TZ=UTC .venv/bin/python -m unittest discover -s tests -p test_event_calendar.py`：31件 OK |
+| Flutter全試験 | 済 | `database_android/` で `flutter test --no-pub -j 4`：967件 OK（新規 `vegas_nakakecho_test.dart` 4件・修正 `focus_final_evaluation_test.dart` 11件含む） |
+| Flutter静的解析 | 済 | `database_android/` で `flutter analyze --no-pub --no-fatal-infos`：終了コード 0（エラー・警告 0件、SDK 3.50.0 の info のみ） |
+| 閲覧ページ Web ビルド・ステージ生成 | 済 | `flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` → `tool/stage_viewer.py`・`tool/stage_share_viewer.py` とも成功 |
+| JS・実ブラウザ全試験（Playwright） | 済 | `database_android/tool/test_*.mjs` 全 107 / 107 ファイル OK（未実行 0 件。新規 `test_vegas_nakakecho.mjs` 5/5 OK・全 `test_viewer_*_browser.mjs`・全 `test_share_*_browser.mjs` 含む） |
+| `flutter pub get --enforce-lockfile`（CI版 Flutter 3.47.1） | 未確認 | VM が Flutter 3.50.0 のため PC 側ゲート・CI で確認 |
+| ベガス名掛丁 実サイト接続（`kind_code`・表列・SVG高さ/基準線） | 未確認 | クラウド VM からは CloudFront 403 のため未到達。PC の実 WebView2 で初回確認が必要 |
+| Google Apps Script 貼り替え（`meruhen_cloud_sync.gs`） | 未実施 | PC 側で `GOOGLE_SCRIPTS.md` に沿って貼り替え・`syncMeruhenCloud` 実行確認が必要（`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`・`pscube_cloud_sync.gs` は貼り替え不要） |
+| 閲覧ページ（`database-viewer`）・共有カレンダー（`database-share`）Web公開 | 未公開 | クラウド作業のため未公開。PC 側で `main` マージ後に `stage_viewer.py`・`stage_share_viewer.py` で公開する |
+| 実 iPhone での表示確認 | 未確認 | Web 公開＋Google 同期＋初回取り込み後に利用者の iPhone で確認 |
+| Android APK | 未更新（利用者の指示待ち） | `AGENTS.md` の決まりにより作成していない |
+
+- 配布・反映状態：
+  - ソース push：`imakurudev-eng/database` の作業ブランチ `cloud/20261210-vegas-nakakecho` のみへ push（`main` 未変更）。
+  - Web 公開：`database-viewer`・`database-share` とも未公開。
+  - Google スクリプト：`meruhen_cloud_sync.gs` 未貼り替え。
+  - PC アプリ・APK：未再起動・未作成。
+- PC に戻ってからの引き継ぎ手順（ローカル AI／利用者）：
+  1. 正本フォルダで `git fetch origin` し、`origin/cloud/20261210-vegas-nakakecho` の差分を確認して `main` へ取り込む（マージまたは cherry-pick）。
+  2. PC 側で `bash database_android/tool/check_before_build.sh`（Flutter 3.47.1 の `--enforce-lockfile` 含む全体ゲート）を実行し、`ALL PASSED` を確認する。
+  3. `database/start.cmd` で PC アプリを起動し、店舗で「ベガスベガス名掛丁店」を選んで「ブラウザで取り込む」または「ベガス名掛丁を一括取り込み（3窓）」で実サイトを開き、以下を1回だけ確認する：
+     - URL の `kind_code` が `21` か（異なる場合は `database/core.py` の `STORE_SITES['vegasnakakecho']['kind_code']` と関連する `21` 固定検査を合わせる）。
+     - 機種一覧・機種の表・台グラフ（SVG 基準線と差枚推定）が正常に取り込め、共有フォルダへ `database-viewer-vegasnakakecho.json` が書き出されるか。
+  4. Google Apps Script のメルヘン同期プロジェクトへ最新の `database_android/tool/meruhen_cloud_sync.gs` を貼り替え（`GOOGLE_SCRIPTS.md` 手順、`MERUHEN_HISTORY_VIEWER = true` を維持）、`syncMeruhenCloud` を1回実行して `database-viewer-vegasnakakecho.json` が日別パーツへ反映されることを確認する。
+  5. `database_android` を Web ビルドし、`tool/stage_viewer.py` と `tool/stage_share_viewer.py` で `database-viewer`・`database-share` を公開する。
+  6. 正本への送信は `python tools/push_ci.py` を使い（12/10 は前半のため正本 `imakurudev-eng/database`）、CI 完了と不要になった `cloud/20261210-vegas-nakakecho` ブランチの整理を行う。
+

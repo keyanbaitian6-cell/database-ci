@@ -480,7 +480,11 @@ class AppController extends ChangeNotifier {
   String progressText({required String? store, required String? day}) {
     if (day == null && store == null) return '';
     final target = day ?? today();
-    const shortNames = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'};
+    const shortNames = {
+      'nagamachiminami': '長町南',
+      'saiwaichou': '幸町',
+      'vegasnakakecho': 'ベガス名掛丁',
+    };
     final parts = <String>[];
     for (final entry in shortNames.entries) {
       // 取り込みの対象外の機種（沖ドキなど）は数えない：サイトからは取らないのに、ジャグラーオンラインの

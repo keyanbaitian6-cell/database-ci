@@ -168,10 +168,10 @@ class BulkLauncher:
                 self.windows[record.window_id].process = record
         return added
 
-    def launch(self):
+    def launch(self, order=None):
         """全枠を同期的に処理し、起動・省略・失敗の一覧を返す。"""
         started, skipped, failed = [], [], []
-        for window, label, error in self.launch_slots():
+        for window, label, error in self.launch_slots(order):
             if window is not None:
                 started.append(window)
             elif error is not None:
@@ -180,12 +180,13 @@ class BulkLauncher:
                 skipped.append(label)
         return started, skipped, failed
 
-    def launch_slots(self):
+    def launch_slots(self, order=None):
         """呼び出し側が次の枠を要求するたびに、その場で台帳を調べて1窓だけ起動する。"""
         with self.registry.launching():
-            yield from self._launch_slots()
+            yield from self._launch_slots(order)
 
-    def _launch_slots(self):
+    def _launch_slots(self, order=None):
+        target_order = tuple(bi.BULK_ORDER if order is None else order)
         live = []
         for record in self.registry.entries():
             if record.poll() is None:
@@ -195,10 +196,13 @@ class BulkLauncher:
         already_open = set()
         for record in live:
             already_open.add((record.store, record.direction))
-        window_ids = {pair: uuid.uuid4().hex[:12] for pair in bi.BULK_ORDER}
-        window_ids.update({(record.store, record.direction): record.window_id for record in live})
+        window_ids = {pair: uuid.uuid4().hex[:12] for pair in target_order}
+        window_ids.update({
+            (record.store, record.direction): record.window_id
+            for record in live if (record.store, record.direction) in window_ids
+        })
         # 起動済みの枠は先に通知する。1窓だけ補充する場合は、その窓を開いた時点で予約を終える。
-        for store, direction in bi.BULK_ORDER:
+        for store, direction in target_order:
             if (store, direction) in already_open:
                 yield None, bi.bulk_label(store, direction), None
         for slot, ((store, direction), window_id) in enumerate(window_ids.items()):
@@ -250,7 +254,7 @@ class BulkLauncher:
 
     def rows(self):
         """稼働中の窓をすべて出す。店・向きごとに、終了した窓だけなら最新の一窓を出す。"""
-        for store, direction in bi.BULK_ORDER:
+        for store, direction in bi.ALL_BULK_ORDER:
             windows = [w for w in self.windows.values() if (w.store, w.direction) == (store, direction)]
             open_by_day = {w.day: w for w in windows if not w.closed}
             yield from open_by_day.values() if open_by_day else windows[-1:]

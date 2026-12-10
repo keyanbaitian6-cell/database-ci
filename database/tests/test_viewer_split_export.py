@@ -58,7 +58,7 @@ class ViewerSplitExportTests(unittest.TestCase):
             self.assertNotIn('split_stores', part)
         header = doc(self.sync / VIEWER_FILE_NAME)
         self.assertEqual(header['records'], [])
-        self.assertEqual(sorted(header['split_stores']), ['nagamachiminami', 'saiwaichou'])
+        self.assertEqual(sorted(header['split_stores']), ['nagamachiminami', 'saiwaichou', 'vegasnakakecho'])
         self.assertIn('date_events', header)
         self.assertNotIn('record_deletions', header, '削除の印は店のファイルに入れる')
         # 1回の書き出しの3つのファイルは同じ時刻（Googleは同じ時刻の店のファイルを「PCの書き出し」に足し合わせる）。
@@ -107,7 +107,7 @@ class ViewerSplitExportTests(unittest.TestCase):
             empty_db.close()
         header = doc(sync_dir / VIEWER_FILE_NAME)
         self.assertEqual(header['records'], [])
-        self.assertEqual(sorted(header['split_stores']), ['nagamachiminami', 'saiwaichou'])
+        self.assertEqual(sorted(header['split_stores']), ['nagamachiminami', 'saiwaichou', 'vegasnakakecho'])
         by_key = {(e['store'], e['day']): e for e in header['date_events']}
         self.assertEqual(by_key[('nagamachiminami', '2026-12-12')]['name'], '周年予定')
         self.assertIsNone(by_key[('saiwaichou', '2026-12-13')]['name'])

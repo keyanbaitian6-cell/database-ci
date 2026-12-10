@@ -13,6 +13,11 @@ import 'models.dart';
 ///   ほかの店はリンクにしない。
 /// 押したときだけ開く（先読みしない。サイトへのアクセスは増えない）。サイトの確認画面は利用者が押す。
 const _meruhen = 'https://meruhenworld.pt.teramoba2.com/';
+const _teramobaStoreUrls = {
+  'nagamachiminami': '${_meruhen}nagamachiminami',
+  'saiwaichou': '${_meruhen}saiwaichou',
+  'vegasnakakecho': 'https://vegasmobile.pt.teramoba2.com/hl-117',
+};
 const _site777Halls = {'pscube:c740601:20': '04034001'};
 const site777VisibleDays = 8;
 
@@ -43,8 +48,9 @@ String? rackSiteUrl(
 }) {
   final target = _realDay(day);
   if (rack < 1 || target == null) return null;
-  if (store == 'nagamachiminami' || store == 'saiwaichou') {
-    return '$_meruhen$store/standgraph/?rack_no=$rack&target_date=$day';
+  final base = _teramobaStoreUrls[store];
+  if (base != null) {
+    return '$base/standgraph/?rack_no=$rack&target_date=$day';
   }
   final hall = _site777Halls[store];
   final model = models[rack];

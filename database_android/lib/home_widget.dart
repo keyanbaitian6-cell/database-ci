@@ -61,7 +61,11 @@ String homeWidgetCandidateLine(List<WidgetCandidates> stores) {
 
 /// ウィジェットでの店の呼び名（メルヘンは取り込み画面の進み具合と同じ短い名前）。
 String homeWidgetStoreLabel(String store) =>
-    const {'nagamachiminami': '長町南', 'saiwaichou': '幸町'}[store] ??
+    const {
+      'nagamachiminami': '長町南',
+      'saiwaichou': '幸町',
+      'vegasnakakecho': 'ベガス名掛丁',
+    }[store] ??
     storeDisplayName(store);
 
 /// 店ごとに、記録のある最新の日の翌日候補（結果画面と同じ `dayCandidates`、ノーマルタイプの別ページの機種を

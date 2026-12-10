@@ -329,7 +329,11 @@ class ViewerData {
   static String? partialViewerFile(Map<String, dynamic> doc) {
     final header = doc['header'] is Map ? doc['header'] as Map : const {};
     Object? field(String name) => doc[name] ?? header[name];
-    const names = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'};
+    const names = {
+      'nagamachiminami': '長町南',
+      'saiwaichou': '幸町',
+      'vegasnakakecho': 'ベガス名掛丁',
+    };
     const guide =
         '読み込むと端末の履歴がこのファイルの分だけに置き換わるため、読み込みをやめました（端末の内容はそのままです）。'
         '全期間のバックアップ（PC版の「database共有」にある database-backup-auto.json か、'

@@ -260,7 +260,9 @@ class DailyLearningPage extends StatefulWidget {
 }
 
 class _DailyLearningPageState extends State<DailyLearningPage> {
-  late String _store = widget.store ?? 'nagamachiminami';
+  late String _store = dailyStoreNames.containsKey(widget.store)
+      ? widget.store!
+      : 'nagamachiminami';
   late final _models = rackModelCodes(widget.records, _pstationStore);
   String? _target;
   late Future<Map<String, dynamic>> _data = _read();

@@ -8,6 +8,7 @@ import 'setting_estimate.dart' show foldHalfWidthKana;
 const storeShortNames = <String, String>{
   'nagamachiminami': '長町南',
   'saiwaichou': '幸町',
+  'vegasnakakecho': 'ベガス名掛丁',
 };
 
 String storeShortName(String store) =>

@@ -6,9 +6,9 @@ const pscubeSuffixes = [0, 1, 2, 3, 5, 6, 7, 8];
 /// メルヘンの末尾（台番号に4・9もあるので0〜9）。
 const meruhenSuffixes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
-/// 末尾別データまとめを出すメルヘンの店（2026-10-12 利用者「幸町にもつくってもらうだけでいい」。
+/// 末尾別データまとめを出すメルヘン系の店（2026-10-12 幸町、2026-12-10 ベガス名掛丁を追加。
 /// P’s CUBEの店はすべて）。閲覧ページ・Android版・共有ページ（share_viewer/data.mjs の SUFFIX_STORES）で同じ。
-const meruhenSuffixStores = {'saiwaichou'};
+const meruhenSuffixStores = {'saiwaichou', 'vegasnakakecho'};
 bool hasSuffixPage(String store) =>
     isPscubeStore(store) || meruhenSuffixStores.contains(store);
 
