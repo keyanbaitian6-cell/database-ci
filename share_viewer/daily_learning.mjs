@@ -2,7 +2,14 @@
 // 2026-11-12：PC・Android・iPhone閲覧ページと同じ順にそろえた（切り替え → 重要な注意 → 候補数 → 機種ごとの候補 → 開閉式の説明）。
 import {displayMachineName} from './data.mjs';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export const DAILY_STORE_NAMES={nagamachiminami:'長町南',saiwaichou:'幸町','pscube:c740601:20':'P-STATION'};
+export const DAILY_STORE_NAMES={nagamachiminami:'長町南',saiwaichou:'幸町','pscube:c740601:20':'P-STATION',vegasnakakecho:'ベガス名掛丁'};
+/** 日次学習を読む（2026-12-11）。名掛丁の組は新しい読み方（?file=daily-learning-v2）にだけ入る。Googleのスクリプトが
+ * まだ古く、その読み方を知らない（日次学習の形でない返事・失敗）ときは、今までの読み方（名掛丁なし）で読み直す。 */
+export async function loadDailyLearning(getJson, base) {
+  let value=null;
+  try { value=await getJson(`${base}?file=daily-learning-v2`); } catch (_) { value=null; }
+  return value?.format==='daily-learning' ? value : getJson(`${base}?file=daily-learning`);
+}
 const WEEK='日月火水木金土';
 // 台番号を押したときに開く、サイトのその台の対象日のページ（2026-11-14 利用者「各台番号をタップした際に当日のデータへ飛ぶように」）。
 // 押したときだけ開く（先読みしない）。サイトの確認画面は利用者が押す。知らない店舗・不正な台番号はリンクにしない。
@@ -158,7 +165,7 @@ export function dailyPanel(doc, store, target, now=Date.now(), stores=Object.key
     <details class="more daily-more"><summary>処理状況・日次学習について</summary>
       ${[...v.mine.map(s=>`${DAILY_STORE_NAMES[store]??store}：${s}`),...v.general].map(s=>`<p>${esc(s)}</p>`).join('')||'<p>処理状況の記録はありません。</p>'}
       <p>PCで対象日の前日23:30〜当日23:30に保存した候補を表示します。画面を開いても予測を作り直しません。</p>
-      <p>幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき日次学習版を採用し、28日ごとの自動切り戻しで監視しています。幸町バラエティと長町南は将来の成績で改善を確認するまで従来方式を維持します。</p></details>
+      <p>幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき日次学習版を採用し、28日ごとの自動切り戻しで監視しています。幸町バラエティと長町南は将来の成績で改善を確認するまで従来方式を維持します。ベガス名掛丁は2026-12-11から学習を始め、データがたまるまで従来方式です。</p></details>
     <p class="daily-footer">毎日学習しても、毎日の改善を保証しません。設定確率・勝率・期待収支を示すものではありません。</p>`;
 }
 

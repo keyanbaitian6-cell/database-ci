@@ -200,7 +200,8 @@ class RunDueTest(unittest.TestCase):
             rows = []
             if 'meruhen' in sources:
                 rows += [{'store': 'nagamachiminami', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000},
-                         {'store': 'saiwaichou', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
+                         {'store': 'saiwaichou', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000},
+                         {'store': 'vegasnakakecho', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
             if 'pscube' in sources:
                 rows += [{'store': 'pscube:c740601:20', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
             return rows, {'records': [], 'machines': []}
@@ -217,7 +218,7 @@ class RunDueTest(unittest.TestCase):
                 patch.object(runtime, 'build_prediction', side_effect=fake_build):
             doc = runtime.run(self.root, clock=lambda: NIGHT, sync=False, quiet=runtime.QUIET_SECONDS)
         self.assertEqual(loaded_sources, [('meruhen',)], '書き込み中のpscube原本は開かない')
-        self.assertEqual(built_stores, ['nagamachiminami', 'saiwaichou'], '静穏なメルヘン2店だけを保存する')
+        self.assertEqual(built_stores, ['nagamachiminami', 'saiwaichou', 'vegasnakakecho'], '静穏なメルヘン系の店だけを保存する')
         self.assertEqual(runtime.unsaved_stores(self.root, TARGET), ['pscube:c740601:20'])
         self.assertIn('P-STATION：取り込み中のため待機', doc['status'])
 
@@ -270,7 +271,8 @@ class RunDueTest(unittest.TestCase):
             rows = []
             if 'meruhen' in sources:
                 rows += [{'store': 'nagamachiminami', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000},
-                         {'store': 'saiwaichou', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
+                         {'store': 'saiwaichou', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000},
+                         {'store': 'vegasnakakecho', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
             if 'pscube' in sources:
                 rows += [{'store': 'pscube:c740601:20', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
             return rows, {'records': [], 'machines': []}
@@ -288,7 +290,7 @@ class RunDueTest(unittest.TestCase):
             doc = runtime.run(self.root, clock=lambda: NIGHT, sync=False, skip_sources=('meruhen',))
         self.assertEqual(loaded_sources, [('pscube',)], '開いているメルヘン原本は開かない')
         self.assertEqual(built_stores, ['pscube:c740601:20'], '終わったP-STATIONだけ即座に保存する')
-        self.assertEqual(runtime.unsaved_stores(self.root, TARGET), ['nagamachiminami', 'saiwaichou'])
+        self.assertEqual(runtime.unsaved_stores(self.root, TARGET), ['nagamachiminami', 'saiwaichou', 'vegasnakakecho'])
         self.assertIn('長町南：取り込み中のため待機（取り込み画面が閉じたあとに保存します）', doc['status'])
 
     def test_run_due_with_skip_sources_does_not_mark_skipped_source_as_checked(self):

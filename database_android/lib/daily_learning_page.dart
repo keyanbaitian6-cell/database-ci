@@ -16,6 +16,8 @@ const dailyStoreNames = {
   'nagamachiminami': '長町南',
   'saiwaichou': '幸町',
   _pstationStore: 'P-STATION',
+  // 2026-12-11 利用者「今日からはじめていって」。閲覧用スクリプトの新しい読み方（daily_learning_fallback.dart）でだけ届く。
+  'vegasnakakecho': 'ベガス名掛丁',
 };
 
 Map<String, dynamic> parseDailyLearning(String text) {
@@ -507,7 +509,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
                 ...view.general,
                 if (view.mine.isEmpty && view.general.isEmpty) '処理状況の記録はありません。',
                 'PCで対象日の前日23:30〜当日23:30に保存した候補を表示します。画面を開いても予測を作り直しません。',
-                '幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき日次学習版を採用し、28日ごとの自動切り戻しで監視しています。幸町バラエティと長町南は将来の成績で改善を確認するまで従来方式を維持します。',
+                '幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき日次学習版を採用し、28日ごとの自動切り戻しで監視しています。幸町バラエティと長町南は将来の成績で改善を確認するまで従来方式を維持します。ベガス名掛丁は2026-12-11から学習を始め、データがたまるまで従来方式です。',
               ],
             ),
             const SizedBox(height: 8),

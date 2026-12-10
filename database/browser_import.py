@@ -25,7 +25,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time as wall_clock
 from urllib.parse import parse_qs, quote, urlparse
 
 from auto_capture import AUTO_CAPTURE_JS, AutoCapture
@@ -35,8 +35,8 @@ from meruhen_bulk_registry import BulkRegistry, EmptyMachineTables
 from pscube_connection import BrowserConnection, install_webview2_handlers, present_connection_failure, reopen_page, retry_target
 from site777_browser import DiagnosticLog
 
-from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HOST, parse_table,
-                       store_from_url_parts, store_host, store_kind_code, store_url_path)
+from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_START_NO_MAX_HOLD, HOST, dynamic_kind_store, forget_kind_code, learn_kind_code,
+                       parse_table, store_from_url_parts, store_host, store_kind_code, store_url_path)
 import pachinko
 from core import (EXCLUDED_MACHINE_NOTES, EXCLUDED_MACHINE_WORDS, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
                   is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
@@ -274,7 +274,8 @@ def build_graph_context(payload, store):
     if location not in STORE_NAMES:
         raise GraphExtractionError('対象外の店舗のページです。対象店舗のグラフを開いてください。')
     expected_kind = store_kind_code(location)
-    if payload.get('kind_code') not in (None, '', expected_kind, int(expected_kind)):
+    # 種別は店ごとのサイトの値（ベガス名掛丁は英字の 'U'）。数値で届いても文字で比べる。
+    if payload.get('kind_code') not in (None, '') and str(payload.get('kind_code')) != expected_kind:
         raise GraphExtractionError('対象は1000円46枚スロットのみです。')
     rack = payload.get('rack')
     if rack is None:
@@ -397,7 +398,8 @@ TABLE_EXTRACT_BODY = READ_DAY_JS + r'''
   // on the Python side already knows both shapes and fills a missing
   // max_hold in later from the individual rack's graph page instead.
   // 3つ目は4円パチンコの台一覧（PC版だけ、2026-10-12。pachinko.py）。保存先はスロットと別。
-  const headerVariants = [''' + json.dumps(HEADERS) + ''', ''' + json.dumps(HEADERS_NO_MAX_HOLD) + ''', ''' + json.dumps(pachinko.PACHI_HEADERS) + r'''];
+  // 4つ目・5つ目はベガス名掛丁の表（スタート列あり、2026-12-10）。Python の parse_table がメルヘン形式にそろえる。
+  const headerVariants = [''' + json.dumps(HEADERS) + ''', ''' + json.dumps(HEADERS_NO_MAX_HOLD) + ''', ''' + json.dumps(pachinko.PACHI_HEADERS) + ''', ''' + json.dumps(HEADERS_START) + ''', ''' + json.dumps(HEADERS_START_NO_MAX_HOLD) + r'''];
   const headers = headerVariants[0];
   // Header cells can also carry a sort-arrow glyph (e.g. "台番号▲") baked
   // into their own textContent, and some pages add a whole extra header
@@ -565,7 +567,33 @@ OVERLAY_JS = (
     "    save:value => {window.__databaseLayout=value;window.pywebview.api.save_overlay_layout(JSON.stringify(value));}});\n"
     "  const currentStore = __dbDetectStore(location.hostname, location.pathname);\n"
     "  const currentStorePath = (__dbStoreSites[currentStore] && __dbStoreSites[currentStore].path) || currentStore || '';\n"
-    "  const currentStoreKind = (__dbStoreSites[currentStore] && __dbStoreSites[currentStore].kind_code) || '21';\n"
+    "  const currentStoreKind = (__dbStoreSites[currentStore] && __dbStoreSites[currentStore].kind_code) ||\n"
+    "    new URL(location.href).searchParams.get('kind_code') || '21';\n"
+    # 区分の値が固定でない店（ベガス名掛丁）：店のトップで対象の区分（kind_label）を押したことを覚え、
+    # 次に開いた区分の一覧の値を Python 側（learn_kind_from_page）が覚える。押したのが別の区分なら覚えない。
+    "  const kindLabel = (__dbStoreSites[currentStore] && !__dbStoreSites[currentStore].kind_code &&\n"
+    "    __dbStoreSites[currentStore].kind_label) || '';\n"
+    "  if (kindLabel) {\n"
+    "    const flat = text => String(text || '').replace(/\\s+/g, '');\n"
+    "    const kindTarget = node => {\n"
+    "      for (let el = node; el && el !== document.body; el = el.parentElement) {\n"
+    "        if (flat(el.textContent) === flat(kindLabel)) return el;\n"
+    "        if (flat(el.textContent).length > flat(kindLabel).length + 20) return null;\n"
+    "      }\n"
+    "      return null;\n"
+    "    };\n"
+    "    const markKind = () => { try { sessionStorage.setItem('__databaseKindClick', JSON.stringify({store: currentStore, at: Date.now()})); } catch (_) {} };\n"
+    "    document.addEventListener('click', event => { if (kindTarget(event.target)) markKind(); }, true);\n"
+    "    window.__databaseOpenKind = () => {\n"
+    "      const all = [...document.querySelectorAll('a, li, td, div, span, p, button')];\n"
+    "      const hits = all.filter(el => flat(el.textContent) === flat(kindLabel) && !el.closest('#database-overlay'));\n"
+    "      const hit = hits.find(el => !hits.some(other => other !== el && el.contains(other)));\n"
+    "      if (!hit) return false;\n"
+    "      markKind();\n"
+    "      (hit.closest('a') || hit).click();\n"
+    "      return true;\n"
+    "    };\n"
+    "  }\n"
     "  const switchBtn = document.createElement('div');\n"
     "  switchBtn.style.cssText = 'display:flex;flex-direction:column;gap:4px;width:100%';\n"
     "  for (const shop of Object.keys(STORE_URLS)) {\n"
@@ -1132,6 +1160,8 @@ def machine_list_url(location, day, after=None):
     # The site does not keep target_date in this category-list URL, so retain
     # the already validated saved day in a local-only fragment.
     marker = f'&database_after={quote(after, safe="")}' if after else ''
+    if store_kind_code(location) is None:
+        return BROWSER_URLS[location]  # 区分の値をまだ覚えていない店は、店のトップから開き直す
     return (f'https://{store_host(location)}/{store_url_path(location)}/rack_info_kt/?kind_code={store_kind_code(location)}'
             f'#database_next_machine=1&database_day={day}{marker}')
 
@@ -1238,8 +1268,37 @@ def read_bulk_status(data_dir, window_id):
 
 
 def machine_list_page(store):
-    """その店の対象スロットの機種一覧。普段の「種別を選ぶ」の行き先と同じページ。"""
+    """その店の対象スロットの機種一覧。普段の「種別を選ぶ」の行き先と同じページ。
+    区分の値が固定でない店で、まだ値を覚えていなければ None（店のトップで区分を押して開く）。"""
+    if store_kind_code(store) is None:
+        return None
     return f'https://{store_host(store)}/{store_url_path(store)}/rack_info_kt/?kind_code={store_kind_code(store)}'
+
+
+def learn_kind_from_page(window, url):
+    """区分の値が固定でない店で、店のトップから対象の区分（kind_label）を押して開いた一覧なら、その値を覚える。
+
+    押したことは表示中のページの sessionStorage に印（__databaseKindClick、30秒まで）が残る。印が無い・別の店・
+    古い印なら覚えない（低貸しなど別の区分を開いたときに、その値を対象と取り違えない）。"""
+    if not url or not is_allowed_url(url):
+        return False
+    parsed = urlparse(url)
+    store = store_from_url_parts(parsed.hostname, parsed.path)
+    if store is None or not dynamic_kind_store(store) or not (parsed.path.rstrip('/') + '/').endswith('/rack_info_kt/'):
+        return False
+    code = parse_qs(parsed.query).get('kind_code', [''])[0]
+    raw = window.evaluate_js("(() => { try { const v = sessionStorage.getItem('__databaseKindClick');"
+                             " sessionStorage.removeItem('__databaseKindClick'); return v; } catch (_) { return null; } })()")
+    try:
+        mark = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        mark = None
+    if not isinstance(mark, dict) or mark.get('store') != store:
+        return False
+    at = mark.get('at')
+    if not isinstance(at, (int, float)) or abs(wall_clock() * 1000 - at) > 30000:
+        return False
+    return learn_kind_code(store, code)
 
 
 def page_kind(url, store):
@@ -1322,6 +1381,7 @@ class BulkStart:
         self.state = None
         self._written_status = None
         self._may_open_list = True
+        self._kind_retry_done = False
         self._list_navigation = None
         self._clock = clock
         self._checked_at = None
@@ -1497,7 +1557,12 @@ class BulkStart:
                     self._may_open_list = False  # リダイレクトで文書が替わっても1窓につき1回
                     self._list_navigation = (bridge._documents, monotonic() + 3)
                     self.report('preparing', '機種一覧（1000円46枚スロット／ハイスロ）を開いています')
-                    window.load_url(machine_list_page(self.store))
+                    list_page = machine_list_page(self.store)
+                    if list_page is not None:
+                        window.load_url(list_page)
+                    elif window.evaluate_js('!!(window.__databaseOpenKind && window.__databaseOpenKind())') is not True:
+                        return self._wait_for_auth('店のトップに「1000円46枚スロット」が見つかりません。'
+                                                   'この店の1000円46枚スロットの機種一覧を開いてください。', url)
                 return False
             if self._list_navigation is not None:
                 document, deadline = self._list_navigation
@@ -1514,6 +1579,15 @@ class BulkStart:
             probe = window.evaluate_js('window.__databaseAutoProbe && window.__databaseAutoProbe()')
             expected = ('machines',) if kind == 'list' else ('table', 'graph', 'no_racks', 'table_only_return')
             if not isinstance(probe, dict) or probe.get('kind') not in expected:
+                if (kind == 'list' and dynamic_kind_store(self.store) and not self._kind_retry_done
+                        and window.evaluate_js("(document.body && document.body.innerText || '')"
+                                               ".includes('公開中の台データ情報はありません')") is True):
+                    # 覚えた区分の値が古い（一覧が空）。忘れて店のトップから1回だけ開き直す。
+                    self._kind_retry_done = True
+                    forget_kind_code(self.store)
+                    self._may_open_list = True
+                    window.load_url(BROWSER_URLS[self.store])
+                    return False
                 if self.state != 'auth':
                     self.report('preparing', '取り込み対象のページの表示待ち')
                 return False
@@ -2377,7 +2451,7 @@ class _Bridge:
         # 対象外は拒否しているが、その前に低貸しの表へ案内してしまっていた。
         expected_kind = store_kind_code(store_path)
         page_kind = payload.get('kind_code')
-        if page_kind not in (None, '', expected_kind, int(expected_kind)):
+        if page_kind not in (None, '') and str(page_kind) != expected_kind:
             return json.dumps({'url': None, 'reason': 'wrong_kind',
                                'message': '1000円46枚スロット（ハイスロ）の機種一覧で押してください。'
                                           '低貸しの機種は取り込みの対象外です。'},
@@ -3232,6 +3306,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                                            + ';\n' + OVERLAY_JS + '\n'
                                            + "return !!document.getElementById('database-overlay');})()")
             if serial == load_serial[0] and revision == bridge._connection.revision and installed is True:
+                learn_kind_from_page(window, current)
                 bridge._loaded()
                 return
         except Exception as error:  # noqa: BLE001 - 画面準備の途中なら次の回で見直す

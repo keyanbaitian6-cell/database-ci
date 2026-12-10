@@ -8,7 +8,8 @@ import re
 
 from daily_learning import JST
 
-NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'pscube:c740601:20': 'P-STATION'}
+NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'pscube:c740601:20': 'P-STATION',
+         'vegasnakakecho': 'ベガス名掛丁'}
 WEEK = '月火水木金土日'
 IMPORTANT = re.compile('処理失敗|取り込み待ち|同期先|書けません|読めません')
 METHOD_TEXT = {

@@ -693,6 +693,8 @@ test('換算額：0・小額の正負・欠測、丸めない58枚単価',async(
   assert.equal(exchangeValue(256185,50),'約＋512.4万円');
   assert.equal(exchangeValue(81073,58),'約＋139.8万円');
   assert.equal(exchangeValue(58,58),'約＋1,000円');
+  // ベガス名掛丁（46枚貸・52枚交換、2026-12-10）。
+  assert.equal(exchangeValue(52,52),'約＋1,000円');assert.equal(exchangeValue(-520,52),'約−1.0万円');assert.equal(exchangeValue(-519,52),'約−9,981円');
 });
 
 

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'daily_learning_fallback.dart';
+
 Future<File> _setting() async => File(
   '${(await getApplicationSupportDirectory()).path}/daily-learning-url.txt',
 );
@@ -28,10 +30,17 @@ Future<void> saveDailyUrl(String value) async {
 
 Future<String> loadDailyDocument() async {
   final uri = _url((await (await _setting()).readAsString()).trim());
+  return pickDailyDocument(
+    () => _get(uri, 'daily-learning-v2'),
+    () => _get(uri, 'daily-learning'),
+  );
+}
+
+Future<String> _get(Uri uri, String file) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
   try {
     final request = await client.getUrl(
-      uri.replace(queryParameters: {'file': 'daily-learning'}),
+      uri.replace(queryParameters: {'file': file}),
     );
     final response = await request.close().timeout(const Duration(seconds: 30));
     if (response.statusCode != 200) throw const HttpException('日次学習を読めません');

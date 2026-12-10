@@ -134,7 +134,7 @@ void main() {
     expect(viewerStoreNames(parsed.records)['vegasnakakecho'], 'ベガスベガス名掛丁店');
   });
 
-  testWidgets('日次学習画面をベガス名掛丁選択中から開いても安全に既存対象店舗で表示される', (tester) async {
+  testWidgets('日次学習画面をベガス名掛丁選択中から開くと名掛丁で開く（候補が無ければ候補なしと出し、落ちない）', (tester) async {
     final doc = jsonEncode({
       'format': 'daily-learning',
       'version': 1,
@@ -169,7 +169,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('長町南'), findsWidgets);
+    // 2026-12-11 利用者「今日からはじめていって」で名掛丁も日次学習の対象にした（前は既存の店へ戻していた）。
+    expect(find.text('ベガス名掛丁'), findsWidgets);
+    expect(find.text('501番'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

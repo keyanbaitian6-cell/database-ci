@@ -59,7 +59,7 @@ const RAINBOW_STORED_MAX = 100000;
 function doGet(e) {
   if (e?.parameter?.file === 'diagnostic') return respond(JSON.stringify({format:'database-release', release:SCRIPT_RELEASE, capabilities:['rainbow-storage-v2','recommendation-results','remote-curves','pscube-day-versioned','pscube-validation','pscube-absent']}));
   const key = (e && e.parameter && e.parameter.file) || '';
-  if (key === 'daily-learning') return readDailyLearning();
+  if (key === 'daily-learning' || key === 'daily-learning-v2') return readDailyLearning(key === 'daily-learning-v2');
   if (key === 'event-candidates') return readEventCandidates();
   // サイトセブンで「データのない台」だった日ごとの機種数・台数（PCが pscube-viewer-drive.json の横に書く、2026-12-07）。
   // 閲覧ページ・共有カレンダーの P-STATION の日の画面に1行出すだけ。無ければ空の一覧を返す。
@@ -495,13 +495,17 @@ function readEventCandidates() {
 
 // BEGIN DAILY_LEARNING
 // 公開用の項目だけを取り出す。入力・係数・原本DBを公開しない。
-function projectDailyLearning(raw) {
+// 2026-12-11 ベガス名掛丁を加えた。配布済みのAndroidアプリ・古い画面（?file=daily-learning）は、知らない店の組が
+// 1つでもあると画面全体を「候補の形式が違います」で止めるので、名掛丁の組は新しい画面（?file=daily-learning-v2、
+// withLater=true）にだけ渡し、古い読み方では外す。
+function projectDailyLearning(raw, withLater) {
   if(raw?.format!=='daily-learning'||raw.version!==1||!Array.isArray(raw.days)||raw.days.length>31||
      typeof raw.status!=='string'||typeof raw.updated_at!=='string') throw Error('日次学習の形式が不正です');
-  const stores=['nagamachiminami','saiwaichou','pscube:c740601:20'];
+  const later=['vegasnakakecho'];
+  const stores=['nagamachiminami','saiwaichou','pscube:c740601:20',...(withLater?later:[])];
   const days=raw.days.map(d=>{
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(d.target)||!Array.isArray(d.groups)||d.groups.length>300) throw Error('対象日が不正です');
-    const groups=d.groups.map(g=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(d.target)||!Array.isArray(d.groups)||d.groups.length>400) throw Error('対象日が不正です');
+    const groups=d.groups.filter(g=>withLater||!later.includes(g?.store)).map(g=>{
       const stamp=g.saved_at??d.saved_at, time=Date.parse(stamp);
       // 2026-11-25 利用者の決定で閲覧側の保存時間帯チェックを撤廃（対象日の保存時刻はPC側だけで管理し、ここでは日時形式のみ検査）。
       if(!stores.includes(g.store)||typeof g.name!=='string'||typeof g.status!=='string'||
@@ -523,7 +527,7 @@ function projectDailyLearning(raw) {
   return {format:'daily-learning',version:1,updated_at:raw.updated_at,status:raw.status,days};
 }
 
-function readDailyLearning() {
+function readDailyLearning(withLater) {
   try {
     const folder=folderBeside('database-viewer.json');
     const files=folder.getFilesByName('daily-learning.json');
@@ -534,7 +538,7 @@ function readDailyLearning() {
     }
     if(!latest) return respond(JSON.stringify({error:'日次学習の出力はまだありません'}));
     if(latest.getSize()>4*1024*1024) throw Error('日次学習ファイルが大きすぎます');
-    return respond(JSON.stringify(projectDailyLearning(JSON.parse(latest.getBlob().getDataAsString('UTF-8')))));
+    return respond(JSON.stringify(projectDailyLearning(JSON.parse(latest.getBlob().getDataAsString('UTF-8')),withLater===true)));
   } catch (_) { return respond(JSON.stringify({error:'日次学習の保存先または形式を確認してください'})); }
 }
 // END DAILY_LEARNING

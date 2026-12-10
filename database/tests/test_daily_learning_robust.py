@@ -137,11 +137,11 @@ class RobustTests(unittest.TestCase):
             files = {s: {'a.json': 'x'} for s in runtime.daily_learning_archive.FOLDERS}
             with patch.object(runtime, 'decisions', side_effect=RuntimeError('模擬の判定失敗')):
                 doc = self.run_night(temp, '2026-11-19T23:40:00+09:00', archive_files=files)
-            for name in ('長町南', '幸町', 'P-STATION'):
+            for name in ('長町南', '幸町', 'P-STATION', 'ベガス名掛丁'):
                 self.assertIn(f'{name}：11/20の事前予測を固定保存しました', doc['status'])
             self.assertIn('結果の記録で処理失敗（1件。', doc['status'])
             self.assertIn('採用判定で処理失敗（RuntimeError: 模擬の判定失敗）。採用の状態は変えていません', doc['status'])
-            self.assertEqual(len(doc['days'][0]['groups']), 3)
+            self.assertEqual(len(doc['days'][0]['groups']), len(runtime.STORES))
             log = (Path(temp) / 'errors.log').read_text(encoding='utf-8')
             self.assertIn('結果の記録 2026-11-11|saiwaichou', log)
             # 失敗は、どの店舗の画面でも重要な注意として出る（店舗の名前で始まらない文）。

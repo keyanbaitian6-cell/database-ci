@@ -36,6 +36,7 @@ RIDGE_PRIOR_DAYS = 20.
 MATURITY = 8
 PERIOD = 112
 STORE_COUNT = 3        # 採用判定の比較群（店舗）の数。有意水準をこの数で分ける。
+# 2026-12-11 にベガス名掛丁を加えたが、3のまま（利用者「1店あたり同じ」。名掛丁も1店あたり 0.05/[e(e+1)]/3）。
 FEATURES = ('constant', 'last_plus', 'last_missing', 'plus7', 'coverage7',
             'plus28', 'coverage28', 'games', 'weekday_sin', 'weekday_cos')
 # v4：係数の鍵（店舗・貸玉・この名前）。機種名とぶつからないよう # で始める。
@@ -51,7 +52,8 @@ VARIETY_FEATURES = FEATURES + ('dry_streak',)            # プラスでない日
 BLEND_STORES = {'saiwaichou': 'saiwaichou-blend-20261121', 'pscube:c740601:20': 'pstation-blend-20261121'}
 BLEND_VERSION = BLEND_STORES['saiwaichou']
 KIND_FEATURES = {'machine': FEATURES, 'store': STORE_FEATURES, 'variety': VARIETY_FEATURES, 'blend': STORE_FEATURES}
-VARIETY_STORES = ('nagamachiminami', 'saiwaichou')       # バラエティの組があるのはメルヘンの2店舗
+# バラエティの組があるのはメルヘン系の店（2026-12-11 ベガス名掛丁を追加。店ごとに数えるので、ほかの店の学習は変わらない）。
+VARIETY_STORES = ('nagamachiminami', 'saiwaichou', 'vegasnakakecho')
 
 
 def encoded(value):

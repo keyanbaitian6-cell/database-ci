@@ -24,6 +24,17 @@ VEGAS_HOST = 'vegasmobile.pt.teramoba2.com'
 VEGAS_ROOT = f'https://{VEGAS_HOST}/hl-117'
 
 
+class LearnedKindMixin:
+    """ベガスの区分の値は窓ごとに覚える（固定でない）。試験では実サイトで見た 'U' を覚えた状態にする。"""
+
+    def setUp(self):
+        super().setUp()
+        collector.LEARNED_KIND_CODES.clear()
+        self.assertTrue(collector.learn_kind_code('vegasnakakecho', 'U'))
+        self.addCleanup(collector.LEARNED_KIND_CODES.clear)
+        self.addCleanup(collector.os.environ.pop, collector.LEARNED_KIND_ENV, None)
+
+
 def _app_functions(names, namespace):
     tree = ast.parse((Path(bi.__file__).parent / 'app.py').read_text(encoding='utf-8'))
     nodes = [copy.deepcopy(node) for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in names]
@@ -36,22 +47,89 @@ def _app_functions(names, namespace):
     exec(compile(module, 'app.py（模擬Tk試験）', 'exec'), namespace)
 
 
-class VegasStoreConfigTests(unittest.TestCase):
+class VegasStoreConfigTests(LearnedKindMixin, unittest.TestCase):
     def test_store_metadata_and_viewer_file_are_registered(self):
         self.assertEqual(core.STORE_NAMES['vegasnakakecho'], 'ベガスベガス名掛丁店')
         self.assertEqual(core.SHORT_STORE_NAMES['vegasnakakecho'], 'ベガス名掛丁')
         self.assertEqual(core.STORE_SITES['vegasnakakecho'], {
             'host': VEGAS_HOST,
             'path': 'hl-117',
-            'kind_code': '21',
+            'kind_code': None,
+            'kind_label': '1000円46枚スロット',
         })
         self.assertEqual(core.VIEWER_STORE_FILE_NAMES['vegasnakakecho'], 'database-viewer-vegasnakakecho.json')
         self.assertEqual(bi.BROWSER_URLS['vegasnakakecho'], f'{VEGAS_ROOT}/rack_info')
-        self.assertEqual(bi.machine_list_page('vegasnakakecho'), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=21')
+        self.assertEqual(bi.machine_list_page('vegasnakakecho'), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U')
         self.assertEqual(
             bi.machine_list_url('vegasnakakecho', '2026-12-10'),
-            f'{VEGAS_ROOT}/rack_info_kt/?kind_code=21#database_next_machine=1&database_day=2026-12-10',
+            f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U#database_next_machine=1&database_day=2026-12-10',
         )
+
+    def test_kind_code_is_learned_per_window(self):
+        # 実サイトでは 23:41〜23:54 は U、押し直すと C だった（2026-12-10）。固定値を持たず、覚えた値を使う。
+        collector.LEARNED_KIND_CODES.clear()
+        self.assertIsNone(collector.store_kind_code('vegasnakakecho'))
+        self.assertIsNone(bi.machine_list_page('vegasnakakecho'))
+        self.assertEqual(bi.machine_list_url('vegasnakakecho', '2026-12-10'), f'{VEGAS_ROOT}/rack_info')
+        self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=C', 'vegasnakakecho'), 'store_page')
+        # 長町南・幸町は固定の 21 のまま、覚えない
+        self.assertFalse(collector.learn_kind_code('nagamachiminami', 'C'))
+        self.assertEqual(collector.store_kind_code('nagamachiminami'), '21')
+        for bad in ('', 'C&x=1', '../a', 'ABCDEFGHI', None, 21):
+            self.assertFalse(collector.learn_kind_code('vegasnakakecho', bad), bad)
+        self.assertTrue(collector.learn_kind_code('vegasnakakecho', 'C'))
+        self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=C', 'vegasnakakecho'), 'list')
+        self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U', 'vegasnakakecho'), 'store_page')
+        # 保存処理（子のプロセス）へ環境変数で引き継ぐ
+        self.assertEqual(json.loads(collector.os.environ[collector.LEARNED_KIND_ENV]), {'vegasnakakecho': 'C'})
+        collector.LEARNED_KIND_CODES.clear()
+        collector.load_learned_kinds_from_env()
+        self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'C')
+        with mock.patch.dict(collector.os.environ, {collector.LEARNED_KIND_ENV: json.dumps(
+                {'vegasnakakecho': 'C&x', 'nagamachiminami': 'C'})}):
+            collector.LEARNED_KIND_CODES.clear()
+            collector.load_learned_kinds_from_env()
+            self.assertEqual(collector.LEARNED_KIND_CODES, {})
+        collector.learn_kind_code('vegasnakakecho', 'C')
+        collector.forget_kind_code('vegasnakakecho')
+        self.assertIsNone(collector.store_kind_code('vegasnakakecho'))
+        self.assertEqual(json.loads(collector.os.environ[collector.LEARNED_KIND_ENV]), {})
+
+    def test_learn_kind_only_after_clicking_target_category(self):
+        collector.LEARNED_KIND_CODES.clear()
+
+        class FakeWindow:
+            def __init__(self, mark):
+                self.mark = mark
+
+            def evaluate_js(self, script):
+                value, self.mark = self.mark, None
+                return value
+
+        now = bi.wall_clock() * 1000
+        mark = json.dumps({'store': 'vegasnakakecho', 'at': now})
+        list_url = f'{VEGAS_ROOT}/rack_info_kt?kind_code=C'
+        # 印が無い（別の区分を押した・直接開いた）・古い・別の店の印なら覚えない
+        self.assertFalse(bi.learn_kind_from_page(FakeWindow(None), list_url))
+        self.assertFalse(bi.learn_kind_from_page(
+            FakeWindow(json.dumps({'store': 'vegasnakakecho', 'at': now - 60000})), list_url))
+        self.assertFalse(bi.learn_kind_from_page(
+            FakeWindow(json.dumps({'store': 'nagamachiminami', 'at': now})), list_url))
+        self.assertIsNone(collector.store_kind_code('vegasnakakecho'))
+        # 店のトップや機種の表では覚えない。長町南の一覧は固定の店なので覚えない
+        self.assertFalse(bi.learn_kind_from_page(FakeWindow(mark), f'{VEGAS_ROOT}/rack_info'))
+        self.assertFalse(bi.learn_kind_from_page(
+            FakeWindow(mark), 'https://meruhenworld.pt.teramoba2.com/nagamachiminami/rack_info_kt/?kind_code=21'))
+        # 押した直後に開いた一覧の値を覚える
+        self.assertTrue(bi.learn_kind_from_page(FakeWindow(mark), list_url))
+        self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'C')
+        self.assertEqual(bi.machine_list_page('vegasnakakecho'), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=C')
+
+    def test_overlay_marks_only_the_target_category_click(self):
+        js = bi.OVERLAY_JS
+        self.assertIn("__databaseKindClick", js)
+        self.assertIn('window.__databaseOpenKind', js)
+        self.assertIn(json.dumps({'kind_label': '1000円46枚スロット'})[1:-1], bi.DETECT_STORE_JS)
 
     def test_vegas_has_no_excluded_or_hidden_machines(self):
         for name in ('マイジャグラーV', 'ｼﾞｬｸﾞﾗｰ', '沖ドキ！GOLD', 'オキドキ', 'ブラックボード', '聖闘士星矢 海皇覚醒'):
@@ -61,8 +139,10 @@ class VegasStoreConfigTests(unittest.TestCase):
     def test_ongoing_learning_stores_remain_unchanged(self):
         expected = ('nagamachiminami', 'saiwaichou', 'pscube:c740601:20')
         self.assertEqual(daily_learning_fixed.STORES, expected)
-        self.assertEqual(daily_learning_runtime.STORES, expected)
         self.assertEqual(event_learning.STORES, expected)
+        # 2026-12-11 利用者「今日からはじめていって」で日次学習だけ名掛丁を4店目に加えた（最初の3店はそのまま）。
+        self.assertEqual(daily_learning_runtime.FIRST_STORES, expected)
+        self.assertEqual(daily_learning_runtime.STORES, expected + ('vegasnakakecho',))
 
     def test_sync_health_displays_vegas_short_name(self):
         lines = sync_health.sync_status_lines({
@@ -78,11 +158,11 @@ class VegasStoreConfigTests(unittest.TestCase):
         self.assertTrue(any('ベガス名掛丁 2026-12-09・294台' in line for line in lines), lines)
 
 
-class VegasUrlAndExtractionTests(unittest.TestCase):
+class VegasUrlAndExtractionTests(LearnedKindMixin, unittest.TestCase):
     def test_allowed_url_and_collector_validation(self):
-        list_url = f'{VEGAS_ROOT}/standlist_slot?kind_code=21&machine_name=L%25E5%258C%2597%25E6%2596%2597%25E3%2581%25AE%25E6%258B%25B3'
+        list_url = f'{VEGAS_ROOT}/standlist_slot?kind_code=U&machine_name=L%25E5%258C%2597%25E6%2596%2597%25E3%2581%25AE%25E6%258B%25B3'
         self.assertTrue(bi.is_allowed_url(f'{VEGAS_ROOT}/rack_info'))
-        self.assertTrue(bi.is_allowed_url(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=21'))
+        self.assertTrue(bi.is_allowed_url(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U'))
         self.assertTrue(bi.is_allowed_url(list_url))
         self.assertTrue(bi.is_allowed_url(f'{VEGAS_ROOT}/standgraph/?rack_no=348&target_date=2026-12-09'))
 
@@ -95,10 +175,13 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
         self.assertEqual(collector.check_url(list_url), 'L北斗の拳')
         self.assertEqual(collector.store_from_url(list_url), 'vegasnakakecho')
         with self.assertRaises(ValueError):
-            collector.check_url(list_url.replace('kind_code=21', 'kind_code=5'))
+            collector.check_url(list_url.replace('kind_code=U', 'kind_code=5'))
+        # 実サイトの1000円46枚スロットは kind_code=U。21 では一覧が空になるので取り込まない（2026-12-10 実機で確認）。
+        with self.assertRaises(ValueError):
+            collector.check_url(list_url.replace('kind_code=U', 'kind_code=21'))
 
     def test_page_mismatch_and_page_kind_and_empty_link(self):
-        list_url = f'{VEGAS_ROOT}/standlist_slot/?kind_code=21&machine_name=L%25E5%258C%2597%25E6%2596%2597&target_date=2026-12-09'
+        list_url = f'{VEGAS_ROOT}/standlist_slot/?kind_code=U&machine_name=L%25E5%258C%2597%25E6%2596%2597&target_date=2026-12-09'
         graph_url = f'{VEGAS_ROOT}/standgraph/?rack_no=348&target_date=2026-12-09'
         self.assertIsNone(bi.page_mismatch(list_url, dict(store='vegasnakakecho', target_date='2026-12-09')))
         self.assertIsNotNone(bi.page_mismatch(list_url, dict(store='saiwaichou', target_date='2026-12-09')))
@@ -106,7 +189,8 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
         self.assertIsNotNone(bi.page_mismatch(graph_url, dict(store='vegasnakakecho', day='2026-12-09', rack=349)))
 
         self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info', 'vegasnakakecho'), 'store_page')
-        self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=21', 'vegasnakakecho'), 'list')
+        self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U', 'vegasnakakecho'), 'list')
+        self.assertEqual(bi.page_kind(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=21', 'vegasnakakecho'), 'store_page')
         self.assertEqual(bi.page_kind(list_url, 'vegasnakakecho'), 'capture')
         self.assertEqual(bi.page_kind(graph_url, 'vegasnakakecho'), 'capture')
         self.assertEqual(bi.page_kind(bi.BROWSER_URLS['nagamachiminami'], 'vegasnakakecho'), 'other_store')
@@ -114,11 +198,11 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
         self.assertEqual(bi.page_kind('https://example.com/hl-117/rack_info', 'vegasnakakecho'), 'outside')
 
         # 末尾スラッシュ違い・クエリ順違いを同じ空表リンクとみなす
-        a = bi.empty_table_link(f'{VEGAS_ROOT}/standlist_slot/?kind_code=21&machine_name=A&target_date=2026-12-09', 'vegasnakakecho', '2026-12-09')
-        b = bi.empty_table_link(f'{VEGAS_ROOT}/standlist_slot?target_date=2026-12-09&machine_name=A&kind_code=21', 'vegasnakakecho', '2026-12-09')
+        a = bi.empty_table_link(f'{VEGAS_ROOT}/standlist_slot/?kind_code=U&machine_name=A&target_date=2026-12-09', 'vegasnakakecho', '2026-12-09')
+        b = bi.empty_table_link(f'{VEGAS_ROOT}/standlist_slot?target_date=2026-12-09&machine_name=A&kind_code=U', 'vegasnakakecho', '2026-12-09')
         self.assertIsNotNone(a)
         self.assertEqual(a, b)
-        self.assertIsNone(bi.empty_table_link(f'{VEGAS_ROOT}/standlist_slot?kind_code=21&machine_name=A', 'nagamachiminami', '2026-12-09'))
+        self.assertIsNone(bi.empty_table_link(f'{VEGAS_ROOT}/standlist_slot?kind_code=U&machine_name=A', 'nagamachiminami', '2026-12-09'))
 
     def test_table_and_graph_roundtrip_and_viewer_export(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -130,10 +214,10 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
                 # 最大持玉なし（6列）でも通り、グラフで最大持玉が補完される
                 payload = dict(
                     store='vegasnakakecho',
-                    kind_code='21',
+                    kind_code='U',
                     machine='マイジャグラーV',
                     target_date=day,
-                    source_url=f'{VEGAS_ROOT}/standlist_slot?kind_code=21&machine_name=M',
+                    source_url=f'{VEGAS_ROOT}/standlist_slot?kind_code=U&machine_name=M',
                     matrix=[collector.HEADERS_NO_MAX_HOLD, ['348', '25', '20', '6500', '1/144', '120']],
                     links=[detail],
                     updated_display='更新日時 2026/12/09 23:45',
@@ -143,6 +227,21 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
                 self.assertEqual(machine, 'マイジャグラーV')
                 self.assertEqual(rows[0]['store'], 'vegasnakakecho')
                 self.assertIsNone(rows[0]['max_hold'])
+                self.assertEqual(rows[0]['kind_code'], 21)  # 記録は他店と同じ 21（1000円46枚）で残す
+                # 実サイトの表（2026-12-10）：台番号・BB・RB・スタート・総回転数・前日最終スタート・最大持玉
+                start_rows, _, _ = bi.build_table_rows(dict(
+                    payload, matrix=[collector.HEADERS_START, ['348', '15', '10', '87', '6500', '120', '2,430']]))
+                self.assertEqual((start_rows[0]['rack'], start_rows[0]['bb'], start_rows[0]['rb'], start_rows[0]['games'],
+                                  start_rows[0]['previous_start'], start_rows[0]['max_hold']), (348, 15, 10, 6500, 120, 2430))
+                self.assertIsNone(start_rows[0]['combined_display'])
+                start6, _, _ = bi.build_table_rows(dict(
+                    payload, matrix=[collector.HEADERS_START_NO_MAX_HOLD, ['348', '15', '10', '87', '6500', '-']]))
+                self.assertEqual((start6[0]['games'], start6[0]['previous_start'], start6[0]['max_hold']), (6500, None, None))
+                with self.assertRaises(ValueError):
+                    bi.build_table_rows(dict(payload, matrix=[collector.HEADERS_START, ['348', '15', '10', '87', '6500', '120']]))
+                self.assertIn(json.dumps(collector.HEADERS_START), bi.TABLE_EXTRACT_BODY)
+                with self.assertRaises(ValueError):
+                    bi.build_table_rows(dict(payload, kind_code='21'))
                 db.save(rows)
 
                 # 別店舗の台リンクは拒否する
@@ -153,7 +252,7 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
                 points = [[float(i * 10), 200.5 - float(i * 4)] for i in range(15)]
                 ctx = bi.build_graph_context(dict(
                     store='vegasnakakecho',
-                    kind_code='21',
+                    kind_code='U',
                     rack=348,
                     target_date=day,
                     machine='マイジャグラーV',
@@ -192,11 +291,11 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
             try:
                 bridge = bi._Bridge(db_path, data_dir / 'reports', __file__)
                 machines = [
-                    dict(name='沖ドキ！GOLD', url=f'{VEGAS_ROOT}/standlist_slot/?kind_code=21&machine_name=Oki', count=1),
-                    dict(name='マイジャグラーV', url=f'{VEGAS_ROOT}/standlist_slot/?kind_code=21&machine_name=Jug', count=1),
+                    dict(name='沖ドキ！GOLD', url=f'{VEGAS_ROOT}/standlist_slot/?kind_code=U&machine_name=Oki', count=1),
+                    dict(name='マイジャグラーV', url=f'{VEGAS_ROOT}/standlist_slot/?kind_code=U&machine_name=Jug', count=1),
                 ]
                 res = json.loads(bridge.next_unimported_machine(json.dumps(dict(
-                    store='vegasnakakecho', day=day, kind_code='21', machines=machines, auto=False,
+                    store='vegasnakakecho', day=day, kind_code='U', machines=machines, auto=False,
                 ))))
                 self.assertEqual(res['machine'], '沖ドキ！GOLD')
 
@@ -208,7 +307,7 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
                         graph_measurement=dict(baseline_y=200.5, peak_y=180.5, trough_y=200.5, end_y=190.5),
                     )])
                 done = json.loads(bridge.next_unimported_machine(json.dumps(dict(
-                    store='vegasnakakecho', day=day, kind_code='21', machines=machines, auto=False,
+                    store='vegasnakakecho', day=day, kind_code='U', machines=machines, auto=False,
                 ))))
                 self.assertEqual(done['reason'], 'all_done')
                 self.assertNotIn('対象外', done['message'])
@@ -216,7 +315,7 @@ class VegasUrlAndExtractionTests(unittest.TestCase):
                 db.close()
 
 
-class VegasBulkLaunchTests(unittest.TestCase):
+class VegasBulkLaunchTests(LearnedKindMixin, unittest.TestCase):
     def test_vegas_bulk_launches_3_windows_and_coexists_with_meruhen_6_windows(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)

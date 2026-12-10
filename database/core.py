@@ -110,7 +110,12 @@ STORE_SITES = {
     'vegasnakakecho': {
         'host': 'vegasmobile.pt.teramoba2.com',
         'path': 'hl-117',
-        'kind_code': '21',
+        # 実サイトの「1000円46枚スロット」の区分の値は固定でない（2026-12-10 PCの取り込み窓で、23:41〜23:54 は
+        # rack_info_kt?kind_code=U、23:54 に押し直すと C。21 では「公開中の台データ情報はありません」）。
+        # None は「店のトップで kind_label の区分を開いたときの値を、その窓で覚えて使う」（collector.store_kind_code）。
+        # 保存する記録の kind_code は他店と同じ 21（1000円46枚）。
+        'kind_code': None,
+        'kind_label': '1000円46枚スロット',
     },
 }
 # 同期フォルダへの閲覧用の書き出しは、店ごとのファイル（その店の台と削除の印）と、見出しだけの VIEWER_FILE_NAME

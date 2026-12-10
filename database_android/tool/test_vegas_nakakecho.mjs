@@ -207,7 +207,8 @@ test('診断表示（storage_report.mjs）はvegasnakakechoを「ベガス名掛
   assert.ok(lines.some(l => l.includes('ベガス名掛丁・')), lines.join('\n'));
 });
 
-test('共有カレンダーの日次学習パネルはvegasnakakecho選択中でも既存対象店舗へフォールバックする', async () => {
+// 2026-12-11 利用者「今日からはじめていって」で名掛丁も日次学習の対象にした。前は名掛丁を選択肢に出さない試験だった。
+test('共有カレンダーの日次学習パネルで名掛丁も選べる（長町南の候補はそのまま）', async () => {
   const doc = {
     format: 'daily-learning', version: 1, updated_at: '2026-12-10T01:00:00+09:00', status: '長町南：完了',
     days: [{
@@ -217,7 +218,8 @@ test('共有カレンダーの日次学習パネルはvegasnakakecho選択中で
   };
   const html = dailyPanel(doc, 'nagamachiminami', '2026-12-10', Date.parse('2026-12-10T10:00:00+09:00'), ['nagamachiminami', 'vegasnakakecho']);
   assert.ok(html.includes('長町南'));
-  assert.ok(!html.includes('vegasnakakecho'));
+  assert.ok(html.includes('501番'));
+  assert.ok(html.includes('<option value="vegasnakakecho">ベガス名掛丁</option>'));
   assert.equal(typeof openDailyLearning, 'function');
 });
 
@@ -335,7 +337,11 @@ test('取り込みカードJSと共有カレンダー実ブラウザでベガス
     await sp.locator('button[data-store="vegasnakakecho"]').click();
     assert.equal(await sp.locator('.kicker').textContent(), 'ベガスベガス名掛丁店');
     assert.equal(await sp.locator('[data-suffix-open]').count(), 1, 'ベガス名掛丁にも末尾別データまとめボタンが出る');
-    assert.equal(await sp.locator('[data-month-exchange]').count(), 0, 'ベガス名掛丁には交換額換算を出さない');
+    // 46貸50換の換算は出さず、名掛丁は46枚貸・52枚交換で換算する（2026-12-10 利用者指定）。
+    assert.equal(await sp.locator('[data-month-exchange]').count(), 1, 'ベガス名掛丁にも交換額換算を出す');
+    assert.match(await sp.locator('[data-month-exchange]').innerText(), /46枚貸し・52枚交換/);
+    assert.match(await sp.locator('[data-month-exchange]').innerText(), /1枚約19\.23円で換算/);
+    assert.doesNotMatch(await sp.locator('[data-month-exchange]').innerText(), /50枚交換/);
     assert.equal(await sp.locator('[data-event-history-open]').count(), 0, 'ベガス名掛丁にはメルヘン専用イベント履歴ボタンを出さない');
     assert.equal(await sp.locator('[data-variety-open]').count(), 1, 'バラエティ🌈ボタンが出る');
     await sp.locator('[data-suffix-open]').click();

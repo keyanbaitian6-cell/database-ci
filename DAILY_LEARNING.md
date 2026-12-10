@@ -166,3 +166,15 @@
   - 4画面（PC窓・PC結果ページ・Android／iPhone閲覧ページ・共有カレンダー）の採用方式説明文（`METHOD_TEXT` / `_dailyMethodText`）と下部説明文を、上記の実態（完全盲検の過去検証による先行採用＋28日自動切り戻し監視、幸町バラエティ・長町南は従来方式維持）に統一した。
 
 
+
+## ベガス名掛丁を加えた（2026-12-11、Claude。利用者「今日からはじめていって」）
+
+ベガス名掛丁は12/10から取り込みを始めた。利用者が「日次学習名掛丁ないの？」と聞き、加える前に次の2点を確かめた（「4つすべて」「1店あたり同じ」）。
+
+- **対象と画面**：12/11の予測から、PCで名掛丁の事前予測を保存する（`daily_learning_runtime.STORES` の4店目。原本はメルヘンと同じ `database.sqlite3`、`SOURCES` は `meruhen`）。表示はPC・Android・iPhone閲覧ページ・共有カレンダーの4つ。Android の APK は作っていない（利用者の指示待ち）。
+- **最初の3店は変えない**：長町南・幸町・P-STATIONの予測・方式の版・開始日（state `start`）・採用判定（decisions `adoption:{回}`）・切り戻しはそのまま。イベント学習・前向き検証・固定係数の比較記録（`daily_learning_fixed.STORES`）にも名掛丁は入れない。
+- **名掛丁の採用判定**：名掛丁の最初の保存日を state `start:vegasnakakecho` に置き、そこから同じ長さの期間（112日、以後は 112+14×ceil(log2 e) 日）を数えて、decisions `adoption:vegasnakakecho:{回}` に別に残す。有意水準は1店あたり同じ 0.05/[e(e+1)]/3（`STORE_COUNT` は3のまま）。全体の誤採用の上限は 4/3 倍になる（利用者が選んだ）。採用条件・切り戻し・欠測の扱いはほかの店と同じ。
+- **学習の方式**：完全盲検モデル・混合（BLIND_STORES・BLEND_STORES）は使わない。長町南と同じ v5（機種ごと・店舗共通のリッジ、バラエティは `VARIETY_MODEL`。`VARIETY_STORES` に追加）。機種ごとに100件・20日たまるまでは「学習データ不足・従来方式」。12/11の予測は前日（12/10）1日分しかなく、従来候補はバラエティの5台だけだった（本物の原本を読み取り専用で読み、一時フォルダーの記録DBで確かめた）。
+- **配布済みの画面を壊さない**：閲覧用のGoogleスクリプト2本は、名掛丁の組を新しい読み方 `?file=daily-learning-v2` にだけ入れ、今までの `?file=daily-learning` では外す。配布済みの Android アプリ（古い `dailyStoreNames`）は、知らない店の組が1つでもあると画面全体を「候補の形式が違います」で止めるため。新しい画面（`daily_learning_fallback.dart`・共有カレンダー `loadDailyLearning`）は v2 を先に読み、スクリプトが古い（日次学習の形でない返事・失敗）ときは今までの読み方で読み直す。
+- **待ち**：名掛丁の取り込み窓もメルヘン系として数えるので、名掛丁の窓が開いている間は長町南・幸町の保存も待つ（今までの「メルヘンの窓が開いている間は待つ」と同じ）。
+- 試験：`database/tests/test_daily_learning_vegas.py`（別期間の判定・同じ水準・開始日・待ち・従来候補・固定係数の比較記録に入れない）、`database_android/test/daily_learning_vegas_test.dart`、`database_android/tool/test_daily_learning.mjs`（v2 と今までの読み方）。

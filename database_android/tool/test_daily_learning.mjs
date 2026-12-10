@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 import test from 'node:test';
-import {dailyPanel, dailyStale, defaultDailyTarget} from '../../share_viewer/daily_learning.mjs';
+import {dailyPanel, dailyStale, defaultDailyTarget, loadDailyLearning} from '../../share_viewer/daily_learning.mjs';
 
 const fixture=()=>({format:'daily-learning',version:1,status:'比較中',updated_at:'2026-11-11T07:30:00+09:00',
   inputs:{private:'公開しない'},models:{private:'公開しない'},days:[{target:'2026-11-11',input_day:'2026-11-10',
@@ -166,7 +166,7 @@ test('両Googleスクリプトの生成物と元コードが一致する',()=>{
   for(const name of ['viewer_drive_script.gs','viewer_drive_script_readonly.gs']) {
     const text=readFileSync(new URL(name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
     assert.ok(text.includes(source.trim()));
-    assert.ok(text.includes("if (key === 'daily-learning') return readDailyLearning();"));
+    assert.ok(text.includes("if (key === 'daily-learning' || key === 'daily-learning-v2') return readDailyLearning(key === 'daily-learning-v2');"));
     // 日次学習の部分は、履歴・日別読み込みの生成範囲より前に置く（末尾に置くと、ほかの生成が消す。2026-11-11）。
     const at=text.indexOf('// BEGIN DAILY_LEARNING');
     assert.ok(at>0 && at<text.indexOf('// BEGIN EVENT_HISTORY_SHARED') && at<text.indexOf('// BEGIN GENERATED VIEWER PARTS'));
@@ -193,4 +193,42 @@ test('iPhoneの閲覧ページが日次学習をGoogleへ問い合わせられ�
   }
   assert.ok(names.has('daily-learning')&&names.size>=6,[...names].join(','));
   for(const name of names) assert.ok(SHARED_FILES.includes(name),`${name} が SHARED_FILES に無い`);
+});
+
+// 2026-12-11 ベガス名掛丁を日次学習に加えた（利用者「今日からはじめていって」）。
+const withVegas=()=>{const raw=fixture();raw.days[0].groups.push({store:'vegasnakakecho',name:'ﾏｲｼﾞｬｸﾞﾗｰV',active:'current',
+  status:'学習データ不足・従来方式',selected:[['vegasnakakecho','','ﾏｲｼﾞｬｸﾞﾗｰV',525]],current:[['vegasnakakecho','','ﾏｲｼﾞｬｸﾞﾗｰV',525]],learned:[]});return raw;};
+test('名掛丁の組は新しい読み方にだけ渡し、古い読み方（配布済みのアプリ）では外す',()=>{
+  const legacy=context.projectDailyLearning(withVegas());
+  assert.deepEqual(legacy.days[0].groups.map(g=>g.store),['nagamachiminami']);
+  const v2=context.projectDailyLearning(withVegas(),true);
+  assert.deepEqual(v2.days[0].groups.map(g=>g.store),['nagamachiminami','vegasnakakecho']);
+  assert.ok(!JSON.stringify(v2).includes('公開しない'));
+  // 新しい読み方でも、台の店が組の店と違えば止める。知らない店は止める。
+  const broken=withVegas();broken.days[0].groups[1].selected=[['saiwaichou','','x',1]];
+  assert.throws(()=>context.projectDailyLearning(broken,true));
+  const unknown=withVegas();unknown.days[0].groups[1].store='other';unknown.days[0].groups[1].selected=[];
+  unknown.days[0].groups[1].current=[];
+  assert.throws(()=>context.projectDailyLearning(unknown,true));
+  assert.throws(()=>context.projectDailyLearning(unknown));
+});
+test('共有カレンダーは新しい読み方を先に使い、古いスクリプトなら今までの読み方で読み直す',async()=>{
+  const base='https://script.google.com/macros/s/AKfycbTEST/exec';
+  const doc={format:'daily-learning',version:1};
+  for(const [first,used] of [[doc,1],[{error:'指定できないファイルです。'},2],[new Error('失敗'),2],[null,2]]) {
+    const calls=[];
+    const getJson=async u=>{calls.push(u);if(calls.length===1){if(first instanceof Error)throw first;return first;}return {format:'daily-learning',legacy:true};};
+    const out=await loadDailyLearning(getJson,base);
+    assert.equal(calls.length,used);
+    assert.equal(calls[0],base+'?file=daily-learning-v2');
+    if(used===2){assert.equal(calls[1],base+'?file=daily-learning');assert.equal(out.legacy,true);} else assert.equal(out,doc);
+  }
+});
+test('共有カレンダーの日次学習で名掛丁を選べて、機種名は全角で出る',()=>{
+  const raw=context.projectDailyLearning(withVegas(),true);
+  const html=dailyPanel(raw,'vegasnakakecho','2026-11-11',Date.parse('2026-11-11T07:40:00+09:00'),
+    ['nagamachiminami','saiwaichou','vegasnakakecho']);
+  assert.ok(html.includes('ベガス名掛丁'));
+  assert.ok(text(html).includes('525番'));
+  assert.ok(!html.includes('ﾏｲｼﾞｬｸﾞﾗｰ'));
 });

@@ -535,7 +535,7 @@ class LearningTests(unittest.TestCase):
             doc, _ = self.run_with(temp, '2026-11-12T00:30:00+09:00', build=fail, sync=sync)
             self.assertIn('長町南：11/12の事前予測を固定保存しました', doc['status'])
             self.assertIn('P-STATION：処理失敗（Node.jsが見つかりません', doc['status'])
-            self.assertEqual(len(doc['days'][0]['groups']), 2)
+            self.assertEqual(len(doc['days'][0]['groups']), len(runtime.STORES) - 1)   # P-STATION だけ失敗
             self.assertEqual(json.loads((sync / runtime.FILE_NAME).read_text(encoding='utf-8')), doc)
             # 次の確認では失敗した店だけ作り直す。
             doc, calls = self.run_with(temp, '2026-11-12T00:40:00+09:00', sync=sync)
@@ -603,7 +603,7 @@ class LearningTests(unittest.TestCase):
         from daily_learning_view import status_parts
 
         day, target = '2024-01-01', '2024-09-01'
-        nagamachi, saiwai, pstation = runtime.STORES
+        nagamachi, saiwai, pstation = runtime.FIRST_STORES
         old_row = row(day, store=nagamachi)
         candidate = list(d.identity(old_row))
         group = dict(key='group', store=nagamachi, name='試験機', active='current', status='試験',
@@ -648,7 +648,7 @@ class LearningTests(unittest.TestCase):
             try:
                 for store in runtime.STORES:
                     self.assertTrue(j.freeze('2026-11-11', {'groups': []}, [], now, store=store))
-                self.assertEqual(j.db.execute('SELECT COUNT(*) FROM predictions').fetchone()[0], 3)
+                self.assertEqual(j.db.execute('SELECT COUNT(*) FROM predictions').fetchone()[0], len(runtime.STORES))
             finally:
                 j.close()
             j = d.Journal(path)
@@ -680,11 +680,11 @@ class LearningTests(unittest.TestCase):
             self.assertIn('11/11の事前予測を固定保存しました', doc['status'])
             self.assertTrue(doc['days'][0]['saved_at'].startswith('2026-11-11T12:00:00'))
             doc = run('2026-11-11T23:29:00+09:00')              # 23:30の直前は当日分が保存済み（翌日はまだ作らない）
-            self.assertEqual(len(built), 3)
+            self.assertEqual(len(built), len(runtime.STORES))
             self.assertIn('11/11の事前予測は保存済みです', doc['status'])
             doc = run('2026-11-11T23:35:00+09:00')              # 23:30以降：対象日は明日、前日データは今日
             self.assertEqual(loaded[-1], '2026-11-12')
-            self.assertEqual(built[3:], [('2026-11-12', s, '2026-11-11') for s in runtime.STORES])
+            self.assertEqual(built[len(runtime.STORES):], [('2026-11-12', s, '2026-11-11') for s in runtime.STORES])
             self.assertIn('11/12の事前予測を固定保存しました', doc['status'])
             self.assertEqual([(x['target'], x['input_day']) for x in doc['days']],
                              [('2026-11-12', '2026-11-11'), ('2026-11-11', '2026-11-10')])
@@ -692,7 +692,7 @@ class LearningTests(unittest.TestCase):
             for stamp in ['2026-11-12T00:10:00+09:00', '2026-11-12T07:40:00+09:00',
                           '2026-11-12T09:00:00+09:00', '2026-11-12T20:00:00+09:00']:
                 doc = run(stamp)                                # 翌朝・日中に動いても作り直さない
-                self.assertEqual(len(built), 6, stamp)
+                self.assertEqual(len(built), 2 * len(runtime.STORES), stamp)
                 self.assertIn('11/12の事前予測は保存済みです', doc['status'], stamp)
             self.assertTrue(doc['days'][0]['saved_at'].startswith('2026-11-11T23:35:00'))
 
@@ -721,6 +721,8 @@ class LearningTests(unittest.TestCase):
         valid_saiwai = [row(prev_day, r, store='saiwaichou') | {'games': 2000, 'captured_at': f'{prev_day}T23:20:00+09:00'}
                         for r in range(1, 11)]
         valid_ps = [row(prev_day, r, store=ps_store) | {'games': 2000} for r in range(1, 11)]
+        valid_vegas = [row(prev_day, r, store='vegasnakakecho') | {'games': 2000, 'captured_at': f'{prev_day}T23:20:00+09:00'}
+                       for r in range(1, 11)]
 
         def fake_build(rows, pscube, t, journal, node=None, history_rows=None, **_):
             g = dict(key='k', store=rows[0]['store'], name='試験機', current=[list(d.identity(rows[0]))],
@@ -728,7 +730,7 @@ class LearningTests(unittest.TestCase):
                      active='current', trained=False, status='学習データ不足・従来方式', pool=[])
             return dict(input_day=d.shift(t, -1), groups=[g], models={}, source_sha256={})
 
-        state_rows = [base_naga + zero_naga + valid_saiwai + valid_ps]
+        state_rows = [base_naga + zero_naga + valid_saiwai + valid_ps + valid_vegas]
 
         def fake_load(data_dir, t, sources=('meruhen', 'pscube')):
             picked = [r for r in state_rows[0] if runtime.SOURCES.get(r['store']) in sources]
@@ -748,13 +750,13 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(level_wait, 'wait')
             self.assertIn('長町南 取り込み待ち', text_wait)
             # 当日12:00（従来の8:00締切後）でも有効な台の取り込みが入れば作り直して固定保存する
-            state_rows[0] = base_naga + valid_naga + valid_saiwai + valid_ps
+            state_rows[0] = base_naga + valid_naga + valid_saiwai + valid_ps + valid_vegas
             doc2 = runtime._run(Path(temp), clock=lambda: at('2026-11-12T12:00:00+09:00'), sync=False)
             self.assertIn('長町南：11/12の事前予測を固定保存しました', doc2['status'])
             self.assertEqual(runtime.unsaved_stores(temp, target), [])
 
         # 0台のまま当日23:30（翌日の対象日切替）を過ぎたときは、11/12は未保存（checkup は missed）になる
-        state_rows[0] = base_naga + zero_naga + valid_saiwai + valid_ps
+        state_rows[0] = base_naga + zero_naga + valid_saiwai + valid_ps + valid_vegas
         with tempfile.TemporaryDirectory() as temp, \
                 patch.object(runtime, 'load_inputs', side_effect=fake_load), \
                 patch.object(runtime, 'build_prediction', side_effect=fake_build):

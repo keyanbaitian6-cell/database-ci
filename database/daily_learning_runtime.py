@@ -30,9 +30,23 @@ from daily_learning_names import learning_machine
 from file_io import atomic_writer
 
 FILE_NAME = 'daily-learning.json'
-STORES = ('nagamachiminami', 'saiwaichou', 'pscube:c740601:20')
-STORE_NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'pscube:c740601:20': 'P-STATION'}
-SOURCES = {'nagamachiminami': 'meruhen', 'saiwaichou': 'meruhen', 'pscube:c740601:20': 'pscube'}
+# 2026-12-11 利用者「今日からはじめていって」で、ベガス名掛丁を加えた（12/11の予測から）。最初の3店の予測・方式・
+# 採用判定は変えない。名掛丁の採用判定は、名掛丁の最初の保存日から数える別の期間で、1店あたり同じ有意水準で行う
+# （利用者「1店あたり同じ」。全体の誤採用の上限は4/3倍。DAILY_LEARNING.md）。
+STORES = ('nagamachiminami', 'saiwaichou', 'pscube:c740601:20', 'vegasnakakecho')
+STORE_NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'pscube:c740601:20': 'P-STATION',
+               'vegasnakakecho': 'ベガス名掛丁'}
+SOURCES = {'nagamachiminami': 'meruhen', 'saiwaichou': 'meruhen', 'pscube:c740601:20': 'pscube',
+           'vegasnakakecho': 'meruhen'}
+# 最初から一緒に判定している店（記録DBの state 'start' と decisions 'adoption:{回}'）。
+FIRST_STORES = ('nagamachiminami', 'saiwaichou', 'pscube:c740601:20')
+# あとから加えた店。開始日は state 'start:{店}'、判定は decisions 'adoption:{店}:{回}' に別に残す。
+LATER_STORES = ('vegasnakakecho',)
+
+
+def start_key(store):
+    """その店の採用判定の期間の開始日を置く state の鍵。"""
+    return 'start' if store in FIRST_STORES else 'start:' + store
 SCORING_MJS = Path(__file__).parents[1] / 'database_android/web/pscube/scoring.mjs'
 # 分析用JSON（daily_learning_archive）を使えずに保存した予測に付ける注意。「読めません」は各画面で重要な注意として出る。
 ARCHIVE_NOTE = '（過去の学習に足す分析用JSONを読めません。原本DBだけで学習しました）'
@@ -489,7 +503,7 @@ def resolve_node(explicit=None, *, environ=None, home=None):
 
 def baseline_groups(rows, pscube, day, node=None):
     groups, store = [], MemoryStore([r for r in rows if not r['store'].startswith('pscube:')])
-    for location in STORES[:2]:
+    for location in (s for s in STORES if SOURCES[s] == 'meruhen'):
         daily = store.rows(day=day, store=location)
         variety = core.variety_machines(daily)
         for machine in sorted({r['machine'] for r in daily} - variety):
@@ -712,7 +726,9 @@ def build_prediction(rows, pscube, target, journal, node=None, history_rows=None
                Path(__file__).with_name('daily_learning_pscube.mjs'), SCORING_MJS,
                SCORING_MJS.with_name('data.mjs')]
     study = {}
-    if daily_learning_fixed.FIRST <= target <= daily_learning_fixed.LAST and groups:
+    # 固定係数の比較記録は、決めたときの3店だけ（あとから加えた店は入れない。daily_learning_fixed.STORES）。
+    if (daily_learning_fixed.FIRST <= target <= daily_learning_fixed.LAST and groups
+            and set(methods) <= set(daily_learning_fixed.STORES)):
         # 通常の実行は1店舗ずつ。対照側だけ失敗しても従来の予測を保存する。
         try:
             store, = methods
@@ -871,7 +887,15 @@ def decisions(journal, today):
 
     2026-11-12（結果を見る前）：機種ごと84組で有意水準を分けると16週中15週の勝ち越しが要り、
     実際の差があってもほぼ採用されなかったので、採用・切り戻しを店舗単位にした（DAILY_LEARNING.md）。"""
-    start = journal.get('state', 'start')
+    _adoptions(journal, today, journal.get('state', 'start'), FIRST_STORES, 'adoption:')
+    for later in LATER_STORES:
+        _adoptions(journal, today, journal.get('state', start_key(later)), (later,), f'adoption:{later}:')
+    _rollbacks(journal, today)
+
+
+def _adoptions(journal, today, start, stores, prefix):
+    """開始日から区切った期間ごとに1度だけ、店舗ごとに検定する。有意水準は1店あたり 0.05/[e(e+1)]/STORE_COUNT
+    （あとから加えた店も同じ。2026-12-11 利用者「1店あたり同じ」）。"""
     if not start:
         return
     offset, epoch = 0, 0
@@ -882,17 +906,17 @@ def decisions(journal, today):
         if last > shift(today, -MATURITY):
             break
         offset += length
-        key = f'adoption:{epoch}'
+        key = f'{prefix}{epoch}'
         if journal.has('decisions', key):
             continue
         # 判定は1回きりなので、期間内の予測の結果がそろうまで待つ（2026-11-12。原本を読めなかった晩に、
         # 記録前の日を欠いたまま判定を確定させない）。後の期間も順番を守って待つ。
-        if pending_outcomes(journal, first, last):
+        if any(pending_outcomes(journal, first, last, store) for store in stores):
             break
         alpha = .05 / (epoch * (epoch + 1) * STORE_COUNT)
         results = {}
         with journal.db:
-            for store in STORES:
+            for store in stores:
                 days = store_days(journal, store, first, last)
                 method, used = latest_method(days)
                 result = comparison(used, alpha, first) | dict(method=method, days=len(days),
@@ -909,6 +933,9 @@ def decisions(journal, today):
                 results[store] = result
             journal.append('decisions', key, dict(first=first, last=last, at=today, rule=RULE_VERSION,
                                                   results=results))
+
+
+def _rollbacks(journal, today):
     for store in STORES:
         stored = journal.get('state', 'store:' + store)
         method = method_signature(store)
@@ -974,10 +1001,10 @@ def checkup(journal, now, nights=CHECKUP_NIGHTS):
     成績（outcomes・decisions）は開かない。数えた結果は state に控え、同じ晩を何度も数えない。"""
     now = jst(now)
     open_target = latest = prediction_target(now)
-    start = journal.get('state', 'start')
     targets = [shift(latest, -n) for n in range(nights - 1, -1, -1)]
     stores = {}
     for store in STORES:
+        start = journal.get('state', start_key(store))
         cells = []
         for target in targets:
             key = target + '|' + store
@@ -1010,7 +1037,7 @@ def export(journal, data_dir, status, now, sync_dir=None):
     days = [by_day[d] for d in sorted(by_day, reverse=True)[:31]]
     document = dict(format='daily-learning', version=1, updated_at=jst(now).isoformat(),
                     status=status, days=days,
-                    improvement='幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき先行採用（28日自動切り戻し監視中）。幸町バラエティと長町南は将来成績で確認するまで改善未確認')
+                    improvement='幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき先行採用（28日自動切り戻し監視中）。幸町バラエティと長町南は将来成績で確認するまで改善未確認。ベガス名掛丁は2026-12-11から学習を始め、データがたまるまで従来方式')
     # 点検はPCの窓だけで使う（GoogleのスクリプトはこれをiPhone・共有へ渡さない）。数えられなくても保存・表示は続ける。
     try:
         document['checkup'] = checkup(journal, now)
@@ -1232,8 +1259,8 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                 if control_reason:
                     trace(data_dir, f'{name}：{control_reason}')
                 with journal.db:
-                    if journal.get('state', 'start') is None:
-                        journal.state('start', target)
+                    if journal.get('state', start_key(store)) is None:
+                        journal.state(start_key(store), target)
                 statuses.append(f'{name}：{label}の事前予測を固定保存しました'
                                 + (ARCHIVE_NOTE if 'archive_error' in archive_note else ''))
                 trace(data_dir, f'{name}：固定保存しました')

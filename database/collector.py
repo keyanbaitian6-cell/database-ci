@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -34,6 +36,10 @@ HEADERS = ['台番号','BB','RB','総回転数','合成確率','前日最終ス�
 # against the live site, not just a rendering quirk) -- that store's max_hold
 # is only ever filled in later, from the individual rack's graph page.
 HEADERS_NO_MAX_HOLD = HEADERS[:-1]
+# ベガス名掛丁の機種の表（2026-12-10 実サイト）：合成確率の代わりに「スタート」（今のハマり）があり、並びも違う。
+# 保存はメルヘンと同じ形にそろえる（スタートは保存しない。合成確率はサイトに無いので空）。
+HEADERS_START = ['台番号','BB','RB','スタート','総回転数','前日最終スタート','最大持玉']
+HEADERS_START_NO_MAX_HOLD = HEADERS_START[:-1]
 # 値なしの表示（「-」とその全角・類似の記号）。
 DASHES = ('-', '－', '−', '‐', '—', '―')
 
@@ -54,10 +60,63 @@ def store_url_path(location):
     return cfg['path'] if cfg is not None else location
 
 
-def store_kind_code(location):
-    """店舗の対象スロット種別コード（既定 '21'）。"""
+# 区分の値が固定でない店（STORE_SITES の kind_code が None。ベガス名掛丁）は、店のトップで対象の区分
+# （kind_label）を開いたときの URL の値を、その取り込み窓（プロセス）で覚えて使う（2026-12-10）。
+LEARNED_KIND_CODES = {}
+KIND_CODE_RE = re.compile(r'[A-Za-z0-9]{1,8}')
+# 表・グラフの保存は別のプロセスで行うので、覚えた値は環境変数で子のプロセスへ引き継ぐ（2026-12-10、
+# 引き継がずに保存処理が「対象は1000円46枚スロットのみです」と止めた）。
+LEARNED_KIND_ENV = 'DATABASE_LEARNED_KIND_CODES'
+
+
+def _publish_learned_kinds():
+    os.environ[LEARNED_KIND_ENV] = json.dumps(LEARNED_KIND_CODES, sort_keys=True)
+
+
+def dynamic_kind_store(location):
+    """区分の値をサイトから覚える店か。"""
     cfg = STORE_SITES.get(location)
-    return str(cfg['kind_code']) if cfg is not None else '21'
+    return cfg is not None and cfg.get('kind_code') is None
+
+
+def learn_kind_code(location, code):
+    """対象の区分を開いたときの値を覚える。形のおかしい値・固定の店は覚えない。"""
+    if not dynamic_kind_store(location) or not isinstance(code, str) or not KIND_CODE_RE.fullmatch(code):
+        return False
+    LEARNED_KIND_CODES[location] = code
+    _publish_learned_kinds()
+    return True
+
+
+def forget_kind_code(location):
+    """覚えた区分の値が古くなった（一覧が空）ときに忘れる。"""
+    LEARNED_KIND_CODES.pop(location, None)
+    _publish_learned_kinds()
+
+
+def load_learned_kinds_from_env():
+    """親の取り込み窓が覚えた値を読む（保存処理のプロセス）。形のおかしい値は使わない。"""
+    try:
+        inherited = json.loads(os.environ.get(LEARNED_KIND_ENV) or '{}')
+    except ValueError:
+        return
+    if isinstance(inherited, dict):
+        for location, code in inherited.items():
+            if dynamic_kind_store(location) and isinstance(code, str) and KIND_CODE_RE.fullmatch(code):
+                LEARNED_KIND_CODES[location] = code
+
+
+load_learned_kinds_from_env()
+
+
+def store_kind_code(location):
+    """店舗の対象スロット種別コード（既定 '21'）。値が固定でない店は覚えた値、まだ無ければ None。"""
+    cfg = STORE_SITES.get(location)
+    if cfg is None:
+        return '21'
+    if cfg.get('kind_code') is None:
+        return LEARNED_KIND_CODES.get(location)
+    return str(cfg['kind_code'])
 
 
 def allowed_hosts():
@@ -100,7 +159,21 @@ def store_from_url(url):
     return store_from_url_parts(p.hostname, p.path)
 
 
+def normalize_matrix(matrix):
+    """ベガス名掛丁形式（スタート列あり）の表を、メルヘン形式の列の並びにそろえる。それ以外はそのまま。"""
+    if not matrix or matrix[0] not in (HEADERS_START, HEADERS_START_NO_MAX_HOLD):
+        return matrix
+    has_max_hold = matrix[0] == HEADERS_START
+    out = [list(HEADERS if has_max_hold else HEADERS_NO_MAX_HOLD)]
+    for cells in matrix[1:]:
+        if len(cells) != len(matrix[0]):
+            raise ValueError('一覧の列数が一致しません。')
+        out.append([cells[0], cells[1], cells[2], cells[4], None, cells[5]] + ([cells[6]] if has_max_hold else []))
+    return out
+
+
 def parse_table(matrix, links, day, machine, source, updated, location='nagamachiminami'):
+    matrix = normalize_matrix(matrix)
     if not matrix or matrix[0] not in (HEADERS, HEADERS_NO_MAX_HOLD):
         raise ValueError('一覧の列構成が変わりました。保存を止めました。')
     has_max_hold = matrix[0] == HEADERS
