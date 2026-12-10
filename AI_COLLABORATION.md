@@ -2038,3 +2038,36 @@
   1. `git fetch origin cloud/20261211-vegas-review-viewer` で取得し、Claude の PC 側修正と合わせて `main` へ取り込む（ファイル重複なし）。
   2. PC 側で `bash database_android/tool/check_before_build.sh`（Flutter 3.47.1 `--enforce-lockfile`・新設 `test_viewer_daily_learning_browser.mjs` 含む全体ゲート）を実行し `ALL PASSED` を確認する。
   3. 利用者の許可を得て閲覧用 Apps Script 2本を貼り替え（新バージョンデプロイ、手順は `GOOGLE_SCRIPTS.md`）、`stage_viewer.py`・`stage_share_viewer.py` で `database-viewer`・`database-share` を公開し、`python tools/push_ci.py` で正本 `main` へ1回で送信して一時ブランチを削除する。
+
+## 2026-12-11 夜 Claude（Opus 5.5）：ベガス名掛丁のレビュー指摘 #2〜#10・#15 の PC 側の直しと、Gemini の閲覧側の取り込み
+
+- 依頼：Codex のレビュー（`0281dd4..dc9d53a`、15件）のうち、Codex が使用上限に達したため Codex 担当分を Claude が受け持つ（利用者「codex分はclaudeがお願いします」）。決定は上の 12/11 の節のとおり（#3 案A、#5 開き直しは3回まで、#11 案1・選択肢A、#12〜#15 選択肢A・案1、利用者「おすすめで進めて」）。基準 `6ec2370`。
+- 守った条件：対象サイトにはアクセスしない（コード・合成データ・合成DBだけで確認）。本番 `journal.sqlite3` の `outcomes`・`decisions` は開いていない（#2 の確認は `predictions` のキーだけ）。23:30 を過ぎた対象日の事前予測を後から作る案は採っていない。
+- 変更（Claude、`c6d519d`）：
+  - **#2・#14 閲覧用の書き出し**（`database/daily_learning_runtime.py`）：`export_keys` で新しい31日分の日付を選び、その日の全店のキーを出す（日の中は先行3店→名掛丁、店なしのキーも含む）。書き出しが 4,000,000 バイトを超える間は古い日から外し、状態の文に「閲覧用の大きさの上限を超えたため、古いn日分を書き出しから省きました」と出す。本番の予測キーだけで確かめ、新しい選び方は90キー・30日（最古 11/12）で、旧 `LIMIT 93` の結果から落ちるキーは無かった。
+  - **#3 メルヘン一括の窓は店ごとに待つ（案A）**：`meruhen_bulk_registry.active_capture_stores()`（予約中なら None＝全体待ち）、`app.meruhen_held()`（単独のメルヘン窓・一括の起動中・読めない・知らない店があればメルヘン全体を待つ）。`daily_learning_runtime` は `held_store`・`partly_held`・`skip_as_sources` を足し、一部の店だけ待つときは他の店を保存し、待っている店の成績は書かない。一部待ちは2分の静かさ待ちをせず、待つ店の組が変わったときだけ判定し直す。イベント候補は従来どおりメルヘン全体で待つ。
+  - **#4 区分を押した印**（`database/browser_import.py`）：印に押したリンク先（`href`）を持たせ、対象外を押したら消す。名掛丁のどのページでも1回読んだら消し、`rack_info_kt` 以外・リンク先の `kind_code` が違うときは覚えない。
+  - **#5 空の機種一覧の開き直し**：取り込み前・取り込み中とも、「公開中の台データ情報はありません」なら区分を忘れて店のトップから開き直す（最大3回、表示「（n/3回目）」）。3回で止めて利用者に区分を押してもらう。
+  - **#6** 名掛丁の空の表の覚え（`empty_table_link`）は `kind_code` を `*` にそろえる（他の店の値は変わらない）。
+  - **#7** `CaptureWindowTracker.add` が一括の窓の `source`・`store` を持つ。
+  - **#8** 先行3店の採用判定は店なしのキーの成績も待つ（`pending_stores`）。
+  - **#9** 先行3店の採用・名掛丁の採用・取り消しを別々に動かし、1つが失敗しても残りを動かしてから最初の失敗を出す。
+  - **#10** 学習の開始日は、最初の予測と同じトランザクションで保存する（`Journal.freeze(start=...)`。無ければ既存の最古の予測日から補う）。
+  - **#15** 原本の名前を「メルヘン（長町南・幸町・ベガス名掛丁）」に。
+  - 文書：`DAILY_LEARNING.md`（待ち）・`DAILY_LEARNING_OPERATION.md`（店ごとに待つ）・`daily_learning_ui.py`（名掛丁の開始日の説明）。
+- Gemini の閲覧側（`f2db2c2`・`9817f6f`、#1・#11〜#15）を `035759e` で取り込んだ（ぶつかりなし）。閲覧用スクリプトの改行そろえ sha12 は Gemini の報告と一致（`viewer_drive_script.gs`=`0c546c4325a9`、`viewer_drive_script_readonly.gs`=`e31a53c7b017`）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| #2・#14 全店31日・4MB以下 | 済（試験） | `test_daily_learning_vegas.py` `ExportDaysTests` 2件 |
+| #3 店ごとの待ち | 済（試験） | `test_daily_learning_schedule.py` `StoreHoldTest` 4件、`test_vegas_nakakecho.py` `VegasCaptureWaitTests` 3件、`test_meruhen_review.py`・`test_event_candidates.py` 更新 |
+| #4 印は押したリンクと結び付き1回だけ | 済（試験・合成ページの実ブラウザ） | `test_vegas_nakakecho.py`、`test_vegas_nakakecho.mjs`（全通信を合成ページへ）|
+| #4 実サイトの対象が `<a href>` か JS 移動か | 未確認 | AI はサイトにアクセスしない。利用者の次の取り込みで確かめる |
+| #5・#6 | 済（試験） | `VegasKindRetryTests` 3件 |
+| #8・#9・#10 | 済（試験） | `ReviewFixTests` 4件 |
+| #15 | 済（試験） | `test_daily_status.py` |
+| 1回目の全体ゲート（Claude の変更だけ） | 済 | `check_before_build.sh` ALL PASSED：PC 1635件、UTC 31件、Flutter 970件、analyze OK、JS・画面試験すべて OK |
+| 2回目の全体ゲート（Gemini 取り込み後 `035759e`） | 済 | `check_before_build.sh` ALL PASSED：PC 1635件、UTC 31件、Flutter 972件（Flutter 3.47.1、`--enforce-lockfile`）、analyze OK、JS・画面試験 116項目 OK（新しい `test_viewer_daily_learning_browser` を含む） |
+| 12/10〜11 に名掛丁へ違う区分のデータが保存されていないか | 未確認 | 機種名で確かめられる（次の作業） |
+
+- 配布の状態：ソースは未送信（このあと `push_ci.py`）。閲覧用 Google スクリプト2本・閲覧ページ・共有カレンダーは未反映（このあと）。Android APK は未更新（利用者の指示待ち）。
