@@ -1971,3 +1971,4 @@
 | PCで名掛丁の 12/11 予測の保存 | 済（AI直接確認） | PCアプリを 1:38:33 に開き直した。1:38:54 に記録DBの予測キー `2026-12-11\|vegasnakakecho` と state `start:vegasnakakecho`="2026-12-11" ができ、`start` は "2026-11-12" のまま。上の行の表示は「日次学習（12/11の予測）：長町南 保存済み 23:38（候補62台）／幸町 保存済み 00:32（候補122台）／P-STATION 保存済み 00:06（候補52台）／ベガス名掛丁 保存済み 01:38（候補5台）」。名掛丁は1組（バラエティ・学習データ不足・従来方式・5台） |
 | iPhone・Android 実機での表示 | 未確認 | 利用者の確認待ち |
 | Android APK | 未更新（利用者の指示待ち） | AGENTS.md の決まり |
+- CI：`1b8d183`（`dc9d53a` を含む）の [run 48595576284](https://github.com/imakurudev-eng/database/actions/runs/48595576284) が success。full 約18分、pc（windows・UTC）約7分、pc（ubuntu・UTC）約2分。一時ブランチ `cloud/20261210-vegas-nakakecho` は、`1b8d183` に含まれることを確かめてから削除した。
