@@ -19,6 +19,7 @@ import 'next_day_check.dart';
 import 'variety_pages_check.dart';
 import 'rainbow_today.dart' show rainbowTodayDay;
 import 'daily_net_page.dart';
+import 'daily_learning_fallback.dart';
 import 'daily_learning_page.dart';
 import 'date_events.dart';
 import 'event_calendar_page.dart';
@@ -106,6 +107,8 @@ class ViewerHome extends StatefulWidget {
     this.initialData,
     this.initialEventCandidates,
     this.initialEventCandidatesStatus,
+    this.initialRemote,
+    this.fetchShared,
     this.now,
     this.openSite,
   });
@@ -118,6 +121,12 @@ class ViewerHome extends StatefulWidget {
 
   /// テスト用：イベント別注目候補の読み込み状態。
   final EventCandidatesStatus? initialEventCandidatesStatus;
+
+  /// テスト用：Driveの読み込み先URLの初期値。null は通常どおりブラウザ保存から読む。
+  final String? initialRemote;
+
+  /// テスト用：共有ファイル取得の差し替え。null は通常の [fetchSharedEvents]。
+  final Future<String> Function(String url, String file)? fetchShared;
 
   /// テスト用：現在時刻。null は端末の時刻。
   final DateTime Function()? now;
@@ -187,9 +196,13 @@ class _ViewerHomeState extends State<ViewerHome> {
   Object? _deviceMarksError;
   final _suffixPick = ValueNotifier<RackSuffixPick?>(null);
 
+  Future<String> _fetchShared(String url, String file) =>
+      (widget.fetchShared ?? fetchSharedEvents)(url, file);
+
   @override
   void initState() {
     super.initState();
+    _remote = widget.initialRemote;
     // 台の画面の🌈のボタン（RAINBOW.md「iPhoneから付ける」）。
     viewerRainbowEditor = _editRainbow;
     // 差枚の一覧で選んだ台番の末尾（rack_suffix.dart。閲覧ページだけ）。
@@ -1587,7 +1600,11 @@ class _ViewerHomeState extends State<ViewerHome> {
                 load: () {
                   final url = _remote;
                   if (url == null) throw StateError('Driveの読み込み先を設定してください');
-                  return fetchSharedEvents(url, 'daily-learning');
+                  // load を渡したまま共通の v2→今までの順を通す（load を消すと Android 用の設定歯車が出る）。
+                  return pickDailyDocument(
+                    () => _fetchShared(url, 'daily-learning-v2'),
+                    () => _fetchShared(url, 'daily-learning'),
+                  );
                 },
                 now: widget.now,
                 openSite: widget.openSite,
@@ -1596,7 +1613,7 @@ class _ViewerHomeState extends State<ViewerHome> {
                 loadEventCandidates: () {
                   final url = _remote;
                   if (url == null) return Future.value('');
-                  return fetchSharedEvents(url, 'event-candidates');
+                  return _fetchShared(url, 'event-candidates');
                 },
                 onEventCandidatesLoaded: _recordEventCandidates,
                 // 自サイトの店舗だけ比較する（無いときは ''）。別サイトの店舗はデータを持たないため null（比べない。2026-12-05 レビュー⑩）。

@@ -3,12 +3,42 @@
 import {displayMachineName} from './data.mjs';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const DAILY_STORE_NAMES={nagamachiminami:'長町南',saiwaichou:'幸町','pscube:c740601:20':'P-STATION',vegasnakakecho:'ベガス名掛丁'};
+/** 表示側と同じ水準で日次学習の返事を検査する（2026-12-11。Dart の parseDailyLearning と同じ基準、g.store は空でない文字列まで）。 */
+export function validateDailyLearning(doc) {
+  if(!doc||typeof doc!=='object'||Array.isArray(doc)||doc.format!=='daily-learning'||doc.version!==1||
+     !Array.isArray(doc.days)||typeof doc.status!=='string'||typeof doc.updated_at!=='string')
+    throw Error('日次学習の形式が不正です');
+  for(const day of doc.days) {
+    if(!day||typeof day!=='object'||Array.isArray(day)||typeof day.target!=='string'||
+       !/^\d{4}-\d{2}-\d{2}$/.test(day.target)||!Array.isArray(day.groups))
+      throw Error('対象日の形式が不正です');
+    for(const g of day.groups) {
+      if(!g||typeof g!=='object'||Array.isArray(g)||typeof g.store!=='string'||!g.store||
+         typeof g.name!=='string'||typeof g.status!=='string'||!['current','learned'].includes(g.active)||
+         !Array.isArray(g.selected))
+        throw Error('事前予測の確認に失敗しました');
+      const stamp=g.saved_at??day.saved_at, at=Date.parse(stamp);
+      // 2026-11-25 利用者の決定で閲覧側の保存時間帯チェックを撤廃（対象日の保存時刻はPC側だけで管理し、ここでは日時形式のみ検査）。
+      if(typeof stamp!=='string'||!/(Z|[+-]\d\d:\d\d)$/.test(stamp)||!Number.isFinite(at))
+        throw Error('事前予測の確認に失敗しました');
+      for(const id of g.selected) {
+        if(!Array.isArray(id)||id.length!==4||id[0]!==g.store||typeof id[2]!=='string'||!Number.isInteger(id[3]))
+          throw Error('事前予測の確認に失敗しました');
+      }
+    }
+  }
+  return doc;
+}
 /** 日次学習を読む（2026-12-11）。名掛丁の組は新しい読み方（?file=daily-learning-v2）にだけ入る。Googleのスクリプトが
- * まだ古く、その読み方を知らない（日次学習の形でない返事・失敗）ときは、今までの読み方（名掛丁なし）で読み直す。 */
+ * まだ古い・v2の返事が表示側の検査（validateDailyLearning）に不合格のときは、今までの読み方（名掛丁なし）で読み直す。 */
 export async function loadDailyLearning(getJson, base) {
-  let value=null;
-  try { value=await getJson(`${base}?file=daily-learning-v2`); } catch (_) { value=null; }
-  return value?.format==='daily-learning' ? value : getJson(`${base}?file=daily-learning`);
+  try {
+    const value=await getJson(`${base}?file=daily-learning-v2`);
+    return validateDailyLearning(value);
+  } catch (_) {
+    // 新しい読み方が使えない・形式が不合格なら、今までの読み方へ。
+  }
+  return getJson(`${base}?file=daily-learning`);
 }
 const WEEK='日月火水木金土';
 // 台番号を押したときに開く、サイトのその台の対象日のページ（2026-11-14 利用者「各台番号をタップした際に当日のデータへ飛ぶように」）。
@@ -106,19 +136,11 @@ export function dailyStatusParts(status, store) {
   return {mine,general};
 }
 const IMPORTANT=/処理失敗|取り込み待ち|同期先|書けません|読めません/;
-function checkGroup(g, day) {
-  const stamp=g.saved_at??day.saved_at, at=Date.parse(stamp);
-  // 2026-11-25 利用者の決定で閲覧側の保存時間帯チェックを撤廃（対象日の保存時刻はPC側だけで管理し、ここでは日時形式のみ検査）。
-  if(typeof stamp!=='string'||!/(Z|[+-]\d\d:\d\d)$/.test(stamp)||!Number.isFinite(at)||
-     !['current','learned'].includes(g.active)||!Array.isArray(g.selected)||
-     g.selected.some(id=>!Array.isArray(id)||id.length!==4)) throw Error('事前予測の確認に失敗しました');
-}
 // 表示する中身（4画面で同じ意味・順序）。保存済みの selected の台と順番をそのまま使う。
 export function dailyView(doc, store, target, now=Date.now()) {
-  if(doc?.format!=='daily-learning'||doc.version!==1||!Array.isArray(doc.days)) throw Error('日次学習の形式が不正です');
+  validateDailyLearning(doc);
   const day=doc.days.find(d=>d.target===target);
   const found=(day?.groups??[]).filter(g=>g.store===store);
-  found.forEach(g=>checkGroup(g,day));
   const groups=found.map(g=>({name:g.name,learned:g.active==='learned',status:g.status,saved:g.saved_at??day.saved_at,
     racks:g.selected.map(id=>({rack:id[3],machine:id[2]!==g.name?id[2]:null}))}));
   const {mine,general}=dailyStatusParts(doc.status,store);
@@ -179,13 +201,18 @@ export async function openDailyLearning({load,store,target,stores,records=()=>[]
   dialog.querySelector('[data-daily-close]').onclick=()=>dialog.close();
   dialog.append(content); document.body.append(dialog); dialog.showModal();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  // この共有ページに見られる店舗のうち日次学習の対象店だけを出す。1つも無ければ他店へ逃がさず止める（2026-12-11）。
+  const validStores=[...new Set((stores??[store]).filter(s=>DAILY_STORE_NAMES[s]))];
+  if(!validStores.length) {
+    content.innerHTML='<div class="data-warning daily-alerts" role="status"><p>この共有ページには日次学習の対象店舗がありません。</p></div>';
+    return;
+  }
   try {
     const [doc]=await Promise.all([
       load(),
       typeof loadExtra==='function' ? Promise.resolve().then(loadExtra).catch(()=>{}) : null,
     ]);
-    const validStores=(stores??[store]).filter(s=>DAILY_STORE_NAMES[s]);
-    const initialStore=DAILY_STORE_NAMES[store]?store:(validStores[0]??'nagamachiminami');
+    const initialStore=validStores.includes(store)?store:validStores[0];
     let current={store:initialStore,target};
     // 店ごとの台の記録は、開いている間は変わらないので1回だけ集める（日・店を切り替えるたびに全記録をたどらない。2026-11-15 レビュー）。
     const recordCache=new Map();
@@ -193,7 +220,7 @@ export async function openDailyLearning({load,store,target,stores,records=()=>[]
     const render=()=>{
       const rows=recordsFor(current.store);
       const topHtml=typeof extraTop==='function' ? extraTop(current.store,current.target,rows) : '';
-      content.innerHTML=dailyPanel(doc,current.store,current.target,Date.now(),validStores.length?validStores:Object.keys(DAILY_STORE_NAMES),rows,topHtml);
+      content.innerHTML=dailyPanel(doc,current.store,current.target,Date.now(),validStores,rows,topHtml);
       content.querySelector('[data-learning-day]').onchange=e=>{current.target=e.target.value;render();};
       content.querySelector('[data-learning-store]').onchange=e=>{current.store=e.target.value;render();};
     };

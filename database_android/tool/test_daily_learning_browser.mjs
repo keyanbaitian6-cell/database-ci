@@ -145,5 +145,36 @@ try{
     assert.deepEqual(errors,[]);
     await context.close();
   }
-  console.log(`成功：日次学習の共有画面（${engineName}）、320・393・1280px、台と順番・候補数・採用方式・注意・開閉・はみ出し・失敗表示・37機種の末尾から閉じる・縦スクロール・高さ360px`);
+  // #13：日次学習の対象店が1つも無い共有ページ（5スロのみ）では、loadを呼ばず案内だけを出す。
+  {
+    const context=await browser.newContext({viewport:{width:393,height:852},hasTouch:true,isMobile:true,serviceWorkers:'block'});
+    const dailyReqs=[];
+    await context.route('https://script.google.com/**',async route=>{
+      const file=new URL(route.request().url()).searchParams.get('file');
+      if(file==='daily-learning'||file==='daily-learning-v2'){
+        dailyReqs.push(file);
+        await route.fulfill({json:prediction});
+        return;
+      }
+      const json=!file?{format:'database-backup',version:1,records:[]}:
+        file==='pscube'?{format:'pscube-viewer',version:1,machines:[],records:[{store:'c740601',rate:'5',day:today,machine:'試験5スロ',rack:501,games:3000,bb:10,rb:5,net_medals:100}]}:
+        {events:[],marks:[]};
+      await route.fulfill({json});
+    });
+    await context.route('**/character_birthdays.json*',r=>r.fulfill({json:{entries:[]}}));
+    const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/#s=AKfycbFIVE${'x'.repeat(40)}`);
+    await page.locator('[data-daily-learning]').click();
+    const dialog=page.locator('dialog');
+    await dialog.getByText('この共有ページには日次学習の対象店舗がありません。',{exact:true}).waitFor();
+    const text=await dialog.innerText();
+    assert.deepEqual(dailyReqs,[],'対象店が0件なら日次学習を要求しない');
+    assert.equal(await dialog.locator('select[data-learning-store]').count(),0,'店舗選択肢を出さない');
+    assert.ok(!text.includes('長町南')&&!text.includes('101番'),text);
+    await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    await dialog.waitFor({state:'detached'});
+    assert.deepEqual(errors,[]);
+    await context.close();
+  }
+  console.log(`成功：日次学習の共有画面（${engineName}）、320・393・1280px、台と順番・候補数・採用方式・注意・開閉・はみ出し・失敗表示・37機種の末尾から閉じる・縦スクロール・高さ360px・対象店舗なし(5スロのみ)`);
 }finally{await browser.close();await new Promise(r=>server.close(r));}
