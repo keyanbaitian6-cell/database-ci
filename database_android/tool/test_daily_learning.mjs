@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 import test from 'node:test';
-import {dailyPanel, dailyStale, defaultDailyTarget, loadDailyLearning} from '../../share_viewer/daily_learning.mjs';
+import {dailyPanel, dailyStale, dailyView, defaultDailyTarget, loadDailyLearning, openDailyLearning, validateDailyLearning} from '../../share_viewer/daily_learning.mjs';
 
 const fixture=()=>({format:'daily-learning',version:1,status:'比較中',updated_at:'2026-11-11T07:30:00+09:00',
   inputs:{private:'公開しない'},models:{private:'公開しない'},days:[{target:'2026-11-11',input_day:'2026-11-10',
@@ -184,46 +184,196 @@ test('iPhoneの閲覧ページが日次学習をGoogleへ問い合わせられ�
   const url='https://script.google.com/macros/s/AKfycbTEST/exec', calls=[];
   const fake=async(u)=>{calls.push(u);return new Response('{"format":"daily-learning"}',{status:200});};
   assert.equal(await fetchShared(url,'daily-learning',fake),'{"format":"daily-learning"}');
-  assert.equal(calls[0],url+'?file=daily-learning');
+  assert.equal(await fetchShared(url,'daily-learning-v2',fake),'{"format":"daily-learning"}');
+  assert.deepEqual(calls,[url+'?file=daily-learning',url+'?file=daily-learning-v2']);
   const lib=new URL('../lib/',import.meta.url);
   const names=new Set();
   for(const name of (await import('node:fs')).readdirSync(lib)) {
     const text=readFileSync(new URL(name,lib),'utf8');
     for(const m of text.matchAll(/fetchSharedEvents\(\s*[\w.]+,\s*'([\w-]+)'\s*\)/g)) names.add(m[1]);
   }
-  assert.ok(names.has('daily-learning')&&names.size>=6,[...names].join(','));
+  assert.ok(names.has('daily-learning')&&names.has('daily-learning-v2')&&names.size>=7,[...names].join(','));
   for(const name of names) assert.ok(SHARED_FILES.includes(name),`${name} が SHARED_FILES に無い`);
 });
 
 // 2026-12-11 ベガス名掛丁を日次学習に加えた（利用者「今日からはじめていって」）。
 const withVegas=()=>{const raw=fixture();raw.days[0].groups.push({store:'vegasnakakecho',name:'ﾏｲｼﾞｬｸﾞﾗｰV',active:'current',
   status:'学習データ不足・従来方式',selected:[['vegasnakakecho','','ﾏｲｼﾞｬｸﾞﾗｰV',525]],current:[['vegasnakakecho','','ﾏｲｼﾞｬｸﾞﾗｰV',525]],learned:[]});return raw;};
-test('名掛丁の組は新しい読み方にだけ渡し、古い読み方（配布済みのアプリ）では外す',()=>{
-  const legacy=context.projectDailyLearning(withVegas());
-  assert.deepEqual(legacy.days[0].groups.map(g=>g.store),['nagamachiminami']);
-  const v2=context.projectDailyLearning(withVegas(),true);
-  assert.deepEqual(v2.days[0].groups.map(g=>g.store),['nagamachiminami','vegasnakakecho']);
+const makeGroup=(store,n)=>({store,name:`機種${n}`,active:'current',status:'従来方式',
+  selected:[[store,'',`機種${n}`,n]],current:[[store,'',`機種${n}`,n]],learned:[]});
+
+test('#11：4店＋知らない5店目を両方の読み方に通して止まらない。組の形が壊れていればエラー',()=>{
+  const raw=withVegas();
+  raw.days[0].groups.push(
+    makeGroup('saiwaichou',201),
+    makeGroup('pscube:c740601:20',301),
+    // 知らない5店目は中身が将来形式でも止めずに読み飛ばす。
+    {store:'futurestore',name:null,active:'v2-only',selected:'not-array'},
+  );
+  const legacy=context.projectDailyLearning(raw);
+  assert.deepEqual([...legacy.days[0].groups.map(g=>g.store)],['nagamachiminami','saiwaichou','pscube:c740601:20']);
+  const v2=context.projectDailyLearning(raw,true);
+  assert.deepEqual([...v2.days[0].groups.map(g=>g.store)],['nagamachiminami','vegasnakakecho','saiwaichou','pscube:c740601:20']);
   assert.ok(!JSON.stringify(v2).includes('公開しない'));
-  // 新しい読み方でも、台の店が組の店と違えば止める。知らない店は止める。
+  // 許可リスト内の店で台や形が壊れていれば止める。
   const broken=withVegas();broken.days[0].groups[1].selected=[['saiwaichou','','x',1]];
   assert.throws(()=>context.projectDailyLearning(broken,true));
-  const unknown=withVegas();unknown.days[0].groups[1].store='other';unknown.days[0].groups[1].selected=[];
-  unknown.days[0].groups[1].current=[];
-  assert.throws(()=>context.projectDailyLearning(unknown,true));
-  assert.throws(()=>context.projectDailyLearning(unknown));
-});
-test('共有カレンダーは新しい読み方を先に使い、古いスクリプトなら今までの読み方で読み直す',async()=>{
-  const base='https://script.google.com/macros/s/AKfycbTEST/exec';
-  const doc={format:'daily-learning',version:1};
-  for(const [first,used] of [[doc,1],[{error:'指定できないファイルです。'},2],[new Error('失敗'),2],[null,2]]) {
-    const calls=[];
-    const getJson=async u=>{calls.push(u);if(calls.length===1){if(first instanceof Error)throw first;return first;}return {format:'daily-learning',legacy:true};};
-    const out=await loadDailyLearning(getJson,base);
-    assert.equal(calls.length,used);
-    assert.equal(calls[0],base+'?file=daily-learning-v2');
-    if(used===2){assert.equal(calls[1],base+'?file=daily-learning');assert.equal(out.legacy,true);} else assert.equal(out,doc);
+  // 組の形そのものが壊れている（null・配列・store欠損・空文字・非文字列）は両方で止める。
+  for(const badGroup of [null,['bad'],{name:'x'},{store:''},{store:123}]) {
+    const bad=withVegas();bad.days[0].groups.push(badGroup);
+    assert.throws(()=>context.projectDailyLearning(bad,false),undefined,JSON.stringify(badGroup));
+    assert.throws(()=>context.projectDailyLearning(bad,true),undefined,JSON.stringify(badGroup));
   }
 });
+
+test('#14：許可リストで外したあとに400組を検査する（旧店1＋名掛丁400／旧店1＋知らない店400／1201組）',()=>{
+  const withManyVegas=fixture();
+  withManyVegas.days[0].groups=[makeGroup('nagamachiminami',1),...Array.from({length:400},(_,i)=>makeGroup('vegasnakakecho',i+10))];
+  const legacyOnly=context.projectDailyLearning(withManyVegas,false);
+  assert.equal(legacyOnly.days[0].groups.length,1);
+  assert.equal(legacyOnly.days[0].groups[0].store,'nagamachiminami');
+  assert.throws(()=>context.projectDailyLearning(withManyVegas,true),'v2は401組なので400組上限で止める');
+
+  const withManyUnknown=fixture();
+  withManyUnknown.days[0].groups=[makeGroup('nagamachiminami',1),...Array.from({length:400},(_,i)=>makeGroup('futurestore',i+10))];
+  assert.equal(context.projectDailyLearning(withManyUnknown,false).days[0].groups.length,1);
+  assert.equal(context.projectDailyLearning(withManyUnknown,true).days[0].groups.length,1);
+
+  const tooManyRaw=fixture();
+  tooManyRaw.days[0].groups=[makeGroup('nagamachiminami',1),...Array.from({length:1200},(_,i)=>makeGroup('futurestore',i+10))];
+  assert.throws(()=>context.projectDailyLearning(tooManyRaw,false),'外す前の暴走上限1200組超は止める');
+  assert.throws(()=>context.projectDailyLearning(tooManyRaw,true));
+});
+
+test('#15：古い形式のstatusから名掛丁と知らない店の節だけを外し、全店共通の文は残す',()=>{
+  const raw=withVegas();
+  raw.days[0].groups.push({store:'futurestore',future:true});
+  raw.status=[
+    '長町南：12/11の事前予測は保存済みです',
+    'ベガス名掛丁：取り込み待ち：前日データが不足しています',
+    'vegasnakakecho：処理失敗（x）',
+    'futurestore：取り込み待ち：テスト',
+    '同期先未設定または利用不可',
+    '結果の記録で処理失敗（y）。次の実行でやり直します',
+  ].join('／');
+  const legacy=context.projectDailyLearning(raw,false);
+  assert.equal(legacy.status,'長町南：12/11の事前予測は保存済みです／同期先未設定または利用不可／結果の記録で処理失敗（y）。次の実行でやり直します');
+  // 古い3店画面の分類（0281dd4 相当）に通しても、名掛丁の文が全店共通の注意に入らず、同期失敗・全体エラーだけが残る。
+  const oldStores={nagamachiminami:'長町南',saiwaichou:'幸町','pscube:c740601:20':'P-STATION'};
+  const oldPrefixes=Object.entries(oldStores).flatMap(([id,name])=>[id+'：',name+'：']);
+  const oldGeneral=legacy.status.split('／').map(s=>s.trim()).filter(Boolean)
+    .filter(p=>!oldPrefixes.some(pre=>p.startsWith(pre)));
+  assert.deepEqual(oldGeneral,['同期先未設定または利用不可','結果の記録で処理失敗（y）。次の実行でやり直します']);
+  // v2 では名掛丁の節を残し、知らない店（futurestore）だけ外す。
+  const v2=context.projectDailyLearning(raw,true);
+  assert.ok(v2.status.includes('ベガス名掛丁：取り込み待ち：前日データが不足しています'));
+  assert.ok(v2.status.includes('vegasnakakecho：処理失敗（x）'));
+  assert.ok(!v2.status.includes('futurestore：'));
+  assert.ok(v2.status.includes('同期先未設定または利用不可'));
+  // 全部外れて空文字になっても表示側で安全に扱える。
+  const onlyVegas=withVegas();
+  onlyVegas.status='ベガス名掛丁：12/11の事前予測を固定保存しました';
+  const emptyStatus=context.projectDailyLearning(onlyVegas,false);
+  assert.equal(emptyStatus.status,'');
+  assert.ok(dailyPanel(emptyStatus,'nagamachiminami','2026-11-11').includes('処理状況の記録はありません'));
+});
+
+test('#12：共有カレンダーはv2を表示側と同じ検査に通し、不合格は今までの読み方へ戻り、正常なdays:[]は戻らない',async()=>{
+  const base='https://script.google.com/macros/s/AKfycbTEST/exec';
+  const v2Doc=context.projectDailyLearning(withVegas(),true);
+  const legacyDoc=context.projectDailyLearning(withVegas(),false);
+  const emptyDaysDoc={format:'daily-learning',version:1,updated_at:'2026-12-11T00:40:00+09:00',status:'保存済み',days:[]};
+  // 正常な v2 と正常な days: [] は戻らない（1回だけ要求）。
+  for(const ok of [v2Doc,emptyDaysDoc]) {
+    const calls=[];
+    const getJson=async u=>{calls.push(u);return ok;};
+    const out=await loadDailyLearning(getJson,base);
+    assert.deepEqual(calls,[base+'?file=daily-learning-v2']);
+    assert.equal(out,ok);
+    assert.doesNotThrow(()=>dailyView(out,'nagamachiminami','2026-11-11'));
+  }
+  // 不合格の v2 はすべて今までの読み方へ戻る。
+  const badDaysMissing=structuredClone(v2Doc);delete badDaysMissing.days;
+  const badStatusMissing=structuredClone(v2Doc);delete badStatusMissing.status;
+  const badUpdatedMissing=structuredClone(v2Doc);delete badUpdatedMissing.updated_at;
+  const badTarget=structuredClone(v2Doc);badTarget.days[0].target='bad-day';
+  const badGroupStore=structuredClone(v2Doc);badGroupStore.days[0].groups[0].store='';
+  const badGroupActive=structuredClone(v2Doc);badGroupActive.days[0].groups[0].active='broken';
+  const badGroupStamp=structuredClone(v2Doc);badGroupStamp.days[0].groups[0].saved_at='2026-11-11T07:30:00';
+  const badGroupRack=structuredClone(v2Doc);badGroupRack.days[0].groups[0].selected=[['saiwaichou','','<試験>',101]];
+  const badCases=[
+    {error:'指定できないファイルです。'},
+    '',
+    null,
+    'not-json',
+    new Error('失敗'),
+    {...structuredClone(v2Doc),version:2},
+    badDaysMissing,
+    badStatusMissing,
+    badUpdatedMissing,
+    badTarget,
+    badGroupStore,
+    badGroupActive,
+    badGroupStamp,
+    badGroupRack,
+  ];
+  for(const first of badCases) {
+    const calls=[];
+    const getJson=async u=>{
+      calls.push(u);
+      if(calls.length===1){if(first instanceof Error)throw first;return first;}
+      return legacyDoc;
+    };
+    const out=await loadDailyLearning(getJson,base);
+    assert.deepEqual(calls,[base+'?file=daily-learning-v2',base+'?file=daily-learning']);
+    assert.equal(out,legacyDoc);
+    if(!(first instanceof Error)) assert.throws(()=>validateDailyLearning(first));
+  }
+});
+
+test('#13：共有ページに対象店が無い（5スロのみ）ならloadを呼ばず案内を出し、幸町＋5スロでは幸町だけを出す',async()=>{
+  const makeEl=()=>({
+    className:'',innerHTML:'',textContent:'',tabIndex:0,
+    setAttribute(){},append(){},showModal(){},close(){},remove(){},addEventListener(){},
+    querySelector:()=>({onclick:null,onchange:null}),
+  });
+  async function runOpen(opts) {
+    const created=[], prevDoc=globalThis.document;
+    globalThis.document={createElement:()=>{const el=makeEl();created.push(el);return el;},body:{append(){}}};
+    try { await openDailyLearning(opts); }
+    finally { if(prevDoc===undefined) delete globalThis.document; else globalThis.document=prevDoc; }
+    return created[1].innerHTML;
+  }
+  // 5スロのみ：load も loadExtra も呼ばず、対象店舗なしの案内のみ。長町南や選択肢は出ない。
+  let loadCalls=0, extraCalls=0;
+  const noneHtml=await runOpen({
+    load:async()=>{loadCalls++;return fixture();},
+    loadExtra:async()=>{extraCalls++;},
+    store:'pscube:c740601:5',
+    target:'2026-11-11',
+    stores:['pscube:c740601:5'],
+  });
+  assert.equal(loadCalls,0);
+  assert.equal(extraCalls,0);
+  assert.ok(noneHtml.includes('この共有ページには日次学習の対象店舗がありません。'),noneHtml);
+  assert.ok(!noneHtml.includes('長町南')&&!noneHtml.includes('data-learning-store')&&!noneHtml.includes('101番'),noneHtml);
+
+  // 幸町＋5スロ（5スロ選択中）：幸町だけで開き、選択肢も幸町のみ。
+  const doc=fixture();
+  doc.days[0].groups.push(makeGroup('saiwaichou',777));
+  let saiLoads=0;
+  const saiHtml=await runOpen({
+    load:async()=>{saiLoads++;return doc;},
+    store:'pscube:c740601:5',
+    target:'2026-11-11',
+    stores:['saiwaichou','pscube:c740601:5'],
+  });
+  assert.equal(saiLoads,1);
+  assert.ok(saiHtml.includes('<option value="saiwaichou" selected>幸町</option>'),saiHtml);
+  assert.ok(!saiHtml.includes('value="nagamachiminami"')&&!saiHtml.includes('value="vegasnakakecho"'),saiHtml);
+  assert.ok(text(saiHtml).includes('777番')&&!text(saiHtml).includes('101番'));
+});
+
 test('共有カレンダーの日次学習で名掛丁を選べて、機種名は全角で出る',()=>{
   const raw=context.projectDailyLearning(withVegas(),true);
   const html=dailyPanel(raw,'vegasnakakecho','2026-11-11',Date.parse('2026-11-11T07:40:00+09:00'),
