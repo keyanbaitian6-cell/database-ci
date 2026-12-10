@@ -1972,3 +1972,4 @@
 | iPhone・Android 実機での表示 | 未確認 | 利用者の確認待ち |
 | Android APK | 未更新（利用者の指示待ち） | AGENTS.md の決まり |
 - CI：`1b8d183`（`dc9d53a` を含む）の [run 48595576284](https://github.com/imakurudev-eng/database/actions/runs/48595576284) が success。full 約18分、pc（windows・UTC）約7分、pc（ubuntu・UTC）約2分。一時ブランチ `cloud/20261210-vegas-nakakecho` は、`1b8d183` に含まれることを確かめてから削除した。
+- 2026-12-11 利用者の報告：「動作確認OK」（実機での確認は利用者によるもの。AIは実機を見ていない。どの画面・端末で見たかは報告に無い）。
