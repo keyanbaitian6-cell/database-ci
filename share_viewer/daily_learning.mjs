@@ -15,6 +15,11 @@ const WEEK='日月火水木金土';
 // サイトが見せる8日分（0〜7日前）より古い日、機種の番号が分からない台はリンクにしない（8日分は 2026-11-07 に利用者の窓で
 // 10/30〜11/6 を確認。PCの取り込み site777_session.py の recent_business_days(count=8) と同じ。2026-11-15 レビューで7日分から直した）。
 const MERUHEN='https://meruhenworld.pt.teramoba2.com/';
+const TERAMOBA_STORE_URLS={
+  nagamachiminami:`${MERUHEN}nagamachiminami`,
+  saiwaichou:`${MERUHEN}saiwaichou`,
+  vegasnakakecho:'https://vegasmobile.pt.teramoba2.com/hl-117',
+};
 const SITE777_HALLS={'pscube:c740601:20':'04034001'};
 const SITE777_DAYS=8;
 // サイトセブンの今の営業日（日本時間3時切り替え。PCの business_day と同じ）。
@@ -27,7 +32,7 @@ function site777DaysBack(day, now) {
 export function dailyRackUrl(store, rack, day, now=Date.now(), models=new Map()) {
   const n=Number(rack);
   if(!Number.isInteger(n)||n<1||!/^\d{4}-\d{2}-\d{2}$/.test(String(day))) return null;
-  if(store==='nagamachiminami'||store==='saiwaichou') return `${MERUHEN}${store}/standgraph/?rack_no=${n}&target_date=${day}`;
+  if(TERAMOBA_STORE_URLS[store]) return `${TERAMOBA_STORE_URLS[store]}/standgraph/?rack_no=${n}&target_date=${day}`;
   const hall=SITE777_HALLS[store], model=models?.get?.(n);
   if(!hall||!/^\d{1,10}$/.test(String(model??''))) return null;
   const back=site777DaysBack(day,now);
@@ -172,14 +177,16 @@ export async function openDailyLearning({load,store,target,stores,records=()=>[]
       load(),
       typeof loadExtra==='function' ? Promise.resolve().then(loadExtra).catch(()=>{}) : null,
     ]);
-    let current={store,target};
+    const validStores=(stores??[store]).filter(s=>DAILY_STORE_NAMES[s]);
+    const initialStore=DAILY_STORE_NAMES[store]?store:(validStores[0]??'nagamachiminami');
+    let current={store:initialStore,target};
     // 店ごとの台の記録は、開いている間は変わらないので1回だけ集める（日・店を切り替えるたびに全記録をたどらない。2026-11-15 レビュー）。
     const recordCache=new Map();
     const recordsFor=s=>{if(!recordCache.has(s)) recordCache.set(s,records(s));return recordCache.get(s);};
     const render=()=>{
       const rows=recordsFor(current.store);
       const topHtml=typeof extraTop==='function' ? extraTop(current.store,current.target,rows) : '';
-      content.innerHTML=dailyPanel(doc,current.store,current.target,Date.now(),stores??[store],rows,topHtml);
+      content.innerHTML=dailyPanel(doc,current.store,current.target,Date.now(),validStores.length?validStores:Object.keys(DAILY_STORE_NAMES),rows,topHtml);
       content.querySelector('[data-learning-day]').onchange=e=>{current.target=e.target.value;render();};
       content.querySelector('[data-learning-store]').onchange=e=>{current.store=e.target.value;render();};
     };

@@ -354,7 +354,7 @@ function storeComparisonSection(model) {
         <span class="store-compare-title">最新営業日の店舗比較</span>
         <span class="store-compare-hint">押すと切替・選択中は詳細</span>
       </div>
-      <div class="store-compare-grid">
+      <div class="store-compare-grid${rows.length >= 4 ? ' cols-2' : ''}">
         ${rows.map((x, idx) => {
           const active = x.store === state.store;
           const mainTone = x.winRate ? 'zero' : x.total != null ? tone(x.total) : 'zero';
@@ -398,7 +398,7 @@ function render() {
   const monthNet = monthNets.length ? monthNets.reduce((sum, r) => sum + r.net, 0) : null;
   const exchange = state.store === 'pscube:c740601:20'
     ? {loan: 50, payout: 58}
-    : Object.hasOwn(MERUHEN_STORES, state.store) ? {loan: 46, payout: 50} : null;
+    : (state.store === 'nagamachiminami' || state.store === 'saiwaichou') ? {loan: 46, payout: 50} : null;
   const exchangeAmount = exchangeValue(monthNet, exchange?.payout);
   const site = state.store.startsWith('pscube:') ? 'pscube' : 'meruhen';
   const exported = exportedText(model.exportedBySite[site]);

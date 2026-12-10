@@ -91,6 +91,27 @@ def is_excluded_machine(location, name):
 STORE_NAMES = {
     'nagamachiminami': 'メルヘンワールド長町南店',
     'saiwaichou': 'スーパーメルヘンワールド幸町',
+    'vegasnakakecho': 'ベガスベガス名掛丁店',
+}
+# 店舗ごとのデータサイト設定（2026-12-10：ベガスベガス名掛丁店を追加。同じ pt.teramoba2.com 系だが
+# ホスト名とパス先頭セグメントが店舗キーと異なるため、ここで一元管理する。実サイトの kind_code が
+# 既定の '21' と異なる場合は、この設定を変えるだけで取り込み・URL判定へ反映される）。
+STORE_SITES = {
+    'nagamachiminami': {
+        'host': 'meruhenworld.pt.teramoba2.com',
+        'path': 'nagamachiminami',
+        'kind_code': '21',
+    },
+    'saiwaichou': {
+        'host': 'meruhenworld.pt.teramoba2.com',
+        'path': 'saiwaichou',
+        'kind_code': '21',
+    },
+    'vegasnakakecho': {
+        'host': 'vegasmobile.pt.teramoba2.com',
+        'path': 'hl-117',
+        'kind_code': '21',
+    },
 }
 # 同期フォルダへの閲覧用の書き出しは、店ごとのファイル（その店の台と削除の印）と、見出しだけの VIEWER_FILE_NAME
 # （イベント・当時の翌日候補・日ごとの「何台中何台プラス」・分けた店の一覧）に分ける（2026-11-23 利用者「店ごとに
@@ -617,7 +638,7 @@ class Store:
         for row in rows:
             row = dict(row, machine=normalize_machine_name(row.get('machine')))
             if row.get('kind_code') != 21 or row.get('store') not in STORE_NAMES:
-                raise ValueError('対象は長町南店・幸町店の1000円46枚スロットのみです。')
+                raise ValueError('対象は登録店舗の1000円46枚スロットのみです。')
             if is_hidden_machine(row['store'], row['machine']):
                 continue
             date.fromisoformat(row['day'])
@@ -2163,8 +2184,7 @@ def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=Tr
     publish_shared = True
     digest = getattr(store, 'output_digest', None)
     try:
-        names = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'}
-        status.stores = [dict(name=names.get(place, place), day=day, count=count)
+        status.stores = [dict(name=SHORT_STORE_NAMES.get(place, place), day=day, count=count)
                          for place, day, count in store.db.execute(
                              'SELECT store, MAX(day), COUNT(*) FROM days GROUP BY store')]
         # 写し（snapshot_store の order 付き）は写しの番号、本体をそのまま読むときは今の番号で順番を取る。
@@ -2386,7 +2406,7 @@ def export_recent_backup(store, data_dir, folder, *, written=None):
 
 
 UNDO_NAME = 'last_save.json'
-SHORT_STORE_NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'}
+SHORT_STORE_NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'vegasnakakecho': 'ベガス名掛丁'}
 
 
 def remember_for_undo(store, data_dir, label, rows, previous=None):

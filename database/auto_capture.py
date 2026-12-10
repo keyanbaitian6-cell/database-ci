@@ -344,8 +344,8 @@ AUTO_CAPTURE_JS = r'''
       const day = pageIdentity().day;
       if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) fallback.searchParams.set('target_date', day);
       if (fallback.origin === location.origin &&
-          fallback.pathname.startsWith('/' + currentStore + '/standlist_slot/') &&
-          fallback.searchParams.get('kind_code') === '21' && fallback.searchParams.get('target_date')) {
+          fallback.pathname.startsWith('/' + currentStorePath + '/standlist_slot/') &&
+          fallback.searchParams.get('kind_code') === currentStoreKind && fallback.searchParams.get('target_date')) {
         pendingMachineFallback = null;
         status.textContent = '機種の行が反応しなかったため、対象日を保って開きます。';
         location.href = fallback.href;

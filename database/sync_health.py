@@ -28,7 +28,8 @@ def sync_status_lines(status, exported_at=None, loaded_at=None):
         for st in w.get('stores', []) if isinstance(w.get('stores'), list) else []:
             if not isinstance(st, dict):
                 continue
-            place = {'nagamachiminami':'長町南', 'saiwaichou':'幸町'}.get(st.get('store'), 'P’s CUBE')
+            place = {'nagamachiminami': '長町南', 'saiwaichou': '幸町',
+                     'vegasnakakecho': 'ベガス名掛丁'}.get(st.get('store'), 'P’s CUBE')
             rate = f'（{st["rate"]}スロ）' if st.get('rate') else ''
             lines.append(f'この出力の最新日：{place}{rate} {st.get("day", "未確認")}・{st.get("count", "未確認")}台')
     if len(lines)==2:

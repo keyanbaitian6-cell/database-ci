@@ -27,7 +27,7 @@ const MERUHEN_VIEWER_KEYS = ['store', 'kind_code', 'day', 'machine', 'rack', 'ga
 // 貯める項目：閲覧用の項目＋比べるための取得時刻（ジャグラーオンライン）。
 const MERUHEN_STORE_KEYS = [...MERUHEN_VIEWER_KEYS, 'jo_captured_at'];
 const MERUHEN_NUMBERS = ['games', 'bb', 'rb', 'max_hold'];
-const MERUHEN_STORES = ['nagamachiminami', 'saiwaichou'];
+const MERUHEN_STORES = ['nagamachiminami', 'saiwaichou', 'vegasnakakecho'];
 const MERUHEN_SETTINGS = ['4以上', '5以上', '6'];
 // 表示しない機種（core.HIDDEN_MACHINE_WORDS と同じ）。
 const MERUHEN_HIDDEN = {saiwaichou: ['聖闘士星矢海皇覚醒']};
@@ -1027,7 +1027,7 @@ function makeSyncWrite(source, at, records, driveAt) {
 function updateStatusLines(status, {exportedAt,loadedAt,checkedAt} = {}) {
   const value=validateSyncStatus(status);
   const when=s=>ndTime(s) ? new Date(s).toLocaleString('ja-JP') : '未確認';
-  const storeName=s=>({nagamachiminami:'長町南',saiwaichou:'幸町'})[s.store] || `${/^c\d+$/.test(s.store) ? 'P-STATION' : s.store}${s.rate==null ? '' : '（'+s.rate+'スロ）'}`;
+  const storeName=s=>({nagamachiminami:'長町南',saiwaichou:'幸町',vegasnakakecho:'ベガス名掛丁'})[s.store] || `${/^c\d+$/.test(s.store) ? 'P-STATION' : s.store}${s.rate==null ? '' : '（'+s.rate+'スロ）'}`;
   const lines=(value?.writes || []).flatMap(w=>[
     `${({pc:'PC',android:'Android',browser:'iPhone・ブラウザ'})[w.source]}の書き出し：${when(w.at)}／Driveファイルの更新：${when(w.drive_at)}`,
     ...w.stores.map(s=>`この出力の最新日：${storeName(s)} ${s.day}・${s.count}台`)]);

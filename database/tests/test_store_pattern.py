@@ -123,7 +123,7 @@ class StorePatternTest(unittest.TestCase):
                 self.assertIn('11/13（金）', shown, '日ごとの履歴')
                 stores = [w for w in window.winfo_children() for w in w.winfo_children()
                           if str(w.winfo_class()) == 'TCombobox']
-                stores[0].current(2); stores[0].event_generate('<<ComboboxSelected>>')
+                stores[0].current(list(ui.STORES).index(ui.PSCUBE)); stores[0].event_generate('<<ComboboxSelected>>')
                 settle()
                 shown = '\n'.join(texts(window))
                 self.assertIn('P-STATION　11/14（土）', shown)

@@ -35,15 +35,17 @@ from meruhen_bulk_registry import BulkRegistry, EmptyMachineTables
 from pscube_connection import BrowserConnection, install_webview2_handlers, present_connection_failure, reopen_page, retry_target
 from site777_browser import DiagnosticLog
 
-from collector import HEADERS, HEADERS_NO_MAX_HOLD, HOST, parse_table
+from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HOST, parse_table,
+                       store_from_url_parts, store_host, store_kind_code, store_url_path)
 import pachinko
-from core import (EXCLUDED_MACHINE_NOTES, EXCLUDED_MACHINE_WORDS, STORE_NAMES, Store, is_excluded_machine,
-                  normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
-                  graph_done, machine_last_capture, machine_progress, no_hits, stale_capture_cutoff, progress_text, remember_for_undo, undo_last_save)
+from core import (EXCLUDED_MACHINE_NOTES, EXCLUDED_MACHINE_WORDS, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
+                  is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
+                  graph_done, machine_last_capture, machine_progress, no_hits, stale_capture_cutoff, progress_text,
+                  remember_for_undo, undo_last_save)
 
 BROWSER_URLS = {
-    'nagamachiminami': f'https://{HOST}/nagamachiminami/rack_info',
-    'saiwaichou': f'https://{HOST}/saiwaichou/rack_info',
+    shop: f'https://{cfg["host"]}/{cfg["path"]}/rack_info'
+    for shop, cfg in STORE_SITES.items()
 }
 DEFAULT_START = BROWSER_URLS['nagamachiminami']
 
@@ -57,15 +59,14 @@ class GraphExtractionError(ValueError):
 
 
 def is_allowed_url(url):
-    """Only the two target shops' pages -- matches the Android WebView allow-list."""
+    """Only the target shops' pages -- matches the store site allow-list."""
     try:
         parsed = urlparse(url)
     except ValueError:
         return False
-    if parsed.scheme != 'https' or parsed.hostname != HOST:
+    if parsed.scheme != 'https':
         return False
-    location = parsed.path.strip('/').split('/')[0] if parsed.path.strip('/') else ''
-    return location in STORE_NAMES
+    return store_from_url_parts(parsed.hostname, parsed.path) is not None
 
 
 def same_page_url(a, b):
@@ -90,9 +91,8 @@ def page_mismatch(current_url, payload):
     if not current_url or not isinstance(payload, dict):
         return None
     parsed = urlparse(current_url)
-    parts = [p for p in parsed.path.split('/') if p]
-    url_store = parts[0] if parts else None
-    if url_store not in STORE_NAMES:
+    url_store = store_from_url_parts(parsed.hostname, parsed.path)
+    if url_store is None:
         return '対象店舗のページではありません。'
     if payload.get('store') and payload['store'] != url_store:
         return 'ページの店舗と読み取った店舗が違います。保存しませんでした。'
@@ -142,8 +142,8 @@ def build_table_rows(payload):
     """
     location = payload.get('store')
     if location not in STORE_NAMES:
-        raise TableExtractionError('対象外の店舗のページです。長町南店・幸町店の一覧を開いてください。')
-    if str(payload.get('kind_code')) != '21':
+        raise TableExtractionError('対象外の店舗のページです。対象店舗の一覧を開いてください。')
+    if str(payload.get('kind_code')) != store_kind_code(location):
         raise TableExtractionError('対象は1000円46枚スロットのみです。対象の機種別一覧を開いてください。')
     machine = normalize_machine_name(payload.get('machine'))
     if not machine:
@@ -272,8 +272,9 @@ def build_graph_context(payload, store):
     """
     location = payload.get('store')
     if location not in STORE_NAMES:
-        raise GraphExtractionError('対象外の店舗のページです。長町南店・幸町店のグラフを開いてください。')
-    if payload.get('kind_code') not in (None, '', '21', 21):
+        raise GraphExtractionError('対象外の店舗のページです。対象店舗のグラフを開いてください。')
+    expected_kind = store_kind_code(location)
+    if payload.get('kind_code') not in (None, '', expected_kind, int(expected_kind)):
         raise GraphExtractionError('対象は1000円46枚スロットのみです。')
     rack = payload.get('rack')
     if rack is None:
@@ -339,7 +340,25 @@ def build_graph_context(payload, store):
 # Live browser session (needs pywebview + a display; not covered by unittest)
 # ---------------------------------------------------------------------------
 
-READ_DAY_JS = r'''
+DETECT_STORE_JS = (
+    "  const __dbStoreSites = " + json.dumps(STORE_SITES) + ";\n"
+    "  const __dbDetectStore = (host, path) => {\n"
+    "    const first = String(path || '').replace(/^\\/+/, '').split('/')[0] || '';\n"
+    "    if (!first) return null;\n"
+    "    for (const [shop, cfg] of Object.entries(__dbStoreSites)) {\n"
+    "      if (host === cfg.host && first === cfg.path) return shop;\n"
+    "    }\n"
+    "    const knownHosts = new Set(Object.values(__dbStoreSites).map(cfg => cfg.host));\n"
+    "    if (!knownHosts.has(host)) {\n"
+    "      for (const [shop, cfg] of Object.entries(__dbStoreSites)) {\n"
+    "        if (first === cfg.path || first === shop) return shop;\n"
+    "      }\n"
+    "    }\n"
+    "    return null;\n"
+    "  };\n"
+)
+
+READ_DAY_JS = DETECT_STORE_JS + r'''
   const parseDisplayedDay = value => {
     const match = String(value || '').match(/(20\d{2})\s*[\/.年-]\s*(\d{1,2})\s*[\/.月-]\s*(\d{1,2})/);
     return match ? `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}` : null;
@@ -416,8 +435,7 @@ TABLE_EXTRACT_BODY = READ_DAY_JS + r'''
       try { machine = decodeURIComponent(machine); } catch (e) { break; }
     }
     machine = machine.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim();
-    const store = location.pathname.startsWith('/saiwaichou/') ? 'saiwaichou' :
-      location.pathname.startsWith('/nagamachiminami/') ? 'nagamachiminami' : null;
+    const store = __dbDetectStore(location.hostname, location.pathname);
     return JSON.stringify({
       matrix, links, store, machine, target_date: targetDate,
       displayed_day: readDisplayedDay(),
@@ -475,8 +493,7 @@ GRAPH_EXTRACT_BODY = READ_DAY_JS + r'''
     try { machine = decodeURIComponent(machine); } catch (e) { break; }
   }
   machine = machine.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim();
-  const store = location.pathname.startsWith('/saiwaichou/') ? 'saiwaichou' :
-    location.pathname.startsWith('/nagamachiminami/') ? 'nagamachiminami' : null;
+  const store = __dbDetectStore(location.hostname, location.pathname);
   const target_date = readTargetDay();
   let rack_scope = null;
   // GRAPH_EXTRACT_BODY runs by itself in the WebView. It cannot call the
@@ -534,8 +551,10 @@ OVERLAY_JS = (
     "(() => {\n"
     "  if (window.__databaseOverlayInstalled) return;\n"
     "  window.__databaseOverlayInstalled = true;\n"
+    + DETECT_STORE_JS +
     "  const STORE_URLS = " + json.dumps(BROWSER_URLS) + ";\n"
     "  const STORE_LABELS = " + json.dumps(STORE_NAMES) + ";\n"
+    "  const STORE_SHORT_LABELS = " + json.dumps(SHORT_STORE_NAMES) + ";\n"
     # A small draggable card, not a full-width bar -- the site's own per-rack
     # pager ("<279番台 280番台 281番台>") sits near the top of the page, so a
     # bottom-of-screen bar meant a long mouse trip after every "next rack"
@@ -544,14 +563,21 @@ OVERLAY_JS = (
     # keeps the capture buttons next to whatever the user is actually clicking.
     "  const {card, grip, mount, place, getScale} = window.databaseCaptureCard({id:'database-overlay', layout:window.__databaseLayout || {},\n"
     "    save:value => {window.__databaseLayout=value;window.pywebview.api.save_overlay_layout(JSON.stringify(value));}});\n"
-    "  const currentStore = location.pathname.startsWith('/saiwaichou/') ? 'saiwaichou' :\n"
-    "    location.pathname.startsWith('/nagamachiminami/') ? 'nagamachiminami' : null;\n"
-    "  const otherStore = currentStore === 'saiwaichou' ? 'nagamachiminami' : 'saiwaichou';\n"
-    "  const switchBtn = document.createElement('button');\n"
-    "  switchBtn.textContent = STORE_LABELS[otherStore] + 'を開く';\n"
-    "  switchBtn.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#3a4a63;"
+    "  const currentStore = __dbDetectStore(location.hostname, location.pathname);\n"
+    "  const currentStorePath = (__dbStoreSites[currentStore] && __dbStoreSites[currentStore].path) || currentStore || '';\n"
+    "  const currentStoreKind = (__dbStoreSites[currentStore] && __dbStoreSites[currentStore].kind_code) || '21';\n"
+    "  const switchBtn = document.createElement('div');\n"
+    "  switchBtn.style.cssText = 'display:flex;flex-direction:column;gap:4px;width:100%';\n"
+    "  for (const shop of Object.keys(STORE_URLS)) {\n"
+    "    if (shop === currentStore) continue;\n"
+    "    const btn = document.createElement('button');\n"
+    "    btn.type = 'button';\n"
+    "    btn.textContent = (STORE_SHORT_LABELS[shop] || STORE_LABELS[shop] || shop) + 'を開く';\n"
+    "    btn.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#3a4a63;"
     "color:#fff;cursor:pointer;font-size:12px;width:100%';\n"
-    "  switchBtn.onclick = () => { location.href = STORE_URLS[otherStore]; };\n"
+    "    btn.onclick = () => { location.href = STORE_URLS[shop]; };\n"
+    "    switchBtn.append(btn);\n"
+    "  }\n"
     # A person presses this one button on each page.  It chooses only the
     # matching operation for that displayed page (table, graph, or moving
     # from the machine list to the next needed machine); it never captures
@@ -713,7 +739,7 @@ OVERLAY_JS = (
     "    });\n"
     "    // The site's current machine list uses click handlers on table rows,\n"
     "    // not links.  Recreate its own destination from the visible name.\n"
-    "    const kind = new URL(location.href).searchParams.get('kind_code') || '21';\n"
+    "    const kind = new URL(location.href).searchParams.get('kind_code') || currentStoreKind;\n"
     "    return machineRows().map(row => {\n"
     "      const element = row.querySelector('.wrap-machine-name') || row;\n"
     "      const name = (element.textContent || '').replace(/\\s+/g, ' ').trim();\n"
@@ -726,7 +752,7 @@ OVERLAY_JS = (
     "      const rawName = element.textContent || '';\n"
     "      const urlName = /[\\t\\r\\n\\f\\v]/.test(rawName) || !rawName.trim() ? rawName.replace(/[ \\t\\r\\n\\f\\v]+/g, ' ').trim() : rawName;\n"
     "      const encoded = encodeURIComponent(encodeURIComponent(urlName));\n"
-    "      return {name, url: location.origin + '/' + currentStore + '/standlist_slot/?kind_code=' +\n"
+    "      return {name, url: location.origin + '/' + currentStorePath + '/standlist_slot/?kind_code=' +\n"
     "        encodeURIComponent(kind) + '&machine_name=' + encoded,\n"
     "        count: countMatch ? Number(countMatch[1]) : null,\n"
     "        rack_scope: readRackScope(currentStore, day, name), element};\n"
@@ -1106,7 +1132,7 @@ def machine_list_url(location, day, after=None):
     # The site does not keep target_date in this category-list URL, so retain
     # the already validated saved day in a local-only fragment.
     marker = f'&database_after={quote(after, safe="")}' if after else ''
-    return (f'https://{HOST}/{location}/rack_info_kt/?kind_code=21'
+    return (f'https://{store_host(location)}/{store_url_path(location)}/rack_info_kt/?kind_code={store_kind_code(location)}'
             f'#database_next_machine=1&database_day={day}{marker}')
 
 
@@ -1120,8 +1146,12 @@ def empty_table_link(url, store, day):
     if not isinstance(url, str) or not is_allowed_url(url):
         return None
     parsed = urlparse(url)
+    if store_from_url_parts(parsed.hostname, parsed.path) != store:
+        return None
     query = parse_qs(parsed.query, keep_blank_values=True)
-    if (parsed.path.rstrip('/') != f'/{store}/standlist_slot' or query.get('kind_code', ['21']) != ['21']
+    path_seg = parsed.path.strip('/').split('/')[0]
+    expected_kind = store_kind_code(store)
+    if (parsed.path.rstrip('/') != f'/{path_seg}/standlist_slot' or query.get('kind_code', [expected_kind]) != [expected_kind]
             or query.get('target_date', [day]) != [day] or 'rack_no' in query
             or not any(query.get('machine_name', []))):
         return None
@@ -1134,14 +1164,15 @@ def empty_table_link(url, store, day):
     return sha256(canonical.geturl().encode()).hexdigest()
 
 
-# ---- メルヘン2店舗の一括取り込み（2026-11-28 利用者「メルヘン2店舗を一括取り込み」） ----
-# 1回押すと「長町南・上 → 長町南・下 → 長町南・10機種目から → 幸町の同じ3つ」の順に6窓（1店舗3窓）を開き、窓ごとに普段の手順
-# （店の入口 → 1000円46枚スロット〔幸町はハイスロ〕の機種一覧 → 取り込み日を選ぶ → 上から／下から取り込む）を
-# 画面の状態を確かめながら進める。どちらの店も、その機種一覧は rack_info_kt/?kind_code=21。
-# 1店舗3窓（上・下・10機種目から）。2026-11-28 利用者「上から10機種目から取り込むを実装してほしい。つまり一店舗3画面」。
+# ---- メルヘン2店舗・ベガス名掛丁の一括取り込み（2026-11-28 利用者、2026-12-10 ベガス名掛丁3窓を追加） ----
+# メルヘン一括は「長町南・上 → 長町南・下 → 長町南・10機種目から → 幸町の同じ3つ」の6窓（1店舗3窓）。
+# ベガス名掛丁一括は別ボタンで「ベガス名掛丁・上 → 下 → 10機種目から」の3窓を開く。
+# 窓ごとに普段の手順（店の入口 → 対象スロットの機種一覧 → 取り込み日を選ぶ → 上から／下から取り込む）を進める。
 BULK_ORDER = (('nagamachiminami', 'top'), ('nagamachiminami', 'bottom'), ('nagamachiminami', 'tenth'),
               ('saiwaichou', 'top'), ('saiwaichou', 'bottom'), ('saiwaichou', 'tenth'))
-BULK_STORE_LABELS = {'nagamachiminami': '長町南', 'saiwaichou': '幸町'}
+VEGAS_BULK_ORDER = (('vegasnakakecho', 'top'), ('vegasnakakecho', 'bottom'), ('vegasnakakecho', 'tenth'))
+ALL_BULK_ORDER = BULK_ORDER + VEGAS_BULK_ORDER
+BULK_STORE_LABELS = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'vegasnakakecho': 'ベガス名掛丁'}
 BULK_DIRECTION_LABELS = {'top': '上', 'bottom': '下', 'tenth': '10機種目から'}
 BULK_STATE_LABELS = {'preparing': '準備中', 'auth': '人間認証待ち', 'running': '取り込み中',
                      'done': '完了', 'stopped': '中断'}
@@ -1207,24 +1238,25 @@ def read_bulk_status(data_dir, window_id):
 
 
 def machine_list_page(store):
-    """その店の1000円46枚スロット（幸町はハイスロ）の機種一覧。普段の「種別を選ぶ」の行き先と同じページ。"""
-    return f'https://{HOST}/{store}/rack_info_kt/?kind_code=21'
+    """その店の対象スロットの機種一覧。普段の「種別を選ぶ」の行き先と同じページ。"""
+    return f'https://{store_host(store)}/{store_url_path(store)}/rack_info_kt/?kind_code={store_kind_code(store)}'
 
 
 def page_kind(url, store):
     """一括取り込みが見る、いまのページの種類。
-    outside：対象の2店舗の外（認証・同意の画面など）／other_store：もう片方の店／list：その店の機種一覧（kind_code=21）／
+    outside：対象店舗の外（認証・同意の画面など）／other_store：別の対象店舗／list：その店の機種一覧／
     capture：その店の機種の表・台のグラフ（自動取り込みが読むページ）／store_page：その店のそれ以外のページ（入口など）。"""
     if not url or not is_allowed_url(url):
         return 'outside'
     parsed = urlparse(url)
-    if parsed.path.strip('/').split('/')[0] != store:
+    if store_from_url_parts(parsed.hostname, parsed.path) != store:
         return 'other_store'
     path = parsed.path.rstrip('/') + '/'
     kind = parse_qs(parsed.query).get('kind_code', [''])[0]
-    if path.endswith('/rack_info_kt/') and kind == '21':
+    expected_kind = store_kind_code(store)
+    if path.endswith('/rack_info_kt/') and kind == expected_kind:
         return 'list'
-    if kind in ('', '21') and ('/standlist_slot/' in path or '/standgraph/' in path):
+    if kind in ('', expected_kind) and ('/standlist_slot/' in path or '/standgraph/' in path):
         return 'capture'
     return 'store_page'
 
@@ -2342,9 +2374,10 @@ class _Bridge:
                                'message': '店舗・日付を特定できませんでした。1000円46枚スロット／ハイスロの機種一覧を表示してください。'},
                               ensure_ascii=False)
         # 低貸し（kind_code=10・5）の機種一覧では、次の機種を選ばない。表の保存時にも
-        # 21以外は拒否しているが、その前に低貸しの表へ案内してしまっていた。
+        # 対象外は拒否しているが、その前に低貸しの表へ案内してしまっていた。
+        expected_kind = store_kind_code(store_path)
         page_kind = payload.get('kind_code')
-        if page_kind not in (None, '', '21', 21):
+        if page_kind not in (None, '', expected_kind, int(expected_kind)):
             return json.dumps({'url': None, 'reason': 'wrong_kind',
                                'message': '1000円46枚スロット（ハイスロ）の機種一覧で押してください。'
                                           '低貸しの機種は取り込みの対象外です。'},
@@ -2354,12 +2387,12 @@ class _Bridge:
             if not isinstance(value, str) or not is_allowed_url(value):
                 return None
             parsed = urlparse(value)
-            if not parsed.path.startswith(f'/{store_path}/'):
+            if store_from_url_parts(parsed.hostname, parsed.path) != store_path:
                 return None
             # 旧形式のリンクは種別を持たないことがあるので、無いものは通す。
-            # 種別が明示されていて21以外（低貸し）のものだけ除く。
+            # 種別が明示されていて対象外（低貸し）のものだけ除く。
             kind = parse_qs(parsed.query).get('kind_code')
-            return value if kind in (None, ['21']) else None
+            return value if kind in (None, [expected_kind]) else None
 
         # 一覧に機種が出ているのに、すべて対象外（長町南のジャグラーなど）なら、
         # 「読み込み中」ではなく「残りなし」と案内する。
@@ -2369,10 +2402,12 @@ class _Bridge:
                         if isinstance(m, dict) and listed_url(m.get('url'))]
         only_excluded = bool(listed_names) and all(
             is_excluded_machine(store_path, name) for name in listed_names if name)
+        excluded_note = EXCLUDED_MACHINE_NOTES.get(store_path)
+        excluded_suffix = f'（{excluded_note}は対象外）' if excluded_note else ''
         all_done_message = json.dumps({
             'url': None, 'reason': 'all_done',
             'message': ('未取り込みの表はありません。' if self._tables_only else '未取り込みの機種・グラフはありません。')
-                       + f'（{EXCLUDED_MACHINE_NOTES.get(store_path, "データ非公開の機種")}は対象外）'},
+                       + excluded_suffix},
             ensure_ascii=False)
 
         # The category-level list has no date when an import session first
@@ -3163,8 +3198,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     if starter is not None:
         title += f'（{bulk_label(store, bulk["direction"])}）'
         starter.flash = lambda on, title=title: flash_taskbar(title, on)
-        # 6窓がちょうど重ならないよう、何番目かで少しずつずらす（タスクバーの題名でも選べる）。
-        offset = 32 * max(0, min(int(slot), 5))
+        # 窓がちょうど重ならないよう、何番目かで少しずつずらす（タスクバーの題名でも選べる）。
+        offset = 32 * max(0, min(int(slot), 8))
         if placement.get('x') is not None:
             placement['x'] = placement['x'] - offset
             placement['y'] = max(0, placement['y'] - offset)

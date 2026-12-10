@@ -122,9 +122,9 @@ PSCUBE_SYNC_POLL_MS = 120_000
 # Kept only for the Chrome-extension filename format they still describe;
 # no PC-side UI decodes these anymore (see AI_COLLABORATION.md).
 GRAPH_DOWNLOAD_RE = re.compile(
-    r'database-graph-rack-(\d+)-(\d{4}-\d{2}-\d{2})(?:~s(nagamachiminami|saiwaichou))?(?:~m([A-Za-z0-9_-]+)~)?-.+\.png')
+    r'database-graph-rack-(\d+)-(\d{4}-\d{2}-\d{2})(?:~s(nagamachiminami|saiwaichou|vegasnakakecho))?(?:~m([A-Za-z0-9_-]+)~)?-.+\.png')
 LIST_DOWNLOAD_RE = re.compile(
-    r'database-list-(\d{4}-\d{2}-\d{2})(?:~s(nagamachiminami|saiwaichou))?(?:~m([A-Za-z0-9_-]+)~)?-.+\.png')
+    r'database-list-(\d{4}-\d{2}-\d{2})(?:~s(nagamachiminami|saiwaichou|vegasnakakecho))?(?:~m([A-Za-z0-9_-]+)~)?-.+\.png')
 
 
 # HTML変換アプリ（html_converter）の補完用JSONの保存先。保存から3時間は「バックアップを読み込む」がここを開く
@@ -954,6 +954,10 @@ def _main_window():
     bulk_button = ttk.Button(imports, text='メルヘン2店舗を一括取り込み（長町南・幸町 × 上・下・10機種目からの6窓）',
                              command=lambda: open_meruhen_bulk())
     bulk_button.grid(row=2, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(9, 0))
+    # ベガスベガス名掛丁店の一括取り込み（2026-12-10 利用者「別ボタンで3窓」）。
+    vegas_bulk_button = ttk.Button(imports, text='ベガス名掛丁を一括取り込み（上・下・10機種目からの3窓）',
+                                   command=lambda: open_vegas_bulk())
+    vegas_bulk_button.grid(row=3, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(6, 0))
     bulk_rows = ttk.Frame(tab_home)
     bulk_rows.pack(anchor='w', fill='x', pady=(6, 0))
     # よく使うボタン（まとめ・記録・取り消し・パチンコ）を取り込みのすぐ下に。窓が小さいときに見切れても困らない
@@ -1471,6 +1475,8 @@ def _main_window():
         window_id = uuid.uuid4().hex[:12]
         try:
             command = meruhen_browser_command(window_id)
+            if current_location() == 'vegasnakakecho':
+                command = [*command, '--store', 'vegasnakakecho']
             since = datetime.now().astimezone().isoformat(timespec='seconds')
             process = subprocess.Popen(
                 command,
@@ -1502,11 +1508,12 @@ def _main_window():
 
         watch_capture_window(process, 'メルヘン', meruhen_message, after_close=meruhen_forward_note)
 
-    # メルヘン2店舗の一括取り込み（2026-11-28 利用者）。窓（1店舗3窓）の起動・二重起動の防止は meruhen_bulk.BulkLauncher、
+    # メルヘン2店舗・ベガス名掛丁の一括取り込み（2026-11-28 利用者、2026-12-10 ベガス3窓を追加）。
+    # 窓（1店舗3窓）の起動・二重起動の防止は meruhen_bulk.BulkLauncher、
     # 窓の中の段取り（機種一覧→上から／下から取り込む、人間認証での待機と再開）は browser_import.BulkStart。
     # 窓ごとの終了監視は個別の取り込みと共通。バックアップは全保存の終了後に最後の子が一度だけ行う。
     import meruhen_bulk
-    from browser_import import BULK_ORDER
+    from browser_import import BULK_ORDER, VEGAS_BULK_ORDER
     bulk_launcher = meruhen_bulk.BulkLauncher(
         DATA_DIR, lambda window_id: meruhen_browser_command(window_id),
         lambda command: subprocess.Popen(command, cwd=str(ROOT)))
@@ -1532,7 +1539,8 @@ def _main_window():
             import browser_import
             window.finished = browser_import.take_finished_message(DATA_DIR, window.window_id)
             return window.finished
-        watch_capture_window(window.process, f'メルヘン（{window.label}）', take, bulk_window=window)
+        title = window.label if window.store == 'vegasnakakecho' else f'メルヘン（{window.label}）'
+        watch_capture_window(window.process, title, take, bulk_window=window)
 
     def open_meruhen_bulk():
         nonlocal bulk_starting
@@ -1580,6 +1588,56 @@ def _main_window():
                     bulk_starting = False
                     if not daily_closing[0]:
                         bulk_button.state(['!disabled'])
+
+        open_next()
+
+    def open_vegas_bulk():
+        nonlocal bulk_starting
+        if bulk_starting or daily_closing[0]:
+            return
+        bulk_starting = True
+        bulk_button.state(['disabled'])
+        vegas_bulk_button.state(['disabled'])
+        bulk_slots[0] = bulk_launcher.launch_slots(VEGAS_BULK_ORDER)
+        slots = enumerate(bulk_slots[0], 1)
+
+        def open_next():
+            nonlocal bulk_starting
+            bulk_launch_timer[0] = None
+            scheduled = False
+            try:
+                if daily_closing[0]:
+                    tell('本体を閉じるため、一括取り込みの残りの起動を中止しました。\n')
+                    return
+                for number, (window, label, error) in slots:
+                    if window is not None:
+                        watch_bulk_window(window)
+                        tell(f'{label}の取り込み窓を開きました（{window.day}）。\n')
+                        refresh_bulk_rows()
+                    elif error is not None:
+                        tell(f'{label}の窓を開けませんでした：{error}\n')
+                        refresh_bulk_rows()
+                        continue  # 起動できなかった枠の後には待ち時間を足さない
+                    else:
+                        tell(f'同じ店・日・向きの窓が起動済みのため省略しました：{label}\n')
+                        continue
+                    if number < len(VEGAS_BULK_ORDER):
+                        bulk_launch_timer[0] = root.after(meruhen_bulk.LAUNCH_INTERVAL_MS, open_next)
+                        scheduled = True
+                        return
+            except meruhen_bulk.LeftoverWindows as exc:
+                tell(f'{exc}\n')
+            except (OSError, sqlite3.Error) as exc:
+                tell(f'一括取り込みの起動を続けられませんでした：{exc}\n')
+            finally:
+                if not scheduled:
+                    if bulk_slots[0] is not None:
+                        bulk_slots[0].close()
+                        bulk_slots[0] = None
+                    bulk_starting = False
+                    if not daily_closing[0]:
+                        bulk_button.state(['!disabled'])
+                        vegas_bulk_button.state(['!disabled'])
 
         open_next()
 
