@@ -1992,3 +1992,49 @@
   - #15：選択肢A。古い形式の状況文から、決めた頭の文字（`ベガス名掛丁：`・`vegasnakakecho：`）と、読み飛ばした知らない店の `store：` で始まる節だけを外す。全店共通の文は残す。
 - 回帰の条件：既存3店の groups・models・methods・start・adoption:{回}・方式の版・28日切り戻しを変えない。名掛丁の開始日・判定キー・有意水準 0.05/[e(e+1)]/3 を保つ。イベント学習・前向き検証・固定係数・BLIND/BLEND の対象は変えない。23:30 を過ぎた対象日の予測は作らない。
 - ファイルの分け方：`database/` の PC 側（`daily_learning_runtime.py`・`app.py`・`browser_import.py` など）と `database/tests/`・`test_vegas_nakakecho.mjs` は Claude だけ。`database_android/lib/`・`share_viewer/`・`daily_learning_projection.js`・閲覧用 `.gs`・`test_daily_learning*.mjs`・`daily_learning_vegas_test.dart` は Gemini だけ。閲覧用スクリプト2本の貼り替えと公開は、Gemini の直しを取り込んだあとに Claude がまとめて行う（貼り替えはそのとき利用者に確認）。
+
+### 2026-12-11 Gemini（Antigravity・クラウド）：名掛丁レビュー指摘の閲覧側修正（#1・#12・#13・#11・#14・#15）
+
+- 依頼：上の「2026-12-11 Claude（Opus 5.5）：名掛丁のレビュー15件（Codex）の再確認・担当分け・利用者の決定」に基づき、Gemini 担当分（#1・#12・#13・#11・#14・#15 の閲覧ページ・共有カレンダー・閲覧用 Google スクリプト側）を実装・検証し、一時ブランチへ引き渡す。
+- 基準コミット：`6ec2370`（`imakurudev-eng/database` `main`）。作業・送信ブランチ：`cloud/20261211-vegas-review-viewer`（`main` へ直接 push・PR 作成はしていない）。実装コミット：`f2db2c2`。
+- 触っていない範囲：`database/` 配下すべて・`database_android/tool/test_vegas_nakakecho.mjs`（Claude 並行作業領域）、`database_android/pubspec.lock`（検証時のみ一時 `flutter pub get`・`assets/database_seed.json` 仮配置し、コミット前に元へ戻した）。対象サイトへ未接続、`journal.sqlite3` の `outcomes`・`decisions` は開いていない。
+- 変更ファイル（10変更＋1新規）と方針：
+  - **#1（iPhone 閲覧ページの普段の入口で名掛丁の候補が出ない）**：
+    - `database_android/lib/viewer_main.dart`：店の画面の「日次学習・採用中の候補」ボタンは `load:` を渡したまま（消すと `daily_learning_page.dart:354` で Android 用の設定歯車が出る）にし、共通の `pickDailyDocument(() => _fetchShared(url, 'daily-learning-v2'), () => _fetchShared(url, 'daily-learning'))` を通すよう修正。テスト用に省略可能な `initialRemote`・`fetchShared` 引数を追加（本番既定 `null` で無影響）。`daily_learning_transport_web.dart` の `fetchSharedEvents` リテラル2か所は `test_daily_learning.mjs:192-194` の検査互換のため維持。
+    - `database_android/test/daily_learning_vegas_test.dart`：`ViewerHome` の実際のボタン押下から、更新済みスクリプトで要求 `['daily-learning-v2']`・名掛丁 `525番` 表示・歯車非表示、古いスクリプトで要求 `['daily-learning-v2', 'daily-learning']`・長町南 `101番` 表示・歯車非表示を確認する Widget 試験2件を追加。
+    - `database_android/tool/test_viewer_daily_learning_browser.mjs`（新規）：ビルドした `build/web`（`VIEWER_WEB_ROOT`）を Playwright で開き、`daily_learning_projection.js` の実射影関数を通した応答で、実ボタン押下から v2 優先（名掛丁 `525番`・全角機種名）・旧スクリプト戻り（長町南 `101番`）・歯車非表示を検証。
+  - **#12（v2 の返事を表示側と同じ検査に通す・選択肢A）**：
+    - `database_android/lib/daily_learning_fallback.dart`・`database_android/lib/daily_learning_page.dart`：Flutter 非依存の `dailyStoreNames` と `parseDailyLearning` を `daily_learning_fallback.dart` へ移して `daily_learning_page.dart` から `export` し循環 import を回避。`pickDailyDocument` が `parseDailyLearning(text)` を通し、不合格（エラー応答・空文字・非 JSON・`version: 2`・`days`/`status`/`updated_at` 欠損・組の不正）は今までの読み方へ戻り、正常な `days: []` は戻らないようにした。
+    - `share_viewer/daily_learning.mjs`：Dart の `parseDailyLearning` と同水準の `validateDailyLearning`（`g.store` は空でない文字列まで）を追加し、`loadDailyLearning` と `dailyView` の両方で使用。不合格の v2 は `?file=daily-learning` へ戻り、正常な `days: []` は戻らない。
+    - 既存の簡易ダミー（`daily_learning_vegas_test.dart:43`・`test_daily_learning.mjs:217-225`）を正常な fixture へ修正し、Dart・JS 両方に全ケースの回帰試験を追加。
+  - **#13（日次学習の対象店が無い共有ページ・案1）**：
+    - `share_viewer/daily_learning.mjs`：`openDailyLearning` で `load()` の前に `validStores` を判定し、0 件なら `load()`・`loadExtra()` を呼ばずに「この共有ページには日次学習の対象店舗がありません。」を表示して止める。対象店があるときは `validStores` のみを選択肢にし、`Object.keys(DAILY_STORE_NAMES)` への逃げ道を削除。ボタン（`share_viewer/app.mjs`）は残した。
+    - `database_android/tool/test_daily_learning.mjs`（5スロのみ／幸町＋5スロ）と `database_android/tool/test_daily_learning_browser.mjs`（5スロのみの共有ページ実ブラウザ試験）を追加。
+  - **#11（案1・選択肢A）・#14（選択肢A）・#15（選択肢A）**：
+    - `database_android/tool/daily_learning_projection.js`：
+      - #11：組がオブジェクトでない・`store` が空でない文字列でないときはエラー。許可リスト（古い読み方は旧3店、v2 は4店）外の店の組は中身を見ずに読み飛ばし、許可リスト内の組は従来どおり厳密検査。
+      - #14：外す前は暴走防止の上限 1,200 組（`DAILY_LEARNING_MAX_RAW_GROUPS`）、許可リストで外したあとに 400 組（`DAILY_LEARNING_MAX_GROUPS`）を検査。4 MiB 上限は維持。
+      - #15：`filterDailyStatus` を追加し、古い形式は `ベガス名掛丁：`・`vegasnakakecho：` と読み飛ばした未知店舗の `store：` 節だけを外し（全部外れたら `''`）、v2 は名掛丁の節を残して未知店舗の節だけを外す。同期失敗・全体エラーなど全店共通の文は残す。
+    - `node database_android/tool/build_daily_learning.mjs` で閲覧用 `.gs` 2本を再生成し、`build_daily_learning.mjs --check`・`build_event_history_share.mjs --check`・`build_event_candidates.mjs --check` を確認。改行そろえ SHA-256 先頭12文字：`viewer_drive_script.gs`=`0c546c4325a9`、`viewer_drive_script_readonly.gs`=`e31a53c7b017`。
+    - `database_android/tool/test_daily_learning.mjs`：`210-213` 行を新仕様へ更新し、#11（4店＋知らない5店目・壊れた組）・#14（旧店1＋名掛丁400／旧店1＋未知店400／1,201組）・#15（節の除外・旧3店分類への適合・空文字）を追加。
+- 確認の表（クラウド VM：Flutter 3.50.0、Node 22、Playwright＋`/usr/bin/google-chrome`）：
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| #1 iPhone 閲覧ページの普段の入口で v2→今までの順・名掛丁表示・歯車非表示 | 済（試験・実ビルドブラウザ） | `flutter test --no-pub test/daily_learning_vegas_test.dart` 5件 OK、`test_daily_learning.mjs`（`daily-learning-v2` 疎通）、`flutter build web` → `stage_viewer.py` → `test_viewer_daily_learning_browser.mjs` 1件 OK |
+| #12 表示側と同じ検査に通し、不合格は戻り・`days: []` は戻らない（Dart・JS） | 済（試験） | `daily_learning_vegas_test.dart`・`test_daily_learning.mjs`（エラー応答・空文字・非 JSON・`version: 2`・各項目欠損・組不正・`days: []`） |
+| #13 対象店が無い共有ページ（5スロのみ）は `load` を呼ばず案内のみ、対象店ありはその店だけ | 済（試験・実ブラウザ） | `test_daily_learning.mjs`（5スロのみ・幸町＋5スロ）、`test_daily_learning_browser.mjs`（`SHARE_WEB_ROOT` ステージ含む 1件 OK） |
+| #11・#14・#15 閲覧用スクリプト射影と `.gs` 2本再生成・整合 | 済（試験） | `build_daily_learning.mjs --check`・`build_event_history_share.mjs --check`・`build_event_candidates.mjs --check` OK、`test_daily_learning.mjs` 13件・`test_viewer_drive_script*.mjs` 26件・`test_event_candidates.mjs` 9件・`test_share_viewer.mjs` 46件＝計 94件 OK |
+| 既存3店の表示・共有カレンダー・閲覧ページの回帰なし | 済（試験） | `flutter analyze --no-pub --no-fatal-infos` エラー/警告 0件（SDK 3.50.0 の info のみ）、`flutter test --no-pub -j 4` 972件 OK、`test_vegas_nakakecho.mjs` 5件・`test_share_viewer_browser.mjs` 1件・`test_viewer_built_drive.mjs` 1件・`test_viewer_shared_calendar_browser.mjs` 1件 OK |
+| CI 版 Flutter 3.47.1（`--enforce-lockfile`）と全体ゲート | 未確認 | クラウド VM は Flutter 3.50.0。PC 側で `main` マージ後に `check_before_build.sh` を実行 |
+| Google スクリプト2本の貼り替え・Web 公開・実機確認 | 未実施・未確認 | クラウド作業のため未実施。PC 側で Claude が取り込み後に利用者の許可を得て実施（APK は指示待ちで未作成） |
+
+- 配布・反映状態：
+  - ソース push：`imakurudev-eng/database` の `cloud/20261211-vegas-review-viewer` のみ（`main` 未変更）。
+  - Web 公開：`database-viewer`・`database-share` とも未公開。
+  - Google スクリプト：`viewer_drive_script.gs`（sha12 `0c546c4325a9`）・`viewer_drive_script_readonly.gs`（sha12 `e31a53c7b017`）とも未貼り替え。
+  - Android APK：未更新（利用者の指示待ち）。
+- PC 側引き継ぎ手順：
+  1. `git fetch origin cloud/20261211-vegas-review-viewer` で取得し、Claude の PC 側修正と合わせて `main` へ取り込む（ファイル重複なし）。
+  2. PC 側で `bash database_android/tool/check_before_build.sh`（Flutter 3.47.1 `--enforce-lockfile`・新設 `test_viewer_daily_learning_browser.mjs` 含む全体ゲート）を実行し `ALL PASSED` を確認する。
+  3. 利用者の許可を得て閲覧用 Apps Script 2本を貼り替え（新バージョンデプロイ、手順は `GOOGLE_SCRIPTS.md`）、`stage_viewer.py`・`stage_share_viewer.py` で `database-viewer`・`database-share` を公開し、`python tools/push_ci.py` で正本 `main` へ1回で送信して一時ブランチを削除する。
