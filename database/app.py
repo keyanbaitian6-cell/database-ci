@@ -1025,7 +1025,8 @@ def _main_window():
             if not closing[0]:
                 # 取り込み中の店は計算し直さない（2026-12-05 レビュー①。途中のデータで候補を作らない）。
                 try:
-                    capturing = open_sources()
+                    from daily_learning_runtime import skip_as_sources
+                    capturing = skip_as_sources(open_sources())  # イベント別候補は原本の単位で待つ（レビュー#3）
                 except Exception:  # noqa: BLE001 - 判定できなければ両方を取り込み中として前回分を残す
                     capturing = ('meruhen', 'pscube')
 
@@ -1182,19 +1183,30 @@ def _main_window():
         """取り込み窓が開いているか（起動時確認は実プロセスの生存、終了判定は未処理窓の有無）。"""
         return capture_tracker.has_open(source) or (source in (None, 'meruhen') and bulk_capture_pending())
 
+    def meruhen_held():
+        """メルヘンの原本に、これから書き込み得る窓の店（2026-12-11 利用者の決定〔レビュー#3 案A〕）。
+
+        書き込み先の店が分かる窓（一括の窓）だけなら、その店の集まりを返す（名掛丁の窓が23:30を過ぎて開いていても、
+        長町南・幸町の予測は先に保存する）。単独の窓・起動予約・台帳が読めない・店の分からない窓があるときは
+        {'meruhen'}（今までどおりメルヘンの原本の店を全部待つ）。"""
+        if bulk_starting or capture_tracker.has_open('meruhen', include_bulk=False):
+            return {'meruhen'}
+        # 一括の窓は台帳で数える（親の画面に後処理待ちで残った窓では待たない。前からの決まり）
+        try:
+            live = bulk_launcher.registry.active_capture_stores()
+        except (OSError, sqlite3.Error) as error:
+            error_log.record(DATA_DIR, 'meruhen.bulk.pending', error)
+            return {'meruhen'}
+        from daily_learning_runtime import SOURCES
+        if live is None or any(SOURCES.get(store) != 'meruhen' for store in live):
+            return {'meruhen'}
+        return set(live)
+
     def open_sources(*, exclude=None):
-        """日次学習では、今後も保存し得る原本だけを待つ。"""
+        """日次学習では、今後も保存し得る原本（または店）だけを待つ。メルヘンは、店の分かる窓ならその店だけ（meruhen_held）。"""
         sources = []
         if exclude != 'meruhen':
-            active = bulk_starting or capture_tracker.has_open('meruhen', include_bulk=False)
-            if not active:
-                try:
-                    active = bulk_launcher.registry.has_active_capture()
-                except (OSError, sqlite3.Error) as error:
-                    error_log.record(DATA_DIR, 'meruhen.bulk.pending', error)
-                    active = True
-            if active:
-                sources.append('meruhen')
+            sources.extend(sorted(meruhen_held()))
         if exclude != 'pscube' and capture_open('pscube'):
             sources.append('pscube')
         return tuple(sources)
@@ -1204,7 +1216,9 @@ def _main_window():
         """自動取り込みが全部終わると取り込み窓は自分で閉じる（2026-10-30、サイトへの接続を止めるため）。
         窓が開いている間に poll_notice が文を返せばログ欄へ出す（最小化中の待機知らせ等、2026-11-23）。
         窓のプロセスが終わったら、その結果をログ欄に出す。自動で閉じたとき（結果の文がある）は after_auto も呼ぶ。"""
-        entry = capture_tracker.add(process, label, bulk=bulk_window is not None)
+        entry = capture_tracker.add(process, label, bulk=bulk_window is not None,
+                                    source='meruhen' if bulk_window is not None else None,
+                                    store=getattr(bulk_window, 'store', None))
         source = entry['source']
 
         def check():
@@ -2526,7 +2540,8 @@ def _main_window():
                     # 日次学習で待った（取り込み中の）原本の店は計算し直さず、前回の候補を残す（2026-12-05 レビュー①）。
                     try:
                         import event_candidates
-                        event_candidates.run(self.data_dir, sync=True, skip_sources=current_skip)
+                        from daily_learning_runtime import skip_as_sources
+                        event_candidates.run(self.data_dir, sync=True, skip_sources=skip_as_sources(current_skip))
                     except Exception as error:  # noqa: BLE001 - イベント別候補の失敗で日次学習を止めない
                         import error_log
                         error_log.note(self.data_dir, 'event-candidates', f'{type(error).__name__}: {error}')

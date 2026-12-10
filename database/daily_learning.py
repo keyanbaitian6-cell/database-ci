@@ -701,8 +701,13 @@ class Journal:
     def state(self, key, body):
         self.db.execute('INSERT INTO state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET body=excluded.body', (key, encoded(body)))
 
-    def freeze(self, target, prediction, inputs, now, store=None):
+    def freeze(self, target, prediction, inputs, now, store=None, start=None):
         """事前予測を1回だけ固定する。inputs は {名前: 行の一覧}（一覧だけなら 'rows'）。
+
+        start=(state の鍵, その鍵を使う店の一覧) を渡すと、その鍵がまだ無いとき、同じ取引で開始日を置く
+        （2026-12-11 レビュー#10。前は予測と開始日を別の取引で書き、間で落ちると次の日が開始日になった）。開始日は、
+        その店の一覧の予測でいちばん古い対象日（前に落ちて開始日だけが無い場合も、最初の保存日に戻る）。
+        店の一覧に None を入れると、店のない古い鍵（'YYYY-MM-DD'）も数える。
 
         入力は「店舗×日」の塊ごとに指紋を付けて保存し、同じ塊は2回保存しない（2026-11-12。以前は
         210日分を毎晩まるごと保存し、1晩で約132MB増えていた）。予測には塊の指紋の一覧を持たせる。"""
@@ -732,6 +737,12 @@ class Journal:
             prediction = {**prediction, 'target': target, 'saved_at': now.isoformat(), 'inputs': manifest,
                           'input_sha256': digest(manifest), 'version': VERSION}
             self.append('predictions', key, prediction)
+            if start is not None:
+                state_key, stores = start
+                if not self.has('state', state_key):
+                    targets = [k[:10] for (k,) in self.db.execute('SELECT key FROM predictions')
+                               if (k.split('|', 1)[1] if '|' in k else None) in stores]
+                    self.state(state_key, min(targets + [target]))
         return True
 
     def input_rows(self, prediction, name='rows'):

@@ -385,7 +385,9 @@ class TestEventCandidatesReview20261205(unittest.TestCase):
     def test_app_passes_capturing_sources_and_retries_candidate_sync(self):
         # ①⑦ PCアプリが取り込み中の原本を渡し、候補だけの同期失敗もやり直すこと。
         text = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
-        self.assertIn('event_candidates.run(self.data_dir, sync=True, skip_sources=current_skip)', text)
+        # 日次学習は店の単位で待つことがあるが、イベント別候補は原本の単位で待つ（2026-12-11 レビュー#3）
+        self.assertIn('event_candidates.run(self.data_dir, sync=True, skip_sources=skip_as_sources(current_skip))', text)
+        self.assertIn('capturing = skip_as_sources(open_sources())', text)
         self.assertIn('event_candidates.run(DATA_DIR, sync=True, skip_sources=capturing)', text)
         self.assertIn('event_candidates.needs_sync(DATA_DIR)', text)
 

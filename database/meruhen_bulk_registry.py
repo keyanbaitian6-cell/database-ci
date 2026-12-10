@@ -198,6 +198,19 @@ class BulkRegistry:
                                  WHERE b.window_id IS NULL''')
             return any(Registration(*row).poll() is None for row in rows)
 
+    def active_capture_stores(self):
+        """保存を終える前の窓が実際に動いている店（2026-12-11 レビュー#3）。起動予約が残っていれば、どの店の窓が
+        開くか分からないので None（呼ぶ側はメルヘンの原本の店を全部待つ）。"""
+        if not self.path.exists():
+            return set()
+        with self._transaction() as db:
+            for pid, birth in db.execute('SELECT pid, birth FROM launchers'):
+                if birth is not None and process_birth(pid) == birth:
+                    return None
+            rows = db.execute('''SELECT w.* FROM windows w LEFT JOIN backup_ready b USING(window_id)
+                                 WHERE b.window_id IS NULL''')
+            return {entry.store for entry in map(lambda row: Registration(*row), rows) if entry.poll() is None}
+
     def finish(self, window_id):
         """終了を受け取れたかと、ほかに終了処理待ちの窓があるかを同じ取引で返す。"""
         with self._transaction() as db:

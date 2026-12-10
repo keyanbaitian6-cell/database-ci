@@ -159,7 +159,34 @@ def clear_failed_mark(last, status):
     return (last[0], {k: v for k, v in last[1].items() if k not in failed})
 
 
-SOURCE_NAMES = {'meruhen': 'メルヘン（長町南・幸町）', 'pscube': 'P-STATION'}
+SOURCE_NAMES = {'meruhen': 'メルヘン（長町南・幸町・ベガス名掛丁）', 'pscube': 'P-STATION'}
+
+
+def split_skip(skip):
+    """待つものを、原本（'meruhen'・'pscube'）と店に分ける（2026-12-11 レビュー#3 案A）。
+
+    PCアプリは、書き込み先の店が分かる窓（メルヘンの一括の窓）だけなら店の名前を、分からなければ原本の名前を渡す。"""
+    items = set(skip or ())
+    return {x for x in items if x in DB_FILES}, {x for x in items if x in SOURCES}
+
+
+def skip_as_sources(skip):
+    """店の名前を原本の名前に直す。イベント別候補は今までどおり原本の単位で待つ（レビュー#3）。"""
+    sources, stores = split_skip(skip)
+    return tuple(sorted(sources | {SOURCES[s] for s in stores}))
+
+
+def held_store(store, skip):
+    """その店を、取り込み中として待つか。"""
+    sources, stores = split_skip(skip)
+    return SOURCES[store] in sources or store in stores
+
+
+def partly_held(skip):
+    """店の単位で待っている原本（原本全体は待っていない）。この原本の書き込みは待っている店の窓のものなので、
+    ほかの店は書き込み後の2分を待たない。同じ原本で、待っている店が変わったら判定し直す。"""
+    sources, stores = split_skip(skip)
+    return {SOURCES[s] for s in stores} - sources
 
 
 def run_due(data_dir, now, last=None, *, on_close=False, quiet=QUIET_SECONDS, skip_sources=(), reasons=None):
@@ -183,13 +210,20 @@ def run_due(data_dir, now, last=None, *, on_close=False, quiet=QUIET_SECONDS, sk
         because('全店の予測は保存済み')
         return False, last
     skip = set(skip_sources or ())
-    active_stores = [s for s in stores if SOURCES[s] not in skip]
+    active_stores = [s for s in stores if not held_store(s, skip)]
     if not active_stores:
         because('残りの店は取り込み画面が開いている間は待つ')
         return False, last
+    partial = partly_held(skip)
+    _, held = split_skip(skip)
     stamps, latest = {}, {}
     for source in sorted({SOURCES[s] for s in active_stores}):
         stamps[source], latest[source] = _source_stamp(data_dir, source, target)
+        if source in partial:
+            # 待っている店の窓が書いている間は、更新時刻では判定しない（毎分読み直さない）。待っている店が変わったら
+            # （その窓が閉じたら）原本の更新時刻が同じでも判定し直す（レビュー#3）。
+            stamps[source] = ('店の窓を待つ', tuple(sorted(s for s in held if SOURCES[s] == source)))
+            latest[source] = None
     failed = _failed_sources(data_dir, target, active_stores)
     before = {k: v for k, v in (last[1] if last and last[0] == target else {}).items() if k not in failed}
     now_ts = jst(now).timestamp()
@@ -832,6 +866,13 @@ def pending_outcomes(journal, first, last, store=None):
     return any(store is None or store_of(k) == store for (k,) in keys)
 
 
+def pending_stores(journal, first, last):
+    """期間内で、まだ結果を記録していない予測の店（店のない古い鍵は None）。本文は読まない。"""
+    keys = journal.db.execute('SELECT key FROM predictions WHERE key>=? AND key<=? AND key NOT IN (SELECT key FROM outcomes)',
+                              (first, last + '~'))
+    return {store_of(k) for (k,) in keys}
+
+
 def store_days(journal, store, first, last, *, exclude_groups=()):
     """期間内のその店舗の日ごとの比較（daily_learning.store_day）。方式の版も付ける。"""
     excluded = set(exclude_groups)
@@ -886,11 +927,22 @@ def decisions(journal, today):
     """期間終了後に1度だけ、店舗ごとに検定する。処理の再実行で判定回数を増やさない。
 
     2026-11-12（結果を見る前）：機種ごと84組で有意水準を分けると16週中15週の勝ち越しが要り、
-    実際の差があってもほぼ採用されなかったので、採用・切り戻しを店舗単位にした（DAILY_LEARNING.md）。"""
-    _adoptions(journal, today, journal.get('state', 'start'), FIRST_STORES, 'adoption:')
-    for later in LATER_STORES:
-        _adoptions(journal, today, journal.get('state', start_key(later)), (later,), f'adoption:{later}:')
-    _rollbacks(journal, today)
+    実際の差があってもほぼ採用されなかったので、採用・切り戻しを店舗単位にした（DAILY_LEARNING.md）。
+
+    2026-12-11 レビュー#9：最初の3店の採用判定・あとから加えた店の採用判定・切り戻しを別々に動かす。どれかで失敗しても
+    残りは続け、最初の失敗をあとで上げる（名掛丁の判定の失敗で、既存店の28日の切り戻しを止めない）。"""
+    steps = [lambda: _adoptions(journal, today, journal.get('state', 'start'), FIRST_STORES, 'adoption:')]
+    steps += [lambda later=later: _adoptions(journal, today, journal.get('state', start_key(later)), (later,),
+                                             f'adoption:{later}:') for later in LATER_STORES]
+    steps.append(lambda: _rollbacks(journal, today))
+    failure = None
+    for step in steps:
+        try:
+            step()
+        except Exception as error:     # noqa: BLE001 - 1つの失敗でほかの判定を止めない
+            failure = failure or error
+    if failure is not None:
+        raise failure
 
 
 def _adoptions(journal, today, start, stores, prefix):
@@ -911,7 +963,10 @@ def _adoptions(journal, today, start, stores, prefix):
             continue
         # 判定は1回きりなので、期間内の予測の結果がそろうまで待つ（2026-11-12。原本を読めなかった晩に、
         # 記録前の日を欠いたまま判定を確定させない）。後の期間も順番を守って待つ。
-        if any(pending_outcomes(journal, first, last, store) for store in stores):
+        # 最初の3店は、店のない古い鍵（'YYYY-MM-DD'。3店まとめての予測）の結果も待つ（名掛丁を足す前と同じ。
+        # 2026-12-11 レビュー#8）。あとから加えた店は自店の鍵だけを待つ（互いの未記録を待たない）。
+        waits = set(stores) | ({None} if tuple(stores) == FIRST_STORES else set())
+        if any(store in waits for store in pending_stores(journal, first, last)):
             break
         alpha = .05 / (epoch * (epoch + 1) * STORE_COUNT)
         results = {}
@@ -1026,15 +1081,37 @@ def checkup(journal, now, nights=CHECKUP_NIGHTS):
     return {'nights': nights, 'latest': latest, 'stores': stores}
 
 
+# 書き出す日数と大きさの上限。閲覧用のGoogleスクリプト（daily_learning_projection.js）と配布済みのAndroidアプリ
+# （daily_learning_transport_io.dart）は、4MiBを超える daily-learning.json を読まない（2026-12-11 レビュー#14）。
+EXPORT_DAYS = 31
+EXPORT_MAX_BYTES = 4_000_000
+
+
+def export_keys(journal, days=EXPORT_DAYS):
+    """書き出す予測のキー。新しい対象日を最大 days 日選び、その日の予測をすべて返す（2026-12-11 レビュー#2）。
+
+    前は「キーの新しい順に93件」だったので、4店になると約23日分に減り、最古の日は一部の店だけになった。
+    1日の中は、最初の3店（新しい順。前と同じ並び）→ あとから加えた店の順。日の保存時刻などは最初に読んだ予測から取るので、
+    既存の3店の表示は名掛丁を足す前と同じになる。店のない古いキー（'YYYY-MM-DD'）もその日に入る。"""
+    chosen = [d for (d,) in journal.db.execute(
+        'SELECT DISTINCT substr(key, 1, 10) FROM predictions ORDER BY 1 DESC LIMIT ?', (days,))]
+    if not chosen:
+        return []
+    keys = [k for (k,) in journal.db.execute('SELECT key FROM predictions WHERE substr(key, 1, 10) >= ?', (chosen[-1],))]
+    keys.sort(reverse=True)
+    keys.sort(key=lambda k: (k[:10], store_of(k) not in LATER_STORES), reverse=True)
+    chosen = set(chosen)
+    return [k for k in keys if k[:10] in chosen]
+
+
 def export(journal, data_dir, status, now, sync_dir=None):
-    targets =[k for (k,) in journal.db.execute('SELECT key FROM predictions ORDER BY key DESC LIMIT 93')]
     by_day = {}
-    for target in targets:
+    for target in export_keys(journal):
         p = journal.get('predictions', target)
         day = by_day.setdefault(p['target'], {k: p[k] for k in ('target', 'input_day', 'saved_at', 'version')} | {'groups': []})
         day['groups'].extend([{k: g[k] for k in ('store', 'name', 'active', 'status', 'selected', 'current', 'learned')} |
                               {'saved_at': p['saved_at']} for g in p['groups']])
-    days = [by_day[d] for d in sorted(by_day, reverse=True)[:31]]
+    days = [by_day[d] for d in sorted(by_day, reverse=True)[:EXPORT_DAYS]]
     document = dict(format='daily-learning', version=1, updated_at=jst(now).isoformat(),
                     status=status, days=days,
                     improvement='幸町（通常機種）・P-STATIONは完全盲検の過去検証に基づき先行採用（28日自動切り戻し監視中）。幸町バラエティと長町南は将来成績で確認するまで改善未確認。ベガス名掛丁は2026-12-11から学習を始め、データがたまるまで従来方式')
@@ -1043,6 +1120,14 @@ def export(journal, data_dir, status, now, sync_dir=None):
         document['checkup'] = checkup(journal, now)
     except Exception as error:     # noqa: BLE001 - 点検の失敗で予測の表示を止めない
         document['checkup_error'] = f'{type(error).__name__}: {error}'[:200]
+    # 4MiBを超えると閲覧ページ・Androidで1日も見られなくなるので、古い日から省いて収める（最新の1日は必ず残す。
+    # 2026-12-11 利用者の決定〔レビュー#14 選択肢A〕）。省いた日数は状況の文に残す。
+    dropped = 0
+    while len(document['days']) > 1 and len(encoded(document).encode('utf-8')) > EXPORT_MAX_BYTES:
+        document['days'].pop()
+        dropped += 1
+    if dropped:
+        document['status'] += f'／閲覧用の大きさの上限を超えたため、古い{dropped}日分を書き出しから省きました'
     if sync_dir is not None:
         # 同期先に書けなくても、PCの表示は更新する（どちらで止まったかを状態の文に残す）。
         try:
@@ -1127,11 +1212,15 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
         writing = set()
         if quiet > 0:
             now_ts = now.timestamp()
-            for source in sorted({SOURCES[s] for s in STORES if s not in saved and SOURCES[s] not in open_skip}):
+            # 店の単位で待っている原本は、その店の窓が書いているので、ほかの店は書き込み後の2分を待たない（レビュー#3）。
+            for source in sorted({SOURCES[s] for s in STORES if s not in saved and not held_store(s, open_skip)}
+                                 - partly_held(open_skip)):
                 _, latest = _source_stamp(data_dir, source, target)
                 if latest is not None and now_ts - latest < quiet:
                     writing.add(source)
-        blocked = writing | open_skip
+
+        def blocked(store):
+            return SOURCES[store] in writing or held_store(store, open_skip)
         due = due_outcomes(journal, today)
         prediction_start = shift(target, -PREDICTION_INPUT_DAYS)
         older_days = defaultdict(set)
@@ -1140,10 +1229,10 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                 source = SOURCES.get(store_of(key))
                 for needed in (source,) if source else DB_FILES:
                     older_days[needed].add(key[:10])
-        wanted = {s for s in STORES if s not in saved and SOURCES[s] not in blocked}
-        wanted |= {store_of(k) for k in due if store_of(k) in STORES and SOURCES[store_of(k)] not in blocked}
+        wanted = {s for s in STORES if s not in saved and not blocked(s)}
+        wanted |= {store_of(k) for k in due if store_of(k) in STORES and not blocked(store_of(k))}
         if any(store_of(k) not in STORES for k in due):
-            wanted |= {s for s in STORES if SOURCES[s] not in blocked}
+            wanted |= {s for s in STORES if not blocked(s)}
         loaded, failed, light = {}, {}, {}
         for source in sorted({SOURCES[s] for s in wanted}):
             # 2026-12-10：記録すべき結果が無く、この原本の店がどれも「取り込み待ち」なら、全体（約10万行）を読まない。
@@ -1174,7 +1263,8 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
         # 直すまで毎晩すべての店舗の予測が保存されなくなった）。失敗は状態の文と errors.log に出す。
         problems = []
         if due:
-            readable = {s for s in STORES if SOURCES[s] in loaded}
+            # 取り込み中で待っている店の結果は、同じ原本を読んでも記録しない（途中のデータで成績を付けない。レビュー#3）
+            readable = {s for s in STORES if SOURCES[s] in loaded and not blocked(s)}
             unrecorded = record_outcomes(journal, rows, today, readable if len(readable) < len(STORES) else None,
                                          prediction_start=prediction_start)
             for key, error in unrecorded:
@@ -1198,7 +1288,7 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                 note = (journal.get('predictions', target + '|' + store) or {}).get('archive_error')
                 statuses.append(f'{name}：{label}の事前予測は保存済みです' + (ARCHIVE_NOTE if note else ''))
                 continue
-            if SOURCES[store] in open_skip:
+            if held_store(store, open_skip):
                 statuses.append(f'{name}：取り込み中のため待機（取り込み画面が閉じたあとに保存します）')
                 trace(data_dir, statuses[-1])
                 continue
@@ -1254,13 +1344,11 @@ def _run(data_dir, *, clock=lambda: datetime.now(JST), node=None, sync=True, qui
                     inputs['archive_rows'] = archive_rows
                 if store.startswith('pscube:'):
                     inputs |= {'pscube_records': ps['records'], 'pscube_machines': ps['machines']}
-                journal.freeze(target, prediction, inputs, clock(), store=store)
+                journal.freeze(target, prediction, inputs, clock(), store=store,
+                               start=(start_key(store), FIRST_STORES + (None,) if store in FIRST_STORES else (store,)))
                 control_reason = prediction.get(daily_learning_fixed.STUDY, {}).get('reason')
                 if control_reason:
                     trace(data_dir, f'{name}：{control_reason}')
-                with journal.db:
-                    if journal.get('state', start_key(store)) is None:
-                        journal.state(start_key(store), target)
                 statuses.append(f'{name}：{label}の事前予測を固定保存しました'
                                 + (ARCHIVE_NOTE if 'archive_error' in archive_note else ''))
                 trace(data_dir, f'{name}：固定保存しました')

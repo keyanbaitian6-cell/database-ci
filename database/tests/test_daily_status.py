@@ -63,14 +63,14 @@ class RunDueReasonTest(Folder):
     def test_each_decision_says_why(self):
         due, mark, why = self.reasons()
         self.assertTrue(due)
-        self.assertEqual(why, 'メルヘン（長町南・幸町）・P-STATIONの原本で動かす')
+        self.assertEqual(why, 'メルヘン（長町南・幸町・ベガス名掛丁）・P-STATIONの原本で動かす')
         self.assertIn('前回と同じ原本', self.reasons(last=mark)[2])
         self.touch('pscube', minutes_ago=1)
         due, _, why = self.reasons(last=mark)
         self.assertFalse(due)
         self.assertIn('P-STATIONは書き込みから2分待ち', why)
         self.assertEqual(self.reasons(now=datetime(2026, 11, 14, 12, 0, tzinfo=JST))[2],
-                         'メルヘン（長町南・幸町）・P-STATIONの原本で動かす')
+                         'メルヘン（長町南・幸町・ベガス名掛丁）・P-STATIONの原本で動かす')
         self.assertIn('取り込み画面が開いている間は待つ', self.reasons(skip_sources=('meruhen', 'pscube'))[2])
 
     def test_saved_everywhere_and_no_reasons_list_keeps_the_old_call(self):

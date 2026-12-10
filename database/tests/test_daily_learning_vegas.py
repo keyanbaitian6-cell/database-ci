@@ -164,5 +164,123 @@ class VegasDailyLearningTests(unittest.TestCase):
         self.assertEqual(prediction['groups'][0]['selected'], prediction['groups'][0]['current'])
 
 
+
+class ReviewFixTests(unittest.TestCase):
+    """2026-12-11 レビュー#8・#9・#10。記録DBはすべて一時フォルダーの架空のもの。"""
+
+    def test_first_stores_wait_for_old_storeless_keys_but_vegas_does_not(self):
+        with tempfile.TemporaryDirectory() as temp, closing(d.Journal(Path(temp) / 'journal.sqlite3')) as j:
+            with j.db:
+                j.state('start', '2026-01-01')
+                j.state('start:' + VEGAS, '2026-01-01')
+            outcomes(j, 'saiwaichou', '2026-01-01', 112, .8)
+            outcomes(j, VEGAS, '2026-01-01', 112, .8)
+            # 店のない古い鍵（3店まとめての予測）が、結果の記録前で残っている
+            with j.db:
+                j.append('predictions', '2026-01-02', dict(target='2026-01-02', groups=[]))
+            today = d.shift('2026-01-01', 120)
+            runtime.decisions(j, today)
+            self.assertIsNone(j.get('decisions', 'adoption:1'), '最初の3店は古い鍵の結果を待つ（名掛丁を足す前と同じ）')
+            self.assertIsNotNone(j.get('decisions', f'adoption:{VEGAS}:1'), '名掛丁は古い鍵を待たない')
+            with j.db:
+                j.append('outcomes', '2026-01-02', dict(target='2026-01-02', groups=[]))
+            runtime.decisions(j, today)
+            self.assertIsNotNone(j.get('decisions', 'adoption:1'))
+
+    def test_a_failure_in_vegas_judgement_does_not_stop_rollbacks(self):
+        with tempfile.TemporaryDirectory() as temp, closing(d.Journal(Path(temp) / 'journal.sqlite3')) as j:
+            calls = []
+            original = runtime._adoptions
+
+            def adoptions(journal, today, start, stores, prefix):
+                calls.append(prefix)
+                if prefix.startswith('adoption:' + VEGAS):
+                    raise ValueError('名掛丁の判定が壊れた')
+                return original(journal, today, start, stores, prefix)
+
+            with patch.object(runtime, '_adoptions', side_effect=adoptions), \
+                    patch.object(runtime, '_rollbacks', side_effect=lambda journal, today: calls.append('rollback')):
+                with self.assertRaisesRegex(ValueError, '名掛丁の判定が壊れた'):
+                    runtime.decisions(j, '2026-12-11')
+            self.assertEqual(calls, ['adoption:', f'adoption:{VEGAS}:', 'rollback'], '失敗しても切り戻しまで進む')
+
+    def test_start_date_is_saved_with_the_first_prediction(self):
+        at = datetime.fromisoformat('2026-12-11T00:40:00+09:00')
+        with tempfile.TemporaryDirectory() as temp, closing(d.Journal(Path(temp) / 'journal.sqlite3')) as j:
+            # 開始日の書き込みが落ちたら、予測ごと取り消す（別の取引にしない）
+            with patch.object(j, 'state', side_effect=OSError('書けない')):
+                with self.assertRaises(OSError):
+                    j.freeze('2026-12-11', {'groups': []}, [], at, store=VEGAS, start=('start:' + VEGAS, (VEGAS,)))
+            self.assertFalse(j.has('predictions', '2026-12-11|' + VEGAS))
+            self.assertIsNone(j.get('state', 'start:' + VEGAS))
+            self.assertTrue(j.freeze('2026-12-11', {'groups': []}, [], at, store=VEGAS, start=('start:' + VEGAS, (VEGAS,))))
+            self.assertEqual(j.get('state', 'start:' + VEGAS), '2026-12-11')
+            # すでにある開始日は変えない
+            later = datetime.fromisoformat('2026-12-12T00:40:00+09:00')
+            j.freeze('2026-12-12', {'groups': []}, [], later, store=VEGAS, start=('start:' + VEGAS, (VEGAS,)))
+            self.assertEqual(j.get('state', 'start:' + VEGAS), '2026-12-11')
+
+    def test_missing_start_date_is_recovered_from_the_oldest_prediction(self):
+        with tempfile.TemporaryDirectory() as temp, closing(d.Journal(Path(temp) / 'journal.sqlite3')) as j:
+            # 前に落ちて、12/11の予測はあるのに開始日だけが無い
+            j.freeze('2026-12-11', {'groups': []}, [], datetime.fromisoformat('2026-12-11T00:40:00+09:00'), store=VEGAS)
+            j.freeze('2026-12-12', {'groups': []}, [], datetime.fromisoformat('2026-12-12T00:40:00+09:00'), store=VEGAS,
+                     start=('start:' + VEGAS, (VEGAS,)))
+            self.assertEqual(j.get('state', 'start:' + VEGAS), '2026-12-11', '次の日ではなく最初の保存日')
+            # 最初の3店の開始日は名掛丁の予測から決めない（店のない古い鍵は数える）
+            j.freeze('2026-12-10', {'groups': []}, [], datetime.fromisoformat('2026-12-10T00:40:00+09:00'))
+            j.freeze('2026-12-12', {'groups': []}, [], datetime.fromisoformat('2026-12-12T00:40:00+09:00'), store='saiwaichou',
+                     start=('start', runtime.FIRST_STORES + (None,)))
+            self.assertEqual(j.get('state', 'start'), '2026-12-10')
+
+
+class ExportDaysTests(unittest.TestCase):
+    """2026-12-11 レビュー#2・#14：書き出しは対象日で31日分を選び、4MiBを超えたら古い日から省く。"""
+
+    @staticmethod
+    def save(j, day, store, pad=''):
+        group = dict(store=store, name='機種' + pad, active='current', status='従来方式', selected=[[store, '', '機種', 1]],
+                     current=[[store, '', '機種', 1]], learned=[])
+        body = dict(target=day, input_day=d.shift(day, -1), saved_at=f'{day}T00:10:00+09:00', version='v', groups=[group])
+        j.append('predictions', f'{day}|{store}', body)
+
+    def test_keeps_31_days_of_every_store(self):
+        with tempfile.TemporaryDirectory() as temp, closing(d.Journal(Path(temp) / 'journal.sqlite3')) as j:
+            with j.db:
+                for i in range(40):
+                    day = d.shift('2026-11-01', i)
+                    for store in runtime.FIRST_STORES + (VEGAS,):
+                        self.save(j, day, store)
+                j.append('predictions', '2026-10-31', dict(target='2026-10-31', input_day='2026-10-30',
+                         saved_at='2026-10-31T00:10:00+09:00', version='v', groups=[]))
+            doc = runtime.export(j, Path(temp), '状態', datetime(2026, 12, 10, 12, tzinfo=d.JST))
+            self.assertEqual(len(doc['days']), 31)
+            self.assertEqual(doc['days'][0]['target'], '2026-12-10')
+            self.assertEqual(doc['days'][-1]['target'], '2026-11-10')
+            for day in doc['days']:
+                # どの日も4店そろう。最初の3店が前と同じ順で先、名掛丁は最後
+                self.assertEqual([g['store'] for g in day['groups']],
+                                 sorted(runtime.FIRST_STORES, reverse=True) + [VEGAS])
+            self.assertEqual(doc['status'], '状態')
+
+    def test_drops_oldest_days_to_stay_under_the_size_limit(self):
+        with tempfile.TemporaryDirectory() as temp, closing(d.Journal(Path(temp) / 'journal.sqlite3')) as j:
+            with j.db:
+                for i in range(5):
+                    self.save(j, d.shift('2026-12-01', i), 'saiwaichou', pad='x' * 3000)
+            with patch.object(runtime, 'EXPORT_MAX_BYTES', 8000):
+                doc = runtime.export(j, Path(temp), '状態', datetime(2026, 12, 10, 12, tzinfo=d.JST))
+            self.assertLess(len(doc['days']), 5)
+            self.assertGreaterEqual(len(doc['days']), 1)
+            self.assertEqual(doc['days'][0]['target'], '2026-12-05')
+            self.assertIn(f'古い{5 - len(doc["days"])}日分を書き出しから省きました', doc['status'])
+            saved = (Path(temp) / runtime.FILE_NAME).read_text(encoding='utf-8')
+            self.assertLessEqual(len(saved.encode('utf-8')), 8000 + 400)  # 書いた後に足す点検の分だけの差
+            # 1日だけでも上限を超えるときは、その1日を残す（何も見られなくしない）
+            with patch.object(runtime, 'EXPORT_MAX_BYTES', 100):
+                doc = runtime.export(j, Path(temp), '状態', datetime(2026, 12, 10, 12, tzinfo=d.JST))
+            self.assertEqual([x['target'] for x in doc['days']], ['2026-12-05'])
+
+
 if __name__ == '__main__':
     unittest.main()

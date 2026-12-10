@@ -358,3 +358,102 @@ test('取り込みカードJSと共有カレンダー実ブラウザでベガス
     server.close();
   }
 });
+
+// 2026-12-11 レビュー#4：区分を押した印が残っていても、あとから開いた別の区分（20円スロットなど）を46枚スロットとして覚えない。
+// 実サイトには接続しない（通信はすべて合成ページに差し替える）。覚えるかどうかは Python の learn_kind_from_page で判定する。
+test('名掛丁：区分を押した印は押したリンク先と結び付き、残った印で別の区分を覚えない', async () => {
+  const py = process.env.PYTHON || 'python3';
+  const dbDir = fileURLToPath(new URL('../../database/', import.meta.url));
+  const overlay = JSON.parse(execFileSync(py, ['-c', 'import json, browser_import as b; print(json.dumps(b.OVERLAY_JS))'],
+    {cwd: dbDir, encoding: 'utf8'}));
+  const env = {...process.env};
+  delete env.DATABASE_LEARNED_KIND_CODES;
+  const learn = (raw, url) => JSON.parse(execFileSync(py, ['-c', [
+    'import sys, json, browser_import as bi, collector',
+    'class W:',
+    '    def __init__(s, raw): s.raw = raw',
+    '    def evaluate_js(s, js):',
+    '        r, s.raw = s.raw, None',
+    '        return r',
+    "ok = bi.learn_kind_from_page(W(None if sys.argv[1] == 'null' else sys.argv[1]), sys.argv[2])",
+    "print(json.dumps({'learned': ok, 'kind': collector.store_kind_code('vegasnakakecho')}))",
+  ].join('\n'), raw ?? 'null', url], {cwd: dbDir, encoding: 'utf8', env}));
+  const ROOT = 'https://vegasmobile.pt.teramoba2.com/hl-117';
+  const pages = {
+    '/hl-117/': `<ul><li><a id="t" href="javascript:void(0)">1000円46枚スロット</a></li>`
+      + `<li><a id="o" href="${ROOT}/rack_info_kt/?kind_code=5">20円スロット</a></li>`
+      + `<li><a id="n" href="${ROOT}/notice">1000円46枚スロット</a></li></ul>`,
+    '/hl-117/notice': `<p>お知らせ</p><a id="back" href="${ROOT}/">戻る</a>`,
+    '/hl-117/top2': `<ul><li><a id="u" href="${ROOT}/rack_info_kt/?kind_code=U">1000円46枚スロット</a></li></ul>`,
+    '/hl-117/top3': `<ul><li><span id="j" onclick="location.href='${ROOT}/rack_info_kt/?kind_code=C'">1000円46枚スロット</span></li></ul>`,
+    '/hl-117/rack_info_kt/': '<table><tr class="teram2-link-block"><td class="wrap-machine-name">機種</td><td>2台</td></tr></table>',
+  };
+  const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined});
+  const bridge = () => { window.pywebview = {api: {retry_page: async () => {}, progress: async () => JSON.stringify({text: ''}),
+    machine_status: async () => JSON.stringify({status: []}),
+    get_auto_capture: async () => ({enabled: false, seconds: 4, revision: 1, message: '', days: [], target_day: null, direction: 'top'}),
+    save_overlay_layout: async () => true}}; };
+  const run = async (start, steps) => {
+    const context = await browser.newContext();
+    const hosts = [];
+    await context.route('**/*', route => {
+      const u = new URL(route.request().url());
+      hosts.push(u.host);
+      const body = pages[u.pathname];
+      route.fulfill(body ? {status: 200, contentType: 'text/html; charset=utf-8',
+        body: `<html><head><meta charset="utf-8"></head><body>${body}</body></html>`} : {status: 404, body: ''});
+    });
+    const page = await context.newPage();
+    const inject = async () => { await page.evaluate(bridge); await page.evaluate(overlay); };
+    await page.goto(ROOT + start);
+    await inject();
+    // 実際の窓と同じく、その店のページを開くたびに Python が印を受け取って消す
+    const visit = async () => { const raw = await page.evaluate(() => sessionStorage.getItem('__databaseKindClick'));
+      await page.evaluate(() => sessionStorage.removeItem('__databaseKindClick')); await inject(); return learn(raw, page.url()); };
+    const result = await steps(page, visit);
+    assert.deepEqual([...new Set(hosts)], ['vegasmobile.pt.teramoba2.com']);
+    await context.close();
+    return result;
+  };
+  try {
+    // A：対象を押しても移動しない → 20円スロットを押す
+    let out = await run('/', async (page, visit) => {
+      await page.click('#t');
+      await Promise.all([page.waitForURL(/kind_code=5/), page.click('#o')]);
+      return visit();
+    });
+    assert.deepEqual(out, {learned: false, kind: null});
+    // B：対象からお知らせへ移る → 戻る → 20円スロット
+    out = await run('/', async (page, visit) => {
+      await Promise.all([page.waitForURL(/notice/), page.click('#n')]);
+      await visit();
+      await Promise.all([page.waitForURL(/hl-117\/$/), page.click('#back')]);
+      await visit();
+      await Promise.all([page.waitForURL(/kind_code=5/), page.click('#o')]);
+      return visit();
+    });
+    assert.deepEqual(out, {learned: false, kind: null});
+    // D：自動で区分を押したが移動しない → 利用者が20円スロットを押す
+    out = await run('/', async (page, visit) => {
+      assert.equal(await page.evaluate(() => window.__databaseOpenKind()), true);
+      await Promise.all([page.waitForURL(/kind_code=5/), page.click('#o')]);
+      return visit();
+    });
+    assert.deepEqual(out, {learned: false, kind: null});
+    // 対象のリンク（kind_code=U）を押した → U を覚える
+    out = await run('/top2', async (page, visit) => {
+      await Promise.all([page.waitForURL(/kind_code=U/), page.click('#u')]);
+      return visit();
+    });
+    assert.deepEqual(out, {learned: true, kind: 'U'});
+    // JS で移る対象を押した → 移った先の C を覚える
+    out = await run('/top3', async (page, visit) => {
+      await Promise.all([page.waitForURL(/kind_code=C/), page.click('#j')]);
+      return visit();
+    });
+    assert.deepEqual(out, {learned: true, kind: 'C'});
+  } finally {
+    await browser.close();
+  }
+});

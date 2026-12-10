@@ -295,7 +295,7 @@ class AppLaunchReviewTests(unittest.TestCase):
     def test_sources_include_starting_reservations_even_before_the_first_window_exists(self):
         env = dict(capture_tracker=forward_validation.CaptureWindowTracker(), bulk_starting=True,
                    bulk_launcher=mock.Mock(), bulk_capture_pending=lambda: True)
-        app_functions({'capture_open', 'open_sources'}, env)
+        app_functions({'capture_open', 'open_sources', 'meruhen_held'}, env)
         self.assertEqual(env['open_sources'](), ('meruhen',))
         self.assertEqual(env['open_sources'](exclude='pscube'), ('meruhen',))
 
@@ -305,12 +305,14 @@ class AppLaunchReviewTests(unittest.TestCase):
         env = dict(capture_tracker=tracker, bulk_starting=False, bulk_launcher=mock.Mock(),
                    bulk_capture_pending=lambda: True, error_log=mock.Mock(), DATA_DIR=Path('unused'),
                    sqlite3=sqlite3)
-        active = env['bulk_launcher'].registry.has_active_capture
-        active.side_effect = (True, False, sqlite3.OperationalError('模擬失敗'))
-        app_functions({'capture_open', 'open_sources'}, env)
+        # 2026-12-11 レビュー#3：台帳が店を返せばその店だけ、起動予約（None）・読めないときは全部待つ
+        active = env['bulk_launcher'].registry.active_capture_stores
+        active.side_effect = (None, set(), sqlite3.OperationalError('模擬失敗'), {'nagamachiminami'})
+        app_functions({'capture_open', 'open_sources', 'meruhen_held'}, env)
         self.assertEqual(env['open_sources'](), ('meruhen',))
         self.assertEqual(env['open_sources'](), ())
         self.assertEqual(env['open_sources'](), ('meruhen',))
+        self.assertEqual(env['open_sources'](), ('nagamachiminami',))
 
     def test_last_manual_close_requests_daily_even_if_backup_check_fails(self):
         root = mock.Mock()

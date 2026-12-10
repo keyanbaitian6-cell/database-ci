@@ -218,8 +218,11 @@ class CaptureWindowTracker:
     def __init__(self):
         self._entries: list[dict] = []
 
-    def add(self, process, label: str, *, bulk=False) -> dict:
-        entry = {'process': process, 'label': label, 'source': window_source(label), 'bulk': bulk}
+    def add(self, process, label: str, *, bulk=False, source: str | None = None, store: str | None = None) -> dict:
+        """source を渡せば表示名より優先する（2026-12-11 レビュー#7：名掛丁の一括窓は「ベガス名掛丁・上」で、
+        表示名からはメルヘンの原本と分からなかった）。store は書き込み先の店が分かる窓（一括の窓）だけ。"""
+        entry = {'process': process, 'label': label, 'source': source or window_source(label), 'bulk': bulk,
+                 'store': store}
         self._entries.append(entry)
         return entry
 

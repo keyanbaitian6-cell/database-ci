@@ -125,6 +125,46 @@ class VegasStoreConfigTests(LearnedKindMixin, unittest.TestCase):
         self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'C')
         self.assertEqual(bi.machine_list_page('vegasnakakecho'), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=C')
 
+    def test_kind_mark_is_used_once_and_tied_to_the_clicked_link(self):
+        # 2026-12-11 レビュー#4：残った印で、あとから開いた別の区分（20円スロットなど）を覚えない。
+        class Session:
+            """表示中のタブの sessionStorage の代わり。読んだら消える。"""
+            def __init__(self, mark):
+                self.mark, self.reads = mark, 0
+
+            def evaluate_js(self, script):
+                self.reads += 1
+                value, self.mark = self.mark, None
+                return value
+
+        collector.forget_kind_code('vegasnakakecho')  # この試験はまだ何も覚えていない窓から始める
+        now = bi.wall_clock() * 1000
+        def mark(href=''):
+            return json.dumps({'store': 'vegasnakakecho', 'at': now, 'href': href})
+        # 押したあと一覧でないページ（お知らせ・店のトップ）を開いたら、その時点で印は使い切る
+        tab = Session(mark())
+        self.assertFalse(bi.learn_kind_from_page(tab, f'{VEGAS_ROOT}/notice'))
+        self.assertEqual(tab.reads, 1)
+        self.assertFalse(bi.learn_kind_from_page(tab, f'{VEGAS_ROOT}/rack_info_kt/?kind_code=5'))
+        self.assertIsNone(collector.store_kind_code('vegasnakakecho'))
+        # 押したリンクの区分と、開いた一覧の区分が違えば覚えない
+        self.assertFalse(bi.learn_kind_from_page(
+            Session(mark(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U')), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=5'))
+        self.assertIsNone(collector.store_kind_code('vegasnakakecho'))
+        # リンク先が一覧でない（JS で移る）ときは、押した直後に開いた一覧を覚える
+        self.assertTrue(bi.learn_kind_from_page(
+            Session(mark('javascript:void(0)')), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=C'))
+        self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'C')
+        # 押したリンクと同じ区分なら覚える
+        self.assertTrue(bi.learn_kind_from_page(
+            Session(mark(f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U')), f'{VEGAS_ROOT}/rack_info_kt/?kind_code=U'))
+        self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'U')
+        # ほかの店のページでは印を読まない（その店の印を消さない）
+        other = Session(mark())
+        self.assertFalse(bi.learn_kind_from_page(
+            other, 'https://meruhenworld.pt.teramoba2.com/nagamachiminami/rack_info_kt/?kind_code=21'))
+        self.assertEqual(other.reads, 0)
+
     def test_overlay_marks_only_the_target_category_click(self):
         js = bi.OVERLAY_JS
         self.assertIn("__databaseKindClick", js)
@@ -400,6 +440,163 @@ class VegasBulkLaunchTests(LearnedKindMixin, unittest.TestCase):
         self.assertEqual(env['watch_bulk_window'].call_count, 3)
         self.assertIn(mock.call(['!disabled']), env['vegas_bulk_button'].state.call_args_list)
         self.assertIn(mock.call(['!disabled']), env['bulk_button'].state.call_args_list)
+
+
+
+class VegasCaptureWaitTests(unittest.TestCase):
+    """2026-12-11 レビュー#7・#3：名掛丁の一括窓はメルヘンの原本の窓として数え、店の分かる窓ならその店だけを待つ。"""
+
+    def test_bulk_window_counts_as_meruhen_and_keeps_its_store(self):
+        import forward_validation as fv
+        tracker = fv.CaptureWindowTracker()
+        self.assertEqual(fv.window_source('ベガス名掛丁・上'), 'other', '表示名だけでは分からない')
+        entry = tracker.add(object(), 'ベガス名掛丁・上', bulk=True, source='meruhen', store='vegasnakakecho')
+        self.assertTrue(tracker.has_open('meruhen'))
+        self.assertEqual(entry['store'], 'vegasnakakecho')
+        tracker.remove(entry)
+        self.assertFalse(tracker.has_open('meruhen'))
+        # app.py の一括窓も source と store を渡す
+        text = (Path(bi.__file__).parent / 'app.py').read_text(encoding='utf-8')
+        self.assertIn("source='meruhen' if bulk_window is not None else None", text)
+        self.assertIn("store=getattr(bulk_window, 'store', None)", text)
+
+    def test_registry_reports_the_stores_of_live_windows(self):
+        import meruhen_bulk_registry as reg
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = reg.BulkRegistry(tmp)
+            self.assertEqual(registry.active_capture_stores(), set())
+            pid = reg.os.getpid()
+            with registry._transaction() as db:
+                db.execute('INSERT INTO windows (window_id, store, day, direction, pid, birth) VALUES (?, ?, ?, ?, ?, ?)',
+                           ('w1', 'vegasnakakecho', '2026-12-10', 'top', pid, reg.process_birth(pid)))
+                db.execute('INSERT INTO windows (window_id, store, day, direction, pid, birth) VALUES (?, ?, ?, ?, ?, ?)',
+                           ('w2', 'saiwaichou', '2026-12-10', 'top', pid, 'gone'))       # 終わった窓
+            self.assertEqual(registry.active_capture_stores(), {'vegasnakakecho'})
+            registry.mark_backup_ready('w1')                                            # 保存まで終えた窓
+            self.assertEqual(registry.active_capture_stores(), set())
+            with registry._transaction() as db:
+                db.execute('INSERT INTO launchers VALUES (?, ?, ?)', ('t', pid, reg.process_birth(pid)))
+            self.assertIsNone(registry.active_capture_stores(), '起動予約があればどの店か分からない')
+
+    def test_app_waits_only_for_known_stores(self):
+        import forward_validation as fv
+
+        class Registry:
+            live = set()
+            error = None
+
+            def active_capture_stores(self):
+                if self.error:
+                    raise self.error
+                return self.live
+
+        env = {'capture_tracker': fv.CaptureWindowTracker(), 'bulk_starting': False, 'sqlite3': sqlite3,
+               'bulk_launcher': types.SimpleNamespace(registry=Registry()), 'DATA_DIR': Path('.'),
+               'error_log': types.SimpleNamespace(record=lambda *a, **k: None),
+               'capture_open': lambda source=None: False}
+        _app_functions({'meruhen_held', 'open_sources'}, env)
+        registry = env['bulk_launcher'].registry
+        self.assertEqual(env['open_sources'](), ())
+        registry.live = {'vegasnakakecho'}
+        self.assertEqual(env['open_sources'](), ('vegasnakakecho',))
+        registry.live = None                                    # 起動予約
+        self.assertEqual(env['open_sources'](), ('meruhen',))
+        registry.live, registry.error = set(), sqlite3.OperationalError('locked')
+        self.assertEqual(env['open_sources'](), ('meruhen',), '台帳が読めなければ全部待つ')
+        registry.error = None
+        env['capture_tracker'].add(object(), 'メルヘン')       # 単独の窓は店が分からない
+        self.assertEqual(env['open_sources'](), ('meruhen',))
+        env['capture_tracker'] = fv.CaptureWindowTracker()
+        env['capture_tracker'].add(object(), 'メルヘン（幸町・上）', bulk=True, source='meruhen', store='saiwaichou')
+        registry.live = {'vegasnakakecho', 'saiwaichou'}
+        self.assertEqual(env['open_sources'](), ('saiwaichou', 'vegasnakakecho'))
+        registry.live = {'vegasnakakecho', 'どこか'}
+        self.assertEqual(env['open_sources'](), ('meruhen',), '知らない店の窓があれば全部待つ')
+        env['bulk_starting'] = True
+        env['capture_tracker'] = fv.CaptureWindowTracker()
+        self.assertEqual(env['open_sources'](), ('meruhen',))
+
+
+
+class VegasKindRetryTests(LearnedKindMixin, unittest.TestCase):
+    """2026-12-11 レビュー#5・#6：覚えた区分の一覧が空なら1窓で3回まで開き直す。空の表の鍵は区分の値によらない。"""
+
+    def test_reopens_the_store_top_after_start_up_to_three_times(self):
+        from test_meruhen_bulk import FakeBridge, FakeWindow, DAY
+
+        class Window(FakeWindow):
+            empty = False
+
+            def evaluate_js(self, script):
+                if '公開中の台データ情報はありません' in script:
+                    return self.empty
+                if '__databaseOpenKind' in script:
+                    self.loads.append('区分を押す')
+                    return True
+                return super().evaluate_js(script)
+
+        top = bi.BROWSER_URLS['vegasnakakecho']
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, window = FakeBridge(), Window(bi.machine_list_page('vegasnakakecho'))
+            window.probe = {'kind': 'machines', 'url': window.url}
+            starter = bi.BulkStart('vegasnakakecho', DAY, 'top', Path(tmp) / bi.BULK_FOLDER / 'w.json')
+            self.assertTrue(starter.step(bridge, window))
+            self.assertTrue(starter.started)
+            self.assertEqual(len(bridge.calls), 1)
+            for attempt, code in enumerate(('C', 'D', 'E'), 1):
+                # 取り込み中に一覧が空になった → 覚えた値を忘れ、店のトップを開く
+                window.empty, window.probe = True, {'error': 'ON・機種一覧の読み込み待ち'}
+                window.loads.clear()
+                self.assertFalse(starter.step(bridge, window))
+                self.assertEqual(window.loads, [top], f'{attempt}回目')
+                self.assertIsNone(collector.store_kind_code('vegasnakakecho'))
+                # トップで区分を押し、新しい区分の一覧で続ける（取り込む日・向きは始め直さない）
+                window.url, window.empty, window.loads = top, False, []
+                self.assertFalse(starter.step(bridge, window))
+                self.assertEqual(window.loads, ['区分を押す'])
+                self.assertTrue(collector.learn_kind_code('vegasnakakecho', code))
+                window.url = bi.machine_list_page('vegasnakakecho')
+                window.probe = {'kind': 'machines', 'url': window.url}
+                bridge._documents += 1
+                self.assertTrue(starter.step(bridge, window))
+                self.assertEqual(starter.state, 'running')
+                self.assertEqual(len(bridge.calls), 1, '自動取り込みを始め直さない')
+            # 4回目は開き直さず、利用者に区分を押してもらう
+            window.empty, window.probe, window.loads = True, {'error': 'ON・機種一覧の読み込み待ち'}, []
+            self.assertFalse(starter.step(bridge, window))
+            self.assertEqual(window.loads, [])
+            self.assertEqual(starter.state, 'auth')
+            self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'E')
+
+    def test_empty_list_text_absent_does_not_reopen(self):
+        from test_meruhen_bulk import FakeBridge, FakeWindow, DAY
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge, window = FakeBridge(), FakeWindow(bi.machine_list_page('vegasnakakecho'))
+            window.probe = {'kind': 'machines', 'url': window.url}
+            starter = bi.BulkStart('vegasnakakecho', DAY, 'top', Path(tmp) / bi.BULK_FOLDER / 'w.json')
+            self.assertTrue(starter.step(bridge, window))
+            window.probe = {'error': 'ON・機種一覧の読み込み待ち'}       # 読み込み途中（空の文は出ていない）
+            starter.step(bridge, window)
+            self.assertEqual(window.loads, [])
+            self.assertEqual(collector.store_kind_code('vegasnakakecho'), 'U')
+
+    def test_empty_table_key_does_not_depend_on_the_kind_value(self):
+        day = '2026-12-10'
+        link = 'https://vegasmobile.pt.teramoba2.com/hl-117/standlist_slot/?kind_code={}&machine_name=%E6%B2%96&target_date=' + day
+        u = bi.empty_table_link(link.format('U'), 'vegasnakakecho', day)
+        self.assertIsNone(bi.empty_table_link(link.format('C'), 'vegasnakakecho', day), '覚えた区分と違う表は使わない')
+        self.assertTrue(collector.learn_kind_code('vegasnakakecho', 'C'))
+        c = bi.empty_table_link(link.format('C'), 'vegasnakakecho', day)
+        self.assertIsNotNone(u)
+        self.assertEqual(u, c, 'U の窓と C の窓で同じ鍵')
+        self.assertNotEqual(c, bi.empty_table_link(link.format('C').replace('%E6%B2%96', '%E6%B5%B7'), 'vegasnakakecho', day))
+        self.assertNotEqual(c, bi.empty_table_link(link.format('C').replace(day, '2026-12-09'), 'vegasnakakecho', '2026-12-09'))
+        # 区分の値が固定の店は今までの鍵のまま（保存済みの台帳をそのまま使う）
+        saiwai = 'https://meruhenworld.pt.teramoba2.com/saiwaichou/standlist_slot/?kind_code=21&machine_name=%E6%B2%96&target_date=' + day
+        from hashlib import sha256
+        self.assertEqual(bi.empty_table_link(saiwai, 'saiwaichou', day), sha256(
+            ('https://meruhenworld.pt.teramoba2.com/saiwaichou/standlist_slot?kind_code=21&machine_name=%E6%B2%96'
+             '&target_date=' + day).encode()).hexdigest())
 
 
 if __name__ == '__main__':

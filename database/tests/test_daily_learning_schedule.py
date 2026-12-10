@@ -306,5 +306,74 @@ class RunDueTest(unittest.TestCase):
         self.assertIn('meruhen', mark2[1])
 
 
+class StoreHoldTest(RunDueTest):
+    """2026-12-11 利用者の決定（レビュー#3 案A）：書き込み先の店が分かる窓（名掛丁の一括の窓）だけが開いているときは、
+    その店だけを待つ。名掛丁の窓が23:30を過ぎて開いていても、長町南・幸町の予測を先に保存する。"""
+
+    def test_names_of_sources_and_stores(self):
+        self.assertEqual(runtime.skip_as_sources(('vegasnakakecho', 'pscube')), ('meruhen', 'pscube'))
+        self.assertTrue(runtime.held_store('vegasnakakecho', ('vegasnakakecho',)))
+        self.assertFalse(runtime.held_store('nagamachiminami', ('vegasnakakecho',)))
+        self.assertTrue(runtime.held_store('nagamachiminami', ('meruhen',)), '原本の名前なら今までどおり全部待つ')
+        self.assertEqual(runtime.partly_held(('vegasnakakecho',)), {'meruhen'})
+        self.assertEqual(runtime.partly_held(('vegasnakakecho', 'meruhen')), set())
+
+    def test_wait_message_names_vegas(self):
+        # 2026-12-11 レビュー#15：名掛丁だけが残っても「メルヘン（長町南・幸町）」と出ていた
+        self.save('nagamachiminami', 'saiwaichou', 'pscube:c740601:20')
+        self.touch('meruhen', minutes_ago=1)
+        reasons = []
+        self.assertFalse(self.due(reasons=reasons)[0])
+        self.assertIn('メルヘン（長町南・幸町・ベガス名掛丁）は書き込みから2分待ち', reasons[0])
+        ui = (Path(runtime.__file__).parent / 'daily_learning_ui.py').read_text(encoding='utf-8')
+        self.assertIn('ベガス名掛丁は2026-12-11から学習を始めました', ui)
+
+    def test_run_due_does_not_wait_for_the_held_store_windows_writes(self):
+        self.touch('meruhen', minutes_ago=0)       # 名掛丁の窓が書いている
+        due, mark = self.due(skip_sources=('vegasnakakecho',))
+        self.assertTrue(due, '長町南・幸町は名掛丁の書き込みの2分を待たない')
+        self.touch('meruhen', minutes_ago=0)
+        self.assertEqual(self.due(last=mark, skip_sources=('vegasnakakecho',)), (False, mark),
+                         '名掛丁の窓が書き続けても、毎分は読み直さない')
+        # 名掛丁の窓が閉じたら、原本の更新時刻が同じでも判定し直す
+        due, mark2 = self.due(last=mark, on_close=True)
+        self.assertTrue(due)
+        self.assertNotEqual(mark2[1]['meruhen'], mark[1]['meruhen'])
+        # 原本の名前で待つ（店の分からない窓）ときは、今までどおりメルヘンの店を全部待つ
+        self.save('pscube:c740601:20')
+        self.assertFalse(self.due(skip_sources=('meruhen',))[0])
+
+    def test_run_saves_other_meruhen_stores_and_holds_only_the_open_store(self):
+        from unittest.mock import patch
+        self.touch('meruhen', minutes_ago=0)
+        built = []
+
+        def fake_load(data_dir, target, sources=('meruhen', 'pscube')):
+            rows = []
+            if 'meruhen' in sources:
+                rows += [{'store': s, 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}
+                         for s in ('nagamachiminami', 'saiwaichou', 'vegasnakakecho')]
+            if 'pscube' in sources:
+                rows += [{'store': 'pscube:c740601:20', 'day': '2026-11-13', 'rack': 1, 'machine': 'M', 'games': 3000}]
+            return rows, {'records': [], 'machines': []}
+
+        def fake_build(store_rows, ps, target, journal, node, history_rows=None, **_):
+            store = store_rows[0]['store']
+            built.append(store)
+            return {'target': target, 'input_day': '2026-11-13', 'version': 'test',
+                    'groups': [{'store': store, 'name': 'M', 'active': 'current', 'status': 'current',
+                                'selected': [1], 'current': [1], 'learned': [1]}]}
+
+        with patch.object(runtime, 'load_inputs', side_effect=fake_load), \
+                patch.object(runtime, 'ready', return_value=[]), \
+                patch.object(runtime, 'build_prediction', side_effect=fake_build):
+            doc = runtime.run(self.root, clock=lambda: NIGHT, sync=False, quiet=runtime.QUIET_SECONDS,
+                              skip_sources=('vegasnakakecho',))
+        self.assertEqual(sorted(built), ['nagamachiminami', 'pscube:c740601:20', 'saiwaichou'])
+        self.assertEqual(runtime.unsaved_stores(self.root, TARGET), ['vegasnakakecho'])
+        self.assertIn('ベガス名掛丁：取り込み中のため待機（取り込み画面が閉じたあとに保存します）', doc['status'])
+        self.assertNotIn('長町南：取り込み中', doc['status'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -582,14 +582,21 @@ OVERLAY_JS = (
     "      }\n"
     "      return null;\n"
     "    };\n"
-    "    const markKind = () => { try { sessionStorage.setItem('__databaseKindClick', JSON.stringify({store: currentStore, at: Date.now()})); } catch (_) {} };\n"
-    "    document.addEventListener('click', event => { if (kindTarget(event.target)) markKind(); }, true);\n"
+    "    // 2026-12-11 レビュー#4：押した区分のリンク先も残し、対象以外を押したら印を消す（残った印で別の区分を覚えない）。\n"
+    "    const markKind = el => { try { const a = el && el.closest ? el.closest('a') : null;\n"
+    "      sessionStorage.setItem('__databaseKindClick', JSON.stringify({store: currentStore, at: Date.now(), href: (a && a.href) || ''})); } catch (_) {} };\n"
+    "    const clearKind = () => { try { sessionStorage.removeItem('__databaseKindClick'); } catch (_) {} };\n"
+    "    document.addEventListener('click', event => {\n"
+    "      const hit = kindTarget(event.target);\n"
+    "      if (hit) markKind(event.target.closest ? (event.target.closest('a') || hit) : hit);\n"
+    "      else if (!(event.target.closest && event.target.closest('#database-overlay'))) clearKind();\n"
+    "    }, true);\n"
     "    window.__databaseOpenKind = () => {\n"
     "      const all = [...document.querySelectorAll('a, li, td, div, span, p, button')];\n"
     "      const hits = all.filter(el => flat(el.textContent) === flat(kindLabel) && !el.closest('#database-overlay'));\n"
     "      const hit = hits.find(el => !hits.some(other => other !== el && el.contains(other)));\n"
     "      if (!hit) return false;\n"
-    "      markKind();\n"
+    "      markKind(hit.closest('a') || hit);\n"
     "      (hit.closest('a') || hit).click();\n"
     "      return true;\n"
     "    };\n"
@@ -1189,7 +1196,13 @@ def empty_table_link(url, store, day):
     # 道の末尾の「/」と項目の並びはそろえる（2026-12-08）。一覧から開く `standlist_slot/?kind_code=…` を、サイトは
     # `standlist_slot?kind_code=…` に書き換えて表示する。文字列のまま比べたため、幸町 12/7 の盾の勇者（台情報なし）を
     # 飛ばしても一覧が同じ機種へ戻し、15分で25回繰り返した。機種名の符号化（値）はそのまま比べる。
-    query_text = '&'.join(sorted(part for part in parsed.query.split('&') if part))
+    parts = [part for part in parsed.query.split('&') if part]
+    if dynamic_kind_store(store):
+        # 区分の値が窓ごとに違う店（名掛丁）は、値を印に替えてから鍵にする（2026-12-11 レビュー#6。U の窓と C の窓で
+        # 同じ機種・同じ日の空の表が別の鍵になり、2窓での確認も共有の台帳も使えなかった）。値が窓の覚えた区分と
+        # 合うかは上で確かめている。ほかの店は今までと同じ鍵（保存済みの台帳をそのまま使う）。
+        parts = ['kind_code=*' if part.split('=', 1)[0] == 'kind_code' else part for part in parts]
+    query_text = '&'.join(sorted(parts))
     canonical = parsed._replace(path=parsed.path.rstrip('/'), query=query_text, fragment='')
     return sha256(canonical.geturl().encode()).hexdigest()
 
@@ -1207,6 +1220,7 @@ BULK_DIRECTION_LABELS = {'top': '上', 'bottom': '下', 'tenth': '10機種目か
 BULK_STATE_LABELS = {'preparing': '準備中', 'auth': '人間認証待ち', 'running': '取り込み中',
                      'done': '完了', 'stopped': '中断'}
 BULK_FOLDER = 'meruhen-bulk'
+KIND_RETRY_LIMIT = 3    # 覚えた区分の一覧が空のとき、1窓で店のトップから開き直す回数（2026-12-11 利用者「#5は3回でいいよ」）
 
 # 取り込み窓の記録（2026-12-06 利用者「AとBを入れて」）。12/5分の一括取り込みで6窓のうち4窓が「認証・確認の画面」の
 # まま閉じたが、サイトの確認画面・通信エラー・ブラウザの異常・×で閉じた、のどれかを記録から決められなかった。
@@ -1279,16 +1293,22 @@ def learn_kind_from_page(window, url):
     """区分の値が固定でない店で、店のトップから対象の区分（kind_label）を押して開いた一覧なら、その値を覚える。
 
     押したことは表示中のページの sessionStorage に印（__databaseKindClick、30秒まで）が残る。印が無い・別の店・
-    古い印なら覚えない（低貸しなど別の区分を開いたときに、その値を対象と取り違えない）。"""
+    古い印なら覚えない（低貸しなど別の区分を開いたときに、その値を対象と取り違えない）。
+
+    2026-12-11 レビュー#4：印は、押したあと最初に開いたその店のページで必ず受け取って消す（一覧でなくても）。
+    押しても移動しなかった・別のページへ移ったあとに、別の区分を開いて覚えないため。印に押したリンク先（href）が
+    あれば、その区分の値が開いた一覧と同じときだけ覚える。"""
     if not url or not is_allowed_url(url):
         return False
     parsed = urlparse(url)
     store = store_from_url_parts(parsed.hostname, parsed.path)
-    if store is None or not dynamic_kind_store(store) or not (parsed.path.rstrip('/') + '/').endswith('/rack_info_kt/'):
+    if store is None or not dynamic_kind_store(store):
         return False
-    code = parse_qs(parsed.query).get('kind_code', [''])[0]
     raw = window.evaluate_js("(() => { try { const v = sessionStorage.getItem('__databaseKindClick');"
                              " sessionStorage.removeItem('__databaseKindClick'); return v; } catch (_) { return null; } })()")
+    if not (parsed.path.rstrip('/') + '/').endswith('/rack_info_kt/'):
+        return False
+    code = parse_qs(parsed.query).get('kind_code', [''])[0]
     try:
         mark = json.loads(raw) if isinstance(raw, str) else None
     except ValueError:
@@ -1298,6 +1318,14 @@ def learn_kind_from_page(window, url):
     at = mark.get('at')
     if not isinstance(at, (int, float)) or abs(wall_clock() * 1000 - at) > 30000:
         return False
+    href = mark.get('href')
+    if isinstance(href, str) and href:
+        target = urlparse(href)
+        if target.scheme in ('http', 'https') and \
+                store_from_url_parts(target.hostname, target.path) == store and \
+                (target.path.rstrip('/') + '/').endswith('/rack_info_kt/') and \
+                parse_qs(target.query).get('kind_code', [''])[0] != code:
+            return False
     return learn_kind_code(store, code)
 
 
@@ -1381,7 +1409,7 @@ class BulkStart:
         self.state = None
         self._written_status = None
         self._may_open_list = True
-        self._kind_retry_done = False
+        self._kind_retries = 0      # 覚えた区分が古いとき（一覧が空）に店のトップから開き直した回数（レビュー#5）
         self._list_navigation = None
         self._clock = clock
         self._checked_at = None
@@ -1441,6 +1469,25 @@ class BulkStart:
         written = self._written_status or (self.state if self.state in BULK_STATE_LABELS else 'preparing', '',
                                            None, None)
         return self._write(written, at=self._written_at)
+
+    def _empty_kind_list(self, window):
+        """区分の値が窓ごとに違う店で、覚えた区分の一覧が空（サイトの「公開中の台データ情報はありません」）か。"""
+        return window.evaluate_js("(document.body && document.body.innerText || '')"
+                                  ".includes('公開中の台データ情報はありません')") is True
+
+    def _reopen_kind(self, window, url):
+        """覚えた区分を忘れて、店のトップから区分を押し直す。1窓で KIND_RETRY_LIMIT 回まで（2026-12-11 利用者「#5は3回で
+        いいよ」。1回でサイトへのアクセスが2ページ増える）。超えたら利用者に区分を押してもらう待ちにする。"""
+        if self._kind_retries >= KIND_RETRY_LIMIT:
+            return self._wait_for_auth(f'{BULK_STORE_LABELS[self.store]}の機種一覧が空のままです（開き直しは'
+                                       f'{KIND_RETRY_LIMIT}回まで）。店のトップで対象の区分を押し、機種一覧を開いてください。', url)
+        self._kind_retries += 1
+        forget_kind_code(self.store)
+        self._may_open_list = True
+        self.report('preparing', '機種一覧が空のため、店のトップから開き直しています'
+                                 f'（{self._kind_retries}/{KIND_RETRY_LIMIT}回目）')
+        window.load_url(BROWSER_URLS[self.store])
+        return False
 
     def _wait_for_auth(self, message, url=None):
         self._may_open_list = False
@@ -1579,18 +1626,15 @@ class BulkStart:
             probe = window.evaluate_js('window.__databaseAutoProbe && window.__databaseAutoProbe()')
             expected = ('machines',) if kind == 'list' else ('table', 'graph', 'no_racks', 'table_only_return')
             if not isinstance(probe, dict) or probe.get('kind') not in expected:
-                if (kind == 'list' and dynamic_kind_store(self.store) and not self._kind_retry_done
-                        and window.evaluate_js("(document.body && document.body.innerText || '')"
-                                               ".includes('公開中の台データ情報はありません')") is True):
-                    # 覚えた区分の値が古い（一覧が空）。忘れて店のトップから1回だけ開き直す。
-                    self._kind_retry_done = True
-                    forget_kind_code(self.store)
-                    self._may_open_list = True
-                    window.load_url(BROWSER_URLS[self.store])
-                    return False
+                if kind == 'list' and dynamic_kind_store(self.store) and self._empty_kind_list(window):
+                    return self._reopen_kind(window, url)
                 if self.state != 'auth':
                     self.report('preparing', '取り込み対象のページの表示待ち')
                 return False
+        elif kind == 'list' and dynamic_kind_store(self.store) and self._empty_kind_list(window):
+            # 取り込みを始めたあとに、覚えた区分の一覧が空になったときも開き直す（2026-12-11 レビュー#5。前は始める前しか
+            # 見ず、取り込みが「機種一覧の読み込み待ち」のまま止まった）。取り込む日・向きはそのまま続ける。
+            return self._reopen_kind(window, url)
 
         if not self.started:
             try:
