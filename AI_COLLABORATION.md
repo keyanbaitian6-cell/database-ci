@@ -2102,3 +2102,35 @@
 | 実サイトで番長番付のグラフが取れるか・グラフの形 | 未確認 | AI はサイトにアクセスしない。利用者の次の取り込みで確かめる |
 | Android APK | 未更新 | 利用者の指示待ち（Dart のソースだけ直した） |
 - 配布：ソース `5cef375` を `push_ci.py` で正本へ送った（12/11 09:06）。CI [48678633978](https://github.com/imakurudev-eng/database/actions/runs/48678633978) 成功（full・pc ubuntu・pc windows）。閲覧ページを作り直して `database-viewer` `5572747`（`main.dart.js` だけ）。共有カレンダー・Google スクリプトは関係しないので変えていない。
+
+## 2026-12-11 夕方 Gemini（Antigravity）：P-STATION公開取材レポートDeepSearch・イベントまとめ・共有カレンダー＆イベント別注目候補への考察反映
+
+- 依頼：利用者「`https://p-town.dmm.com/shop_reports/576688` pstationの過去のイベント結果です。deepsearchしてイベントのまとめに使って、共有カレンダーなどの結果考察などに反映させてください」。反映範囲は着手前に確認し、利用者選択の「イベントまとめ文書（`STORE_EVENTS.md`）＋共有カレンダー参考メモ（`share_viewer/data.mjs`）＋イベント別注目候補（`database/event_candidates.py`・`database/event_learning.py` → PC生成 → GAS配信 → iPhone閲覧ページ＆共有カレンダー共通）」で実施（PCアプリ画面・Androidアプリは固定メモ欄なしのため対象外）。
+- 基準コミット：正本 `imakurudev-eng/database` `2626f27`（日本時間 2026-12-11 17:04、`python3 tools/push_ci.py --dry-run` で両 `main` 一致を確認）。作業ブランチ：`cloud/20261211-pstation-event-notes`。
+- データ保護・調査の前提と限界：
+  - クラウド環境には原本DB・`journal.sqlite3` は存在せず未閲覧。進行中の前向き検証（`EVENT_DEEPSEARCH_PLAN_20261203.md` D1〜D4、`EVENT_RANGE_PLAN_20261112.md` R1〜R4、`pstation-forward-20261108` 等）の途中成績や判定ロジックには一切触れず、本番の採点・翌日候補・日次学習・Googleスクリプト・Dart本体・Android APK は未変更。
+  - 起点URL `576688`（2026-12-11 スロセレ）は当日17〜18時の中間公開前。DMMぱちタウン（`p-town.dmm.com`）はクラウド環境からの直接ブラウザ接続が CloudFront により遮断（HTTP 403）されたため、各記事内の**データ表画像そのものは未読**。Google検索経由のDMMぱちタウン本文・掲載機種・公式企画解説、およびホールナビ・ペカセンの公開集計のみを一次情報として整理した（DMM公式「公約は一切なし」を明記し、AIによる公約推測は書かない）。
+- 変更ファイルと方針（自分の変更9ファイルのみ）：
+  1. `STORE_EVENTS.md`：利用者の説明・答え合わせ画像と明確に枠を分け、「公開取材レポートの記録（DMMぱちタウン・ホールナビ・ペカセン等、2026-12-11 調査）」セクションを追記（スロセレ・大和の神〔月読命/天照大御神/須佐之男命/火乃迦具土〕・超RePlay取材・ツキヌケ取材・終末への挑戦・COME BACK取材／CLIMAX／アルティメットスロット・全国結集取材・スロパチ来店取材(赤)・スロパチガール来店S の確認日・傾向・根拠・注意点）。
+  2. `share_viewer/data.mjs`：`EVENT_TREND_CAVEAT` に「公開取材レポートの整理」「公約なし」を明記。`eventTrendNotes`（P-STATION）へ上記各取材の参考メモ（スロセレの金曜・17〜18時3機種時間差開示・全国実測447回-74枚の補足含む。終末への挑戦は `caution`、その他は `info`）と、`storeTrendGuide('pscube:c740601:20')` の更新を追加。イベント名無しの通常日・6の日（`[]`）や既存タグ名は維持。
+  3. `database/event_learning.py`：`_GENERIC_EVENT_WORDS` へ新規取材の汎用語を追加（機種名一致R3の誤爆防止）し、`extract_event_keys` へ10種の正規化キー（`ev:yamato`・`ev:replay`・`ev:tsukinuke`・`ev:shumatsu`・`ev:comeback`・`ev:climax`・`ev:ultimate`・`ev:zenkoku`・`ev:slopachi_girl`・`ev:slopachi_raiten`）を追加。
+  4. `database/event_candidates.py`：`_GENERIC_EVENT_WORDS` を統一し、`_build_pstation_entry` のスロセレ補足＋上記公開取材の参考セクションを追加。機種名併記回（例：`天照大御神(マイジャグ全)`、`ツキヌケ取材（北斗）`）は R3 機種名一致を最上位に出し公開レポ解説は `collapsed: True`。スロパチガール来店Sは物理3連番候補クラスタ（AT跨ぎ可・ジャグ跨ぎ除外）、大和の神・スロパチ来店取材は日次候補集中機種グループを参考抽出。全出力は `display_machine_name` 済み（半角カナ0）かつ `event_candidates_projection.js` 上限内。
+  5. 試験4ファイル：`database_android/tool/test_share_viewer.mjs`・`database_android/tool/test_share_trend_notes_browser.mjs`・`database/tests/test_event_candidates.py`・`database/tests/test_event_learning.py` へ各取材の単体・誤爆防止・GAS射影互換・ブラウザ表示試験を追加。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| イベント関連 Python 単体試験（GAS射影互換・半角カナ0含む） | 済（126件 OK） | `cd database && TZ=Asia/Tokyo python3 -B -m unittest discover -s tests -p "test_event_*.py" -v`（126件・17.233秒 OK。新規 `test_pstation_public_report_events_and_gas_projection`・`test_pstation_public_report_event_keys_and_no_false_machine_match` 含む） |
+| 共有カレンダー・イベント関連 非ブラウザ JS 単体試験 | 済（83件 OK） | `node --test database_android/tool/test_share_viewer.mjs database_android/tool/test_event_candidates.mjs database_android/tool/test_share_android_entry.mjs database_android/tool/test_event_history.mjs database_android/tool/test_event_history_shared.mjs database_android/tool/test_share_icon_assets.mjs`（83/83 PASS） |
+| 共有カレンダー公開資材ステージング検証 | 済 | `python3 database_android/tool/stage_share_viewer.py /tmp/stage-share-20261211`（20ファイル、版 `fec9945f64b1`、記録の文字列・スクリプトID混入なし） |
+| 追加したJSファイルの構文チェック | 済 | `node --check share_viewer/data.mjs`・`node --check database_android/tool/test_share_trend_notes_browser.mjs` 終了コード0 |
+| Playwright ブラウザ画面試験（`test_share_trend_notes_browser.mjs` 等）・全体ゲート（`check_before_build.sh`） | 未確認 | クラウド環境に Node 用 `playwright` パッケージ未導入のため未実行。PC側ローカルAIで全体ゲートを実行して確認する |
+| 正本 `main` 反映・共有カレンダー Web 公開（`database-share`）・PC版再起動 | 未実施 | クラウド引き渡しルールに従い `imakurudev-eng/database` の一時ブランチ `cloud/20261211-pstation-event-notes` へ送信（`main` 直接 push・PR 作成なし）。閲覧ページは未変更、共有カレンダーは未公開、APKは未更新（利用者の指示待ち） |
+
+- 引き渡し先：`imakurudev-eng/database` ブランチ `cloud/20261211-pstation-event-notes`
+- PC側ローカルAIでの次の手順：
+  1. `git status` で別作業の混入が無いことを確認し、`git fetch origin cloud/20261211-pstation-event-notes` で取得して最新 `main` へ取り込む（`git merge --ff-only FETCH_HEAD`、進んでいれば `git merge`）。
+  2. 全体ゲート（`bash database_android/tool/check_before_build.sh`）で `ALL PASSED`（`test_share_trend_notes_browser.mjs` 含む全JS画面試験・PC全試験・Flutter全試験）を確認し、結果を `AI_COLLABORATION.md` へ追記してコミット。
+  3. `database_android/tool/stage_share_viewer.py` で `keyanbaitian6-cell/database-share` へ共有カレンダーを公開し、Pages 反映・公開URLでの表示確認を実施。
+  4. `python tools/push_ci.py` で期間内の `main` へ1回送信し、送信後に `git push origin --delete cloud/20261211-pstation-event-notes` で一時ブランチを削除。
+  5. 利用者が PC アプリ（`database/start.cmd`）を再起動すると、次回以降の `event-candidates.json` 生成から新規取材セクションが iPhone 閲覧ページ・共有カレンダーの両方へ反映される。
+

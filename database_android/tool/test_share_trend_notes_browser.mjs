@@ -50,6 +50,7 @@ const pscubeEvents = {
     {store: 'c740601', rate: '20', day: '2026-12-04', name: 'スロセレ', updated_at: '2026-12-03T12:00:00+09:00'},
     {store: 'c740601', rate: '20', day: '2026-12-06', name: '整列ドリラー取材', updated_at: '2026-12-05T12:00:00+09:00'},
     {store: 'c740601', rate: '20', day: '2026-12-07', name: '整列ドリラー取材', updated_at: '2026-12-06T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-12-08', name: '大和の神（月読命）', updated_at: '2026-12-07T12:00:00+09:00'},
   ],
 };
 const birthdays = {entries: [{month: 12, day: 7, name: 'テストキャラ', work: 'テスト作品'}]};
@@ -103,7 +104,7 @@ try {
     await page.getByRole('button', {name: '閉じる'}).click();
     await page.waitForSelector('.sheet', {state: 'detached'});
 
-    // 3. P-STATIONへ切替：今日スロセレ＋明日5のつく日、さらに記録のない未来イベント日（12/6 整列）と誕生日重複日（12/7）の両方で参考メモが出る
+    // 3. P-STATIONへ切替：今日スロセレ＋明日5のつく日、さらに記録のない未来イベント日（12/6 整列、12/8 大和の神）と誕生日重複日（12/7）で参考メモが出る
     await page.getByRole('button', {name: 'P-STATION', exact: true}).click();
     assert.match(await upcoming.innerText(), /スロセレ（前向き検証中）/);
     assert.match(await upcoming.innerText(), /5のつく日／進撃/);
@@ -112,6 +113,13 @@ try {
     assert.match(await sheetNote.innerText(), /整列ドリラー取材（前向き検証中）/);
     assert.match(await sheetNote.innerText(), /設置ちょうど3台機種の全台系が4\/27/);
     assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `P-STATIONイベント比較シートで横はみ出し（${width}px）`);
+    await page.getByRole('button', {name: '閉じる'}).click();
+    await page.waitForSelector('.sheet', {state: 'detached'});
+
+    await page.locator('[data-event-open="2026-12-08"]').click();
+    await sheetNote.waitFor();
+    assert.match(await sheetNote.innerText(), /大和の神（DMM・公開レポ参考）/);
+    assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `大和の神シートで横はみ出し（${width}px）`);
     await page.getByRole('button', {name: '閉じる'}).click();
     await page.waitForSelector('.sheet', {state: 'detached'});
 

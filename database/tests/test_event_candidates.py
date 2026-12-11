@@ -715,6 +715,110 @@ class TestEventCandidatesUnification20261205(unittest.TestCase):
         self.assertEqual(by_store['saiwaichou']['sections'][0]['racks'][0]['rack'], 601)
         self.assertEqual(by_store['nagamachiminami']['sections'][0]['tone'], 'caution')
 
+    def test_pstation_public_report_events_and_gas_projection(self):
+        import shutil
+        import subprocess
+        base_racks = (
+            (1168, 'L戦国乙女5', 5500, 18, 0, 1400),
+            (1170, 'L東京喰種', 6000, 20, 0, 1800),
+            (1171, 'L東京喰種', 5200, 15, 0, 900),
+            (1201, 'ｽﾏｽﾛ北斗の拳', 5000, 18, 0, 1100),
+            (1202, 'ｽﾏｽﾛ北斗の拳', 4800, 16, 0, 700),
+            (1301, 'ﾏｲｼﾞｬｸﾞﾗｰV', 6500, 26, 22, 1300),
+            (1302, 'ﾏｲｼﾞｬｸﾞﾗｰV', 6100, 24, 21, 900),
+            (1303, 'ｼﾞｬｸﾞﾗｰｶﾞｰﾙｽﾞSS', 5000, 18, 16, 400),
+        )
+        rows = [
+            _pscube_row(day, rk, m, g, bb, rb, net)
+            for day in ('2026-12-10', '2026-12-15')
+            for rk, m, g, bb, rb, net in base_racks
+        ]
+        dl = {
+            'format': 'daily-learning', 'version': 1,
+            'days': [
+                {'target': d, 'groups': [
+                    {'store': ec.PSTATION_STORE, 'name': 'L東京喰種', 'active': 'learned',
+                     'selected': [[ec.PSTATION_STORE, '20', 'L東京喰種', 1170],
+                                  [ec.PSTATION_STORE, '20', 'L東京喰種', 1171]],
+                     'learned': [], 'current': []},
+                    {'store': ec.PSTATION_STORE, 'name': 'ﾏｲｼﾞｬｸﾞﾗｰV', 'active': 'learned',
+                     'selected': [[ec.PSTATION_STORE, '20', 'ﾏｲｼﾞｬｸﾞﾗｰV', 1301],
+                                  [ec.PSTATION_STORE, '20', 'ﾏｲｼﾞｬｸﾞﾗｰV', 1302]],
+                     'learned': [], 'current': []},
+                ]}
+                for d in ('2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-16', '2026-12-17', '2026-12-18')
+            ],
+        }
+        source = {
+            'rows': rows,
+            'events': {
+                (ec.PSTATION_STORE, '2026-12-11'): {'name': '天照大御神(マイジャグ全)'},
+                (ec.PSTATION_STORE, '2026-12-12'): {'name': 'スロパチガール来店S'},
+                (ec.PSTATION_STORE, '2026-12-13'): {'name': '終末への挑戦'},
+                (ec.PSTATION_STORE, '2026-12-14'): {'name': '超 Re PLAY取材'},
+                (ec.PSTATION_STORE, '2026-12-16'): {'name': 'ツキヌケ取材（北斗）'},
+                (ec.PSTATION_STORE, '2026-12-17'): {'name': 'スロパチステーション来店取材(赤)'},
+                (ec.PSTATION_STORE, '2026-12-18'): {'name': 'COME BACK取材'},
+            },
+            'history_weeks': {},
+            'low_racks_by_day': {},
+            'daily_doc': dl,
+        }
+        targets = ['2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-16', '2026-12-17', '2026-12-18']
+        doc = ec.build_document(source, now=datetime(2026, 12, 16, 1, 0, tzinfo=ec.JST), target_days=targets)
+        self.assertIsNone(HALF_KANA_RE.search(json.dumps(doc, ensure_ascii=False)))
+        by_day = {d['target']: d['stores'][0] for d in doc['days']}
+
+        # 12/11：機種名一致（マイジャグ）が先頭、大和の神は折りたたみで併記
+        d11 = by_day['2026-12-11']
+        self.assertIn('対象機種のピックアップ', d11['sections'][0]['title'])
+        yamato_sec = next(s for s in d11['sections'] if '大和の神' in s['title'])
+        self.assertTrue(yamato_sec['collapsed'])
+        self.assertGreaterEqual(len(yamato_sec['groups']), 1)
+
+        # 12/12：スロパチガール来店S → 物理3連番候補（AT機種跨ぎ可・ジャグ跨ぎ除外）、ジャグラーガールズへ誤爆しない
+        d12 = by_day['2026-12-12']
+        self.assertFalse(any('対象機種のピックアップ' in s['title'] for s in d12['sections']))
+        girl_sec = next(s for s in d12['sections'] if 'スロパチガール来店S' in s['title'])
+        girl_racks = [g['racks'] for g in girl_sec['groups']]
+        self.assertIn([1168, 1170, 1171], girl_racks)
+        self.assertNotIn([1301, 1302, 1303], girl_racks)
+
+        # 12/13：終末への挑戦は caution
+        self.assertEqual(by_day['2026-12-13']['sections'][0]['tone'], 'caution')
+        # 12/14：超 Re PLAY取材
+        self.assertIn('超RePlay取材', by_day['2026-12-14']['sections'][0]['title'])
+        # 12/16：ツキヌケ取材（北斗）→ 機種名一致が先頭、ツキヌケは折りたたみ
+        d16 = by_day['2026-12-16']
+        self.assertIn('対象機種のピックアップ', d16['sections'][0]['title'])
+        tsuki_sec = next(s for s in d16['sections'] if 'ツキヌケ取材' in s['title'])
+        self.assertTrue(tsuki_sec['collapsed'])
+        # 12/17：スロパチ来店取材(赤) → 候補集中グループあり（ガールには誤爆しない）
+        d17 = by_day['2026-12-17']
+        self.assertEqual(len(d17['sections']), 1)
+        self.assertIn('スロパチ来店取材', d17['sections'][0]['title'])
+        self.assertGreaterEqual(len(d17['sections'][0]['groups']), 1)
+        # 12/18：COME BACK取材
+        self.assertIn('COME BACK取材', by_day['2026-12-18']['sections'][0]['title'])
+
+        # GAS 射影（event_candidates_projection.js）で上限・スキーマ違反が無いこと
+        if shutil.which('node'):
+            proj_js = Path(__file__).resolve().parents[2] / 'database_android' / 'tool' / 'event_candidates_projection.js'
+            node_code = (
+                f"const fs = require('fs'), vm = require('vm');"
+                f"const ctx = {{}};"
+                f"vm.runInNewContext(fs.readFileSync({json.dumps(str(proj_js))}, 'utf8'), ctx);"
+                f"const raw = JSON.parse(fs.readFileSync(0, 'utf8'));"
+                f"const out = ctx.projectEventCandidates(raw);"
+                f"if (!out || out.days.length !== {len(targets)}) process.exit(2);"
+            )
+            proc = subprocess.run(
+                ['node', '-e', node_code],
+                input=json.dumps(doc, ensure_ascii=False),
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f'GAS射影失敗: stdout={proc.stdout} stderr={proc.stderr}')
+
 
 if __name__ == '__main__':
     unittest.main()

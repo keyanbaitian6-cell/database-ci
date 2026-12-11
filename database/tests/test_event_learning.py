@@ -610,6 +610,36 @@ class TestEndToEndLearningAndGasProjection(unittest.TestCase):
             finally:
                 state_db2.close()
 
+    def test_pstation_public_report_event_keys_and_no_false_machine_match(self):
+        machines = ['スマスロ北斗の拳', 'マイジャグラーV', 'ジャグラーガールズSS', 'L東京喰種']
+        cases = (
+            ('大和の神 月読命', 'ev:yamato', []),
+            ('天照大御神(マイジャグ全)', 'ev:yamato', ['マイジャグラーV']),
+            ('須佐之男命', 'ev:yamato', []),
+            ('火乃迦具土', 'ev:yamato', []),
+            ('超 Re PLAY取材', 'ev:replay', []),
+            ('ツキヌケ取材（北斗）', 'ev:tsukinuke', ['スマスロ北斗の拳']),
+            ('終末への挑戦', 'ev:shumatsu', []),
+            ('COME BACK取材', 'ev:comeback', []),
+            ('CLIMAX', 'ev:climax', []),
+            ('アルティメットスロット', 'ev:ultimate', []),
+            ('全国結集取材', 'ev:zenkoku', []),
+            ('スロパチガール来店S', 'ev:slopachi_girl', []),
+            ('スロパチステーション来店取材(赤)', 'ev:slopachi_raiten', []),
+        )
+        for ev_name, expected_key, expected_machines in cases:
+            matched = el.extract_event_machine_matches(ev_name, machines)
+            self.assertEqual(matched, expected_machines, msg=f'{ev_name} の機種一致が期待と異なる')
+            keys = el.extract_event_keys(
+                ec.PSTATION_STORE, '2026-12-12', _prior_event(ev_name, '2026-12-12'),
+                matched_machines=matched,
+            )
+            self.assertIn(expected_key, keys, msg=f'{ev_name} で {expected_key} が抽出されない: {keys}')
+            if expected_key == 'ev:slopachi_girl':
+                self.assertNotIn('ev:slopachi_raiten', keys)
+            if expected_key == 'ev:slopachi_raiten':
+                self.assertNotIn('ev:slopachi_girl', keys)
+
 
 if __name__ == '__main__':
     unittest.main()

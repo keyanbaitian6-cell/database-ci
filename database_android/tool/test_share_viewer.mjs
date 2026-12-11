@@ -924,6 +924,17 @@ test('共有カレンダー専用のイベント・特定日参考メモ：3店�
   assert.deepEqual(pSlosele.map(n => n.tag), ['スロセレ（前向き検証中）']);
   const p6 = eventTrendNotes('pscube:c740601:20', '2026-12-06', '');
   assert.deepEqual(p6, [], '6のつく日の通常日（P-STATION）は根拠なしのため出さない');
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-08', '大和の神 月読命').map(n => n.tag), ['大和の神（DMM・公開レポ参考）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-08', '＊天照大御神(マイジャグ全)＊').map(n => n.tag), ['大和の神（DMM・公開レポ参考）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-08', '須佐之男命').map(n => n.tag), ['大和の神（DMM・公開レポ参考）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-08', '火乃迦具土').map(n => n.tag), ['大和の神（DMM・公開レポ参考）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-26', '超 Re PLAY取材＊').map(n => n.tag), ['超RePlay取材（DMM・公開レポ参考）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-01', 'ツキヌケ取材（北斗）').map(n => n.tag), ['ツキヌケ取材（DMM・確認2回）']);
+  const pShumatsu = eventTrendNotes('pscube:c740601:20', '2026-12-06', '終末への挑戦');
+  assert.deepEqual(pShumatsu.map(n => [n.tag, n.tone]), [['終末への挑戦（DMM・パチスロ混合）', 'caution']]);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-06', 'COME BACK取材').map(n => n.tag), ['COME BACK取材（DMM・1回のみ）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-12', 'スロパチガール来店S').map(n => n.tag), ['スロパチガール来店S（公開レポ参考）']);
+  assert.deepEqual(eventTrendNotes('pscube:c740601:20', '2026-12-12', 'スロパチステーション来店取材(赤)').map(n => n.tag), ['スロパチ来店取材（公開レポ参考）']);
 
   // 長町南：バラエティ・4台構成・半列・無関係
   assert.deepEqual(eventTrendNotes('nagamachiminami', '2026-12-04', 'バラエティ').map(n => n.tag), ['バラエティ週']);
@@ -947,6 +958,11 @@ test('共有カレンダー専用のイベント・特定日参考メモ：3店�
     const g = storeTrendGuide(store);
     assert.ok(g && g.strong.length > 0 && g.avoid.length > 0);
   }
+  const pstGuide = storeTrendGuide('pscube:c740601:20');
+  assert.ok(pstGuide.watch.some(t => t.includes('大和の神')));
+  assert.ok(pstGuide.watch.some(t => t.includes('超RePlay取材')));
+  assert.ok(pstGuide.watch.some(t => t.includes('スロパチ系')));
+  assert.ok(pstGuide.avoid.some(t => t.includes('終末への挑戦')));
   assert.equal(storeTrendGuide('unknown'), null);
 });
 

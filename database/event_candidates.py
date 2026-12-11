@@ -57,6 +57,8 @@ _GENERIC_EVENT_WORDS = (
     '取材', '来店', '開催', '調査', '公約', '導入', '新台', '入替', '周年', '特定日',
     'ドリラー', '整列', '進撃', 'スロセレ', '半列', '構成', '全台', '並び', '末尾',
     'ジャンジャン', 'ドリドリ', 'ジャグラー', 'ハナハナ', 'ノーマル', 'AT', 'BT',
+    'ぱちタウン', 'パチタウン', 'コレクション', 'ツキヌケ', '超RePlay', 'COMEBACK', 'CLIMAX',
+    '全国結集', 'スロパチ', 'スロパチガール', 'スロパチステーション',
 )
 
 # 長町南バラエティの島ブロック定義（2026-12 確認済みフロア構成）。
@@ -669,6 +671,16 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
     is_day23 = d_num == 23 or 'REEVOLUTION' in ev_upper
     is_seiretsu = '整列' in ev
     is_slosele = 'スロセレ' in ev
+    is_yamato = any(k in ev for k in ('大和ノ神', '月読命', '天照大御神', '須佐之男命', '火乃迦具土', '建御雷'))
+    is_replay = '超REPLAY' in ev_upper or 'REPLAY取材' in ev_upper
+    is_tsukinuke = 'ツキヌケ' in ev
+    is_shumatsu = '終末ヘノ挑戦' in ev
+    is_comeback = 'COMEBACK' in ev_upper
+    is_climax = 'CLIMAX' in ev_upper
+    is_ultimate = 'アルティメットスロット' in ev or 'ULTIMATESLOT' in ev_upper
+    is_zenkoku = '全国結集' in ev
+    is_slopachi_girl = 'スロパチガール' in ev
+    is_slopachi_raiten = not is_slopachi_girl and ('スロパチステーション' in ev or 'スロパチ来店' in ev)
     is_janjan = 'ジャンジャンドリドリ' in ev
     is_caution_center = 'THECENTERA' in ev_upper
     is_caution_code = 'CODENUMBER' in ev_upper
@@ -686,62 +698,30 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
         if recent3_start <= d <= input_day and isinstance(r.get('rack'), int):
             recent3_by_rack[r['rack']].append(r)
 
-    matched_machines = _extract_event_machine_matches(event_name, list(floor.values()))
+    by_machine: dict[str, list[int]] = defaultdict(list)
+    for rk, m in floor.items():
+        by_machine[m].append(rk)
 
-    tags: list[dict] = []
-    sections: list[dict] = []
-
-    if is_seiretsu:
-        tags.append({'label': '整列ドリラー取材', 'tone': 'info'})
-        # 1) 設置ちょうど3台機種の全一覧（前向き検証中 D4）
-        by_machine: dict[str, list[int]] = defaultdict(list)
+    def _candidate_concentrated_groups(limit: int = 6) -> list[dict]:
+        cand_by_m: dict[str, list[int]] = defaultdict(list)
         for rk, m in floor.items():
-            by_machine[m].append(rk)
-        three_groups: list[tuple[tuple, dict]] = []
-        for m, rks in sorted(by_machine.items()):
-            if len(rks) != 3:
+            if rk in dl['selected'] or rk in dl['learned'] or rk in dl['current']:
+                cand_by_m[m].append(rk)
+        out_groups: list[dict] = []
+        for m, rks in sorted(cand_by_m.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            if len(rks) < 2:
                 continue
-            rks_sorted = sorted(rks)
-            nets3 = [record_net(r) for rk in rks_sorted for r in recent3_by_rack.get(rk, [])]
-            known_nets = [n for n in nets3 if n is not None]
-            sum3 = sum(known_nets) if known_nets else None
-            sel_cnt = sum(1 for rk in rks_sorted if rk in dl['selected'])
-            any_cnt = sum(1 for rk in rks_sorted if rk in dl['selected'] or rk in dl['learned'] or rk in dl['current'])
-            g_tags = ['設置3台']
-            if sel_cnt:
-                g_tags.append(f'採用{sel_cnt}台')
-            elif any_cnt:
-                g_tags.append(f'候補{any_cnt}台')
-            if is_pscube_physical_adjacent(rks_sorted[0], rks_sorted[1]) and is_pscube_physical_adjacent(rks_sorted[1], rks_sorted[2]):
-                g_tags.append('3連番')
-            detail = f'直近3日合計 {_signed_medals(sum3)}'
-            if any_cnt:
-                detail += f'・日次候補 {any_cnt}/3台'
-            sort_key = (-sel_cnt, -any_cnt, sum3 if sum3 is not None else 0, rks_sorted[0])
-            three_groups.append((sort_key, {
+            rks_s = sorted(rks)[:8]
+            out_groups.append({
                 'title': display_machine_name(m),
-                'racks': rks_sorted,
+                'racks': rks_s,
                 'machine': display_machine_name(m),
-                'detail': detail,
-                'tags': g_tags[:3],
-            }))
-        three_groups.sort(key=lambda x: x[0])
-        if three_groups:
-            sections.append({
-                'title': f'設置ちょうど3台機種（全台系候補・{len(three_groups)}機種）',
-                'badge': '前向き検証中',
-                'tone': 'strong',
-                'note': '過去3回・答え合わせ27箇所で設置3台機種の全台系が4/27（無作為の約4.5倍・p=0.009）。4・9欠番と500G未満台も含めて自動抽出しています。',
-                'collapsed': False,
-                'metrics': [],
-                'racks': [],
-                'groups': [g for _, g in three_groups[:MAX_GROUPS]],
-                '_rule_id': 'ps:seiretsu_size3',
-                '_event_keys': ['ev:seiretsu'],
-                '_category': 'cat:size_3',
+                'detail': f'日次候補 {len(rks)}台が集中',
+                'tags': ['候補集中', f'{len(rks)}台'],
             })
+        return out_groups[:limit]
 
-        # 2) 物理3連番窓の候補密集クラスタ（ジャグ・ハナは機種内のみ、AT・A/BTは機種跨ぎ許可）
+    def _physical_triple_clusters(limit: int = 10) -> list[dict]:
         ordered_racks = sorted(floor.keys())
         clusters: list[tuple[tuple, dict]] = []
         has_dl = bool(dl['selected'] or dl['learned'] or dl['current'])
@@ -795,6 +775,62 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 'tags': c_tags[:3],
             }))
         clusters.sort(key=lambda x: x[0])
+        return [g for _, g in clusters[:limit]]
+
+    matched_machines = _extract_event_machine_matches(event_name, list(floor.values()))
+
+    tags: list[dict] = []
+    sections: list[dict] = []
+
+    if is_seiretsu:
+        tags.append({'label': '整列ドリラー取材', 'tone': 'info'})
+        # 1) 設置ちょうど3台機種の全一覧（前向き検証中 D4）
+        three_groups: list[tuple[tuple, dict]] = []
+        for m, rks in sorted(by_machine.items()):
+            if len(rks) != 3:
+                continue
+            rks_sorted = sorted(rks)
+            nets3 = [record_net(r) for rk in rks_sorted for r in recent3_by_rack.get(rk, [])]
+            known_nets = [n for n in nets3 if n is not None]
+            sum3 = sum(known_nets) if known_nets else None
+            sel_cnt = sum(1 for rk in rks_sorted if rk in dl['selected'])
+            any_cnt = sum(1 for rk in rks_sorted if rk in dl['selected'] or rk in dl['learned'] or rk in dl['current'])
+            g_tags = ['設置3台']
+            if sel_cnt:
+                g_tags.append(f'採用{sel_cnt}台')
+            elif any_cnt:
+                g_tags.append(f'候補{any_cnt}台')
+            if is_pscube_physical_adjacent(rks_sorted[0], rks_sorted[1]) and is_pscube_physical_adjacent(rks_sorted[1], rks_sorted[2]):
+                g_tags.append('3連番')
+            detail = f'直近3日合計 {_signed_medals(sum3)}'
+            if any_cnt:
+                detail += f'・日次候補 {any_cnt}/3台'
+            sort_key = (-sel_cnt, -any_cnt, sum3 if sum3 is not None else 0, rks_sorted[0])
+            three_groups.append((sort_key, {
+                'title': display_machine_name(m),
+                'racks': rks_sorted,
+                'machine': display_machine_name(m),
+                'detail': detail,
+                'tags': g_tags[:3],
+            }))
+        three_groups.sort(key=lambda x: x[0])
+        if three_groups:
+            sections.append({
+                'title': f'設置ちょうど3台機種（全台系候補・{len(three_groups)}機種）',
+                'badge': '前向き検証中',
+                'tone': 'strong',
+                'note': '過去3回・答え合わせ27箇所で設置3台機種の全台系が4/27（無作為の約4.5倍・p=0.009）。4・9欠番と500G未満台も含めて自動抽出しています。',
+                'collapsed': False,
+                'metrics': [],
+                'racks': [],
+                'groups': [g for _, g in three_groups[:MAX_GROUPS]],
+                '_rule_id': 'ps:seiretsu_size3',
+                '_event_keys': ['ev:seiretsu'],
+                '_category': 'cat:size_3',
+            })
+
+        # 2) 物理3連番窓の候補密集クラスタ（ジャグ・ハナは機種内のみ、AT・A/BTは機種跨ぎ許可）
+        clusters = _physical_triple_clusters(limit=10)
         if clusters:
             sections.append({
                 'title': '3台並び候補（物理連番・候補密集）',
@@ -804,7 +840,7 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 'collapsed': False,
                 'metrics': [],
                 'racks': [],
-                'groups': [g for _, g in clusters[:10]],
+                'groups': clusters,
                 '_rule_id': 'ps:seiretsu_cluster',
                 '_event_keys': ['ev:seiretsu'],
                 '_category': 'cat:triple_block',
@@ -875,32 +911,15 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
 
     if is_slosele:
         tags.append({'label': 'スロセレ', 'tone': 'info'})
-        # 日次候補が同じ機種に3台以上集まっている機種を上位表示
-        cand_by_m: dict[str, list[int]] = defaultdict(list)
-        for rk, m in floor.items():
-            if rk in dl['selected'] or rk in dl['learned'] or rk in dl['current']:
-                cand_by_m[m].append(rk)
-        slo_groups = []
-        for m, rks in sorted(cand_by_m.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-            if len(rks) < 2:
-                continue
-            rks_s = sorted(rks)[:8]
-            slo_groups.append({
-                'title': display_machine_name(m),
-                'racks': rks_s,
-                'machine': display_machine_name(m),
-                'detail': f'日次候補 {len(rks)}台が集中',
-                'tags': ['候補集中', f'{len(rks)}台'],
-            })
         sections.append({
             'title': 'スロセレ（全台系・3台並び塊の後ヅモ参考）',
             'badge': '前向き検証中',
             'tone': 'info',
-            'note': '過去4回中2回で全台系＋有意な3台並び塊（10/9マイV 22/28、10/30ファンキー 8/8）。当日発表の対象機種と塊への後ヅモ向きです。',
+            'note': '公開レポ確認10回すべて金曜開催で、当日17〜18時中間公開の3機種時間差開示型（全国実測447回は平均-74枚で全体甘めではない）。自前DB過去4回中2回で全台系＋有意な3台並び塊（10/9マイV 22/28、10/30ファンキー 8/8）。当日発表機種と塊への後ヅモ向きです。',
             'collapsed': False,
             'metrics': [],
             'racks': [],
-            'groups': slo_groups[:6],
+            'groups': _candidate_concentrated_groups(limit=6),
             '_rule_id': 'ps:slosele_group',
             '_event_keys': ['ev:slosele'],
             '_category': 'cat:store_all',
@@ -932,6 +951,156 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
             '_rule_id': 'ps:machine_match',
             '_event_keys': ['ev:machine_match'],
             '_category': 'cat:machine_match',
+        })
+
+    if is_yamato:
+        tags.append({'label': '大和の神', 'tone': 'info'})
+        sections.append({
+            'title': '大和の神（DMM・公開レポ参考）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認10回（10/26〜28の3日連続や2のつく日の月読命起用あり）。神名ごとに仕掛けの型が変わり、東北実測73回は平均-79枚・プラス率34.8%と全体甘めではないピックアップ集中型。機種名併記回は該当機種が第一候補です。',
+            'collapsed': bool(matched_machines),
+            'metrics': [],
+            'racks': [],
+            'groups': _candidate_concentrated_groups(limit=6),
+            '_event_keys': ['ev:yamato'],
+            '_category': 'cat:store_all',
+        })
+
+    if is_replay:
+        tags.append({'label': '超RePlay取材', 'tone': 'info'})
+        sections.append({
+            'title': '超RePlay取材（DMM・公開レポ参考）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認8回中7回が6のつく日（うち6回が26日）。スロット中心でスマスロ上位台とジャグラー定番が掲載されますが、自前DB長期では6のつく日のノーマル全体は差なし（31回・p=0.878）のため一部主力機種の参考止まりです。',
+            'collapsed': True,
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:replay'],
+            '_category': 'cat:store_all',
+        })
+
+    if is_tsukinuke:
+        tags.append({'label': 'ツキヌケ取材', 'tone': 'info'})
+        sections.append({
+            'title': 'ツキヌケ取材（DMM・確認2回）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認2回（7/22・11/1）。11/1はスマスロ北斗が全台プラス（6/6・1088番+11,887pt）、7/22はSBJ・マギレコ・カバネリが掲載。スマスロ主力の強い塊向けですが回数少なく再現性は要観察（機種名併記があれば優先）。',
+            'collapsed': bool(matched_machines),
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:tsukinuke'],
+            '_category': 'cat:at_other',
+        })
+
+    if is_shumatsu:
+        tags.append({'label': '終末への挑戦（注意）', 'tone': 'caution'})
+        sections.append({
+            'title': '終末への挑戦（DMM・パチスロ混合）',
+            'badge': '注意',
+            'tone': 'caution',
+            'note': '公開レポ確認6回すべて土日開催のパチ・スロ混合取材。L東京喰種・戦国乙女5・真打吉宗・SAO2等の掲載がある一方、パチンコ比重も高く、自前DB長期では土日のノーマル全体に差なし（87日・p=0.149）のため過度な期待は禁物です。',
+            'collapsed': False,
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:shumatsu'],
+            '_category': 'cat:store_all',
+        })
+
+    if is_comeback:
+        tags.append({'label': 'COME BACK取材', 'tone': 'info'})
+        sections.append({
+            'title': 'COME BACK取材（DMM・過去1回のみ）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認1回（11/6・パチスロ混合。スロはかぐや様・ゴジエヴァ2掲載）。まだ1回のみで再現未確認です。',
+            'collapsed': True,
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:comeback'],
+            '_category': 'cat:store_all',
+        })
+
+    if is_climax:
+        tags.append({'label': 'CLIMAX', 'tone': 'info'})
+        sections.append({
+            'title': 'CLIMAX（DMM・過去1回のみ）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認1回（6/30・パチスロ混合。スロはジャグラーガールズSS・カバネリ海門掲載）。まだ1回のみで再現未確認です。',
+            'collapsed': True,
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:climax'],
+            '_category': 'cat:store_all',
+        })
+
+    if is_ultimate:
+        tags.append({'label': 'アルティメットスロット', 'tone': 'info'})
+        sections.append({
+            'title': 'アルティメットスロット（DMM・過去1回のみ）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認1回（2/4・スロット専。モンキーV・L東京喰種掲載）。まだ1回のみで再現未確認です。',
+            'collapsed': True,
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:ultimate'],
+            '_category': 'cat:at_other',
+        })
+
+    if is_zenkoku:
+        tags.append({'label': '全国結集取材', 'tone': 'info'})
+        sections.append({
+            'title': '全国結集取材（DMM・過去1回のみ）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': '公開レポ確認1回（9/19。リコリコ+8,800枚・青ブタ+8,600枚・真打吉宗+7,900枚など機種単位で好調台複数）。まだ1回のみで再現未確認です。',
+            'collapsed': True,
+            'metrics': [],
+            'racks': [],
+            'groups': [],
+            '_event_keys': ['ev:zenkoku'],
+            '_category': 'cat:store_all',
+        })
+
+    if is_slopachi_girl:
+        tags.append({'label': 'スロパチガール来店S', 'tone': 'info'})
+        sections.append({
+            'title': 'スロパチガール来店S（並び参考・公開レポ）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': 'ホールナビ全国1,670件で平均+33枚・稼働+903G増。P-STATION詳細確認（11/14・並び85人・29台平均+1,728枚）では4〜5台並び×7箇所（AT/BT系は機種跨ぎ4箇所、マイジャグVIは機種内4台並び）。詳細確認1回のため再現は継続観察です。',
+            'collapsed': False,
+            'metrics': [],
+            'racks': [],
+            'groups': _physical_triple_clusters(limit=8),
+            '_event_keys': ['ev:slopachi_girl'],
+            '_category': 'cat:triple_block',
+        })
+
+    if is_slopachi_raiten:
+        tags.append({'label': 'スロパチ来店取材', 'tone': 'info'})
+        sections.append({
+            'title': 'スロパチ来店取材（全台・高配分参考・公開レポ）',
+            'badge': '公開レポ参考',
+            'tone': 'info',
+            'note': 'P-STATION詳細確認（11/27赤・並び416人・109台平均+1,292枚）では真打吉宗4/4・スマスロ北斗6/6・マイV 10/11など全台・高配分が複数。一方ゴージャグ3（2/31）など非対象は弱めのメリハリ。詳細確認1回のため再現は継続観察です。',
+            'collapsed': False,
+            'metrics': [],
+            'racks': [],
+            'groups': _candidate_concentrated_groups(limit=6),
+            '_event_keys': ['ev:slopachi_raiten'],
+            '_category': 'cat:store_all',
         })
 
     if is_janjan:
