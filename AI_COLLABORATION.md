@@ -2101,3 +2101,4 @@
 | 回帰なし | 済 | PC 全試験 1640件（直す前は上の1件が失敗→直して `test_meruhen_bulk.py` 42件 OK）、`flutter analyze --no-pub --no-fatal-infos` OK（info のみ）、`flutter test --no-pub` 973件 OK |
 | 実サイトで番長番付のグラフが取れるか・グラフの形 | 未確認 | AI はサイトにアクセスしない。利用者の次の取り込みで確かめる |
 | Android APK | 未更新 | 利用者の指示待ち（Dart のソースだけ直した） |
+- 配布：ソース `5cef375` を `push_ci.py` で正本へ送った（12/11 09:06）。CI [48678633978](https://github.com/imakurudev-eng/database/actions/runs/48678633978) 成功（full・pc ubuntu・pc windows）。閲覧ページを作り直して `database-viewer` `5572747`（`main.dart.js` だけ）。共有カレンダー・Google スクリプトは関係しないので変えていない。
