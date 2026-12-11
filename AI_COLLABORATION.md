@@ -2070,4 +2070,34 @@
 | 2回目の全体ゲート（Gemini 取り込み後 `035759e`） | 済 | `check_before_build.sh` ALL PASSED：PC 1635件、UTC 31件、Flutter 972件（Flutter 3.47.1、`--enforce-lockfile`）、analyze OK、JS・画面試験 116項目 OK（新しい `test_viewer_daily_learning_browser` を含む） |
 | 12/10〜11 に名掛丁へ違う区分のデータが保存されていないか | 未確認 | 機種名で確かめられる（次の作業） |
 
-- 配布の状態：ソースは未送信（このあと `push_ci.py`）。閲覧用 Google スクリプト2本・閲覧ページ・共有カレンダーは未反映（このあと）。Android APK は未更新（利用者の指示待ち）。
+- 配布の状態：
+  - ソース：`0c52afa` を `tools/push_ci.py` で正本（`imakurudev-eng/database`）へ送った（日本時間 12/11 08:41）。一時ブランチ `cloud/20261211-vegas-review-viewer` は送信後に消した。CI：[48674884047](https://github.com/imakurudev-eng/database/actions/runs/48674884047) 成功（full・pc ubuntu・pc windows すべて success）。
+  - 閲覧用 Google スクリプト2本（利用者が Chrome でプロジェクト一覧を開いて貼り替えを依頼。手順は `GOOGLE_SCRIPTS.md`）：
+    - 自分用閲覧のApps Script：前の中身は `793272618ffc`（前回 `dc9d53a` の版）と一致。`0c52afa` の版を貼り、貼ったあと `0c546c4325a9` で一致。保存し、既存のデプロイを新バージョンで更新して**バージョン34**（12/11 8:43）。
+    - 読み取り専用スクリプト：前の中身は `928c590ef3b8` と一致。貼ったあと `e31a53c7b017` で一致。**バージョン27**（12/11 8:44）。
+    - どちらも「新しいデプロイ」は使っておらず URL は同じ。`appsscript.json` は触っていない。クリップボードは空にし、タブは閉じた。
+  - 閲覧ページ：`flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/`（MSYS_NO_PATHCONV=1）→ `stage_viewer.py`（記録の文字 90 種で確認・該当なし）→ `database-viewer` `63f3b04`（中身の変更は `main.dart.js` だけ）。
+  - 共有カレンダー：`stage_share_viewer.py`（版 `a470ddd576c7`・20ファイル）→ 2回目のゲートの `share` ステージと一致 → `database-share` `ee86a5d`（9ファイル）。
+  - Android APK：未更新（利用者の指示待ち）。
+  - 実機（iPhone）での表示：未確認。
+
+## 2026-12-11 朝 Claude（Opus 5.5）：大当たり0回でも500G以上の台はグラフを取る
+
+- 依頼：利用者が iPhone の閲覧ページで、名掛丁 12/10 の L押忍!番長番付 6台が BB・RB とも0（G数 4,740〜7,673）で「大当たり0回（グラフ省略）」になっている画面を送り、「おそらく番長番付は信号が上がらないらしい。500g以上回ってたらグラフも取り込んでください」。
+- 原因：2026-09-29 からの決まり（v12）で、BB+RB が0の台はグラフを取らない（`core.graph_done`・Android `SlotRecord.graphDone`）。信号が上がらない機種は回っていても0回になるため、グラフが取れなかった。
+- 変更：
+  - `database/core.py`：`no_hit_graph_wanted(row)`（0回でも `games >= 500` かつ日付が 2026-12-10 以降なら取る）を足し、`graph_done` がそれを使う。機種一覧の印（済 n/m）・次の台・日の完了・一括取り込みの済みの判定は、すべて `graph_done` を通るので一緒に変わる。
+  - `database/browser_import.py`：表を保存したときの「大当たり0回のn台はグラフを省略します。」は、本当に省く台だけを数える。
+  - Android `database_android/lib/models.dart`（`noHitGraphWanted`・`graphDone`）・`web_import_page.dart`（同じ文の数え方）：PC と同じ規則。P’s CUBE の保存の行は今までどおり。
+- 変えていないもの：採点と日次学習。グラフが取れていない間は今までどおり「大当たり0回でグラフ省略：終点・維持は0点」、日次学習も非プラス（`no_hits`）。グラフが取れた台は、当たりのある台と同じくグラフで採点する（もとからの動き）。
+- 12/9 以前の日は変えない（済んだ日を未取り込みに戻さない。サイトにもう無い日を「途中」と出し続けないため）。
+- サイトへのアクセスの増え方（保存済みのデータで数えた。11/11〜12/10）：0回かつ500G以上の台は、長町南 10台/30日（1日約0.3台）、幸町 19台/30日（約0.6台）、名掛丁 10台/1日（12/10。番長番付5台など）。1日に増えるグラフのページは約11で、ほとんど名掛丁。
+- 既存の試験1件を直した：`test_meruhen_bulk.py` の `test_verified_list_can_include_an_explicit_no_racks_observation_from_this_run` は、「済んだ台」として0回・ちょうど500Gの台（日付は直近）を置いていたため、新しい決まりで未取り込みになり落ちた。試験の意図（済んだ台がある）を保つため 499G にした。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 0回でも500G以上（12/10以降）は未取り込みとして数え、次の台・機種の印・日の完了に出る（PC） | 済（試験） | `test_vegas_nakakecho.py` `NoHitGraphTests` 5件（500/499G・12/9以前・採点不変・機種の進み具合と日の完了・保存の文） |
+| 同じ（Android・閲覧ページ共通の Dart） | 済（試験） | `next_ungraphed_test.dart`「大当たり0回でも500G以上の台はグラフを取る」 |
+| 回帰なし | 済 | PC 全試験 1640件（直す前は上の1件が失敗→直して `test_meruhen_bulk.py` 42件 OK）、`flutter analyze --no-pub --no-fatal-infos` OK（info のみ）、`flutter test --no-pub` 973件 OK |
+| 実サイトで番長番付のグラフが取れるか・グラフの形 | 未確認 | AI はサイトにアクセスしない。利用者の次の取り込みで確かめる |
+| Android APK | 未更新 | 利用者の指示待ち（Dart のソースだけ直した） |

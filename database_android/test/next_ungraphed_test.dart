@@ -20,12 +20,13 @@ SlotRecord rec(
   String day = '2026-09-18',
   int bb = 10,
   int rb = 5,
+  int games = 3000,
 }) => SlotRecord(
   store: 'saiwaichou',
   day: day,
   machine: 'Lモンキーターン5CE',
   rack: rack,
-  games: 3000,
+  games: games,
   bb: bb,
   rb: rb,
   graph: graph,
@@ -105,7 +106,10 @@ void main() {
         rb: 5,
       ),
     ];
-    expect(c.progressText(store: 'saiwaichou', day: '2026-09-18'), '2026-09-18　幸町 1/1台');
+    expect(
+      c.progressText(store: 'saiwaichou', day: '2026-09-18'),
+      '2026-09-18　幸町 1/1台',
+    );
   });
 
   test('大当たり0回の台はグラフを取らない：次の台・進み具合・印・日の完了で済み扱い', () {
@@ -120,7 +124,10 @@ void main() {
     expect((t.rack, t.remaining), (703, 1));
     t = next(c, rack: 703);
     expect((t.rack, t.remaining), (703, 1));
-    expect(c.progressText(store: 'saiwaichou', day: '2026-09-18'), '2026-09-18　幸町 3/4台');
+    expect(
+      c.progressText(store: 'saiwaichou', day: '2026-09-18'),
+      '2026-09-18　幸町 3/4台',
+    );
     expect(
       c.machineStatuses(
         store: 'saiwaichou',
@@ -393,5 +400,29 @@ void main() {
       '15',
       '16',
     ]);
+  });
+
+  test('大当たり0回でも500G以上の台はグラフを取る（2026-12-10以降の日だけ）', () {
+    // 2026-12-11 利用者「500g以上回ってたらグラフも取り込んでください」。
+    // 名掛丁の L押忍!番長番付 は当たりの信号が上がらず BB・RB 0 のまま。
+    const day = '2026-12-10';
+    expect(noHitGraphWanted('vegasnakakecho', day, 500), isTrue);
+    expect(noHitGraphWanted('vegasnakakecho', day, 499), isFalse);
+    expect(noHitGraphWanted('vegasnakakecho', '2026-12-09', 6499), isFalse);
+    final c = AppController();
+    c.records = [
+      rec(701, day: day, link: url(701), bb: 0, rb: 0, games: 6499),
+      rec(702, day: day, link: url(702), bb: 0, rb: 0, games: 300),
+    ];
+    expect(c.records[0].graphDone, isFalse);
+    expect(c.records[1].graphDone, isTrue);
+    // 取れていない間の採点は今までどおり「グラフ省略」。
+    expect(c.records[0].graphNotNeeded, isTrue);
+    final t = next(c, day: day);
+    expect((t.rack, t.remaining), (701, 1));
+    expect(c.progressText(store: 'saiwaichou', day: day), '$day　幸町 1/2台');
+    // 前の日は済んだまま（未取り込みに戻さない）。
+    c.records = [rec(701, link: url(701), bb: 0, rb: 0, games: 6499)];
+    expect(next(c).reason, 'all_done');
   });
 }

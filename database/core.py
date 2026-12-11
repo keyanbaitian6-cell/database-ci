@@ -2531,9 +2531,23 @@ def juggler_online_made(row):
     return row.get('jo_created') is True and not has_graph(row)
 
 
+NO_HIT_GRAPH_MIN_GAMES = 500
+NO_HIT_GRAPH_FROM = '2026-12-10'
+
+
+def no_hit_graph_wanted(row):
+    """大当たり0回でも、500G以上回った台はグラフを取る（2026-12-11 利用者「500g以上回ってたらグラフも取り込んでください」。
+    名掛丁の L押忍!番長番付 は当たりの信号が上がらず、6台とも BB・RB 0 だった）。2026-12-10 以降の日だけ
+    （それより前の済んだ日を未取り込みに戻さない）。取れていない間の採点は今までどおり（`graph_not_needed`）。
+    Android版 `noHitGraphWanted`。"""
+    games = row.get('games')
+    return (isinstance(games, int) and not isinstance(games, bool) and games >= NO_HIT_GRAPH_MIN_GAMES
+            and str(row.get('day') or '') >= NO_HIT_GRAPH_FROM)
+
+
 def graph_done(row):
-    """グラフが済んでいる（取り込み済み、または大当たり0回で不要）。"""
-    return has_graph(row) or no_hits(row)
+    """グラフが済んでいる（取り込み済み、または大当たり0回で不要。0回でも500G以上ならグラフを取る）。"""
+    return has_graph(row) or (no_hits(row) and not no_hit_graph_wanted(row))
 
 
 def progress_text(store, day):

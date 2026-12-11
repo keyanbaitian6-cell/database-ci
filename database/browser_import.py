@@ -40,7 +40,7 @@ from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_STAR
 import pachinko
 from core import (EXCLUDED_MACHINE_NOTES, EXCLUDED_MACHINE_WORDS, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
                   is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
-                  graph_done, machine_last_capture, machine_progress, no_hits, stale_capture_cutoff, progress_text,
+                  graph_done, machine_last_capture, machine_progress, no_hit_graph_wanted, no_hits, stale_capture_cutoff, progress_text,
                   remember_for_undo, undo_last_save)
 
 BROWSER_URLS = {
@@ -2970,7 +2970,7 @@ def _confirm_table(payload_path, db_path, reports_folder):
         rack_scope = [int(r['rack']) for r in rows]
         step = db.run(lambda store: _next_step(store, day, machine, location, None, rack_scope=rack_scope))
         head = f'{len(saved_rows)}台を保存しました。'
-        no_hit = sum(1 for r in saved_rows if no_hits(r))
+        no_hit = sum(1 for r in saved_rows if no_hits(r) and not no_hit_graph_wanted({**r, 'day': day}))
         if no_hit:
             head += f'大当たり0回の{no_hit}台はグラフを省略します。'
         if step['kind'] == 'next':

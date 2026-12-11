@@ -11,6 +11,11 @@ const storeNames = <String, String>{
 };
 
 /// Viewer scopes keep P's CUBE shops and rates apart from the original stores.
+/// 大当たり0回でも、500G以上回った台はグラフを取る（2026-12-11 利用者「500g以上回ってたらグラフも取り込んでください」。
+/// 名掛丁の L押忍!番長番付 は当たりの信号が上がらない）。2026-12-10 以降の日のメルヘンだけ。PC版 `no_hit_graph_wanted`。
+bool noHitGraphWanted(String store, String day, int games) =>
+    !isPscubeStore(store) && games >= 500 && day.compareTo('2026-12-10') >= 0;
+
 bool isPscubeStore(String value) =>
     RegExp(r'^pscube:c\d+:\d+(?:\.\d+)?$').hasMatch(value);
 
@@ -479,8 +484,8 @@ class SlotRecord {
   String get netLabel => isPscube
       ? (pscubeNetEstimate != null ? '推定差枚' : '差枚')
       : joNet != null
-          ? '差枚'
-          : '推定差枚';
+      ? '差枚'
+      : '推定差枚';
 
   /// その台がプラスで終わったか。分からなければ null（勝率に数えない）。差枚があればその符号、
   /// 無ければグラフの終点がゼロ線より上か（採点の終点と同じく1ピクセル以内はプラスにしない。
@@ -541,7 +546,9 @@ class SlotRecord {
       (!isPscube || extra['at_art'] != null);
 
   /// グラフが済んでいる（取り込み済み、または大当たり0回で不要）。
-  bool get graphDone => graph != null || bb + rb + atArt == 0;
+  bool get graphDone =>
+      graph != null ||
+      (bb + rb + atArt == 0 && !noHitGraphWanted(store, day, games));
 
   SlotRecord copyWith({
     String? store,

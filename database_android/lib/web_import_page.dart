@@ -21,7 +21,8 @@ import 'browser_session.dart';
 import 'auto_capture_state.dart';
 import 'page_readiness.dart';
 import 'import_service.dart';
-import 'models.dart' show isValidRecordDay, storeDisplayName, storeNames;
+import 'models.dart'
+    show isValidRecordDay, noHitGraphWanted, storeDisplayName, storeNames;
 import 'theme.dart';
 import 'web_extraction_channel.dart';
 import 'youtube_request_block.dart';
@@ -877,7 +878,17 @@ class _WebImportPageState extends State<WebImportPage> {
       if (saved == true && _samePage(page) && _autoCurrent(autoToken, page)) {
         // 表を保存したら、そのまま最初のグラフ未取得の台へ移動する。
         // 大当たり0回の台はグラフを取らない（次の台にもしない）。
-        final noHits = rows.where((r) => r.bb + r.rb == 0).length;
+        final noHits = rows
+            .where(
+              (r) =>
+                  r.bb + r.rb == 0 &&
+                  !noHitGraphWanted(
+                    extraction.store ?? '',
+                    extraction.day ?? '',
+                    r.games,
+                  ),
+            )
+            .length;
         await _moveToNext(
           saved:
               '${rows.length}台を保存しました。'

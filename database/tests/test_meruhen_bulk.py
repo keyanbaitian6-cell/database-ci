@@ -410,7 +410,7 @@ class BulkStartTests(unittest.TestCase):
         db = Store(folder / 'db.sqlite3')
         try:
             db.save([dict(store='saiwaichou', kind_code=21, day=DAY, machine='甲', rack=1,
-                          games=500, bb=0, rb=0, max_hold=0, captured_at=datetime.now().astimezone().isoformat())])
+                          games=499, bb=0, rb=0, max_hold=0, captured_at=datetime.now().astimezone().isoformat())])
         finally:
             db.close()
         bridge = bi._Bridge(folder / 'db.sqlite3', folder, __file__)

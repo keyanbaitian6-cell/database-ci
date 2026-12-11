@@ -601,3 +601,49 @@ class VegasKindRetryTests(LearnedKindMixin, unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoHitGraphTests(unittest.TestCase):
+    """大当たり0回でも500G以上回った台はグラフを取る（2026-12-11 利用者「500g以上回ってたらグラフも取り込んでください」。
+    名掛丁の L押忍!番長番付 は信号が上がらず BB・RB 0 のまま）。"""
+
+    def row(self, games, day='2026-12-10', bb=0, rb=0, graph=None):
+        r = {'store': 'vegasnakakecho', 'day': day, 'machine': 'L押忍!番長番付', 'rack': 401,
+             'games': games, 'bb': bb, 'rb': rb, 'max_hold': 0, 'kind_code': 21}
+        if graph:
+            r['graph'] = graph
+        return r
+
+    def test_500_games_or_more_still_needs_a_graph(self):
+        self.assertFalse(core.graph_done(self.row(6499)))
+        self.assertFalse(core.graph_done(self.row(500)))
+        self.assertTrue(core.graph_done(self.row(499)))
+        self.assertTrue(core.graph_done(self.row(0)))
+        # 当たりのある台は今までどおり、グラフが無ければ未取り込み。
+        self.assertFalse(core.graph_done(self.row(3000, bb=1)))
+        # グラフが取れたら済み。
+        self.assertTrue(core.graph_done(self.row(6499, graph={'path': 'M0 0', 'baseline': 0})))
+
+    def test_days_before_the_change_stay_done(self):
+        self.assertTrue(core.graph_done(self.row(6499, day='2026-12-09')))
+        self.assertTrue(core.graph_done(self.row(6499, day='2026-11-20')))
+
+    def test_scoring_without_the_graph_is_unchanged(self):
+        # 取れていない間は今までどおり「大当たり0回でグラフ省略」（終点・維持0点）。
+        self.assertTrue(core.graph_not_needed(self.row(6499)))
+        self.assertFalse(core.graph_not_needed(self.row(6499, graph={'path': 'M0 0', 'baseline': 0})))
+
+    def test_progress_and_day_complete_count_the_wanted_graph(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = core.Store(Path(tmp) / 'db.sqlite3', recording=False)
+            try:
+                store.save([self.row(6499), dict(self.row(300), rack=402)], log_candidates=False)
+                self.assertEqual(core.machine_progress(store, 'vegasnakakecho', '2026-12-10'),
+                                 {'L押忍!番長番付': (1, 2)})
+                self.assertFalse(core.day_fully_graphed(store, '2026-12-10'))
+            finally:
+                store.close()
+
+    def test_save_message_counts_only_skipped_racks(self):
+        source = Path(bi.__file__).read_text(encoding='utf-8')
+        self.assertIn("no_hits(r) and not no_hit_graph_wanted({**r, 'day': day})", source)
