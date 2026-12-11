@@ -2148,3 +2148,4 @@
 | 閲覧ページ・APK・Googleスクリプト | 変更なし | 今回のコミットは関係しない（閲覧ページは公開し直していない。APKは利用者の指示待ち） |
 
 - 送信：`python tools/push_ci.py` で正本へ（日本時間12/11は前半）。CIの結果と一時ブランチの削除は下に追記する。
+- 送信の結果：`ebf28c2` を `push_ci.py` で正本へ送った（12/11 17:55）。CI [48749287879](https://github.com/imakurudev-eng/database/actions/runs/48749287879) 成功（full・pc ubuntu・pc windows）。一時ブランチ `cloud/20261211-pstation-event-notes` は送信後に削除した。
