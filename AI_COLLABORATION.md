@@ -2134,3 +2134,17 @@
   4. `python tools/push_ci.py` で期間内の `main` へ1回送信し、送信後に `git push origin --delete cloud/20261211-pstation-event-notes` で一時ブランチを削除。
   5. 利用者が PC アプリ（`database/start.cmd`）を再起動すると、次回以降の `event-candidates.json` 生成から新規取材セクションが iPhone 閲覧ページ・共有カレンダーの両方へ反映される。
 
+
+## 2026-12-11 夕方 Claude（PC）：Gemini の `cloud/20261211-pstation-event-notes` の取り込み・全体ゲート・共有カレンダー公開
+
+- 依頼：利用者「Gemini（クラウド）が…作成した、P-STATION 公開取材レポートのイベントまとめ…の取り込みと公開をお願いします」（AGENTS.md のクラウド引き渡し手順どおり）。
+- 取り込み：作業コピーの未コミット3ファイル（`meruhen_cloud_sync.gs`・`pscube_cloud_sync.gs`・`share_viewer/capture_health.mjs`）は改行コードだけの違いで中身の差なし（`git diff --stat` 空）、取り込む9ファイルとも重ならないことを確かめた。`git fetch origin cloud/20261211-pstation-event-notes` → `git merge --ff-only FETCH_HEAD` で `2626f27` → `8dd7d2f` に早送り。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 全体ゲート（`check_before_build.sh`、`8dd7d2f`） | 済（ALL PASSED） | PC全試験 1,642件 OK・UTCのイベント試験 OK・Flutter 973件 All tests passed・analyze OK・閲覧ページ作成と stage OK・共有ページ stage OK・JS試験 108本すべて OK（`test_share_trend_notes_browser` を含む。失敗・未実行 0） |
+| 共有カレンダーの公開 | 済 | `stage_share_viewer.py` で版 `35baf8e48783`（20ファイル、記録の文字列・スクリプトID混入なし）。ゲートの `share` 段と `diff -r` で同一。`keyanbaitian6-cell/database-share` `9adc95a`（実際の差は `data.mjs` と版の文字だけの9ファイル）。Pages 48749118469 成功。公開先の `sw.js` が `35baf8e48783`、`data.mjs` に「公開取材」を確認。公開URLをヘッドレスで開いてエラー0 |
+| 参考メモ・イベント別注目候補の実データでの表示 | 未確認 | 共有リンク付きのデータが要るため、AIは画面試験（合成データ）の範囲だけ確認。イベント別注目候補は PC アプリ（`database/start.cmd`）の再起動後、次の `event-candidates.json` 生成から閲覧ページ・共有カレンダーに出る |
+| 閲覧ページ・APK・Googleスクリプト | 変更なし | 今回のコミットは関係しない（閲覧ページは公開し直していない。APKは利用者の指示待ち） |
+
+- 送信：`python tools/push_ci.py` で正本へ（日本時間12/11は前半）。CIの結果と一時ブランチの削除は下に追記する。
