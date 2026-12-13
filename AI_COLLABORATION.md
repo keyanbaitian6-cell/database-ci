@@ -2215,3 +2215,10 @@
 | `event-learning/state.sqlite3` の過去行（当日入力・取り込み途中で固定された行） | 未確認 | 開いていない。消す・採点し直すかは利用者の判断 |
 
 - 送信・公開・Google スクリプトの貼り替えの結果は、この下に追記する。
+- 送信：`03ae498`（`59e1317` と今回の直し・記録）を `python tools/push_ci.py` で正本へ送った（日本時間 12/13 10:49、`23332ed..03ae498`）。CI [49053108382](https://github.com/imakurudev-eng/database/actions/runs/49053108382) は記録の時点では実行中。
+- 公開（`03ae498` から作成）：
+  - 閲覧ページ：`flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` → `stage_viewer.py`（記録の文字 90 種で確認・該当なし）→ `database-viewer` `ce7a695`（中身の差は `index.html`・`main.dart.js`・`pscube/data.mjs`・`pscube/viewer_bridge.mjs` の4ファイル）。Pages 49053260041 成功。
+  - 共有カレンダー：`stage_share_viewer.py`（版 `4908ea9a0dcc`・20ファイル）→ ゲートの `share` 段と `diff -r` で同一 → `database-share` `b8b431d`（中身の差は `data.mjs` と版の文字の9ファイル）。Pages 49053264292 成功。
+  - 実機（iPhone）での表示は未確認。
+- P-STATION 同期スクリプト（`pscube_cloud_sync.gs`、「P-STATION自動同期のApps Script」）の貼り替え：**未実施**。利用者「あとスクリプト変えておいて」を受けて Claude in Chrome で行おうとしたが、拡張機能につながらなかった（Chrome を `--profile-directory=Default` で開き直して3回試し、応答なし）。次に貼るときの照合用：リポジトリの版の改行をそろえた SHA-256 先頭12文字は、新しい版 `59e1317`＝`2c09bf73f749`、前の版の候補 `c4bc9ca`＝`23cc4bead03b`・`7644536`＝`de6ba8740e9d`・`b1d1726`＝`700d9388e7e6`・`c9fd6ae`＝`9a229389309b`（どれもリポジトリの設定行〔`PSCUBE_FOLDER_ID = ''`・`PSCUBE_INCREMENTAL_VIEWER = false`・`PSCUBE_HISTORY_VIEWER = true`〕のまま計算。運用中の中身は設定行の値が違うので、比べるときは設定行をこの値に置き換えてから計算する）。貼るときは今の設定行の値を引き継ぐ（`GOOGLE_SCRIPTS.md`「設定のあるスクリプト」）。
+- Android APK：未更新（利用者の指示待ち。①の取り込み側の直しを含む）。PC は次に `database/start.cmd` で起動したときから効く。
