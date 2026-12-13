@@ -1718,11 +1718,11 @@ class PscubeStore {
     const numbers = ['bb', 'rb', 'at_art', 'games', 'my'];
     String rackDayKey(Map<String, dynamic> r) =>
         jsonEncode([r['store'], r['rate'], r['rack'], r['day']]);
-    // 台・日 → (記録の鍵, 出典)。サイトセブンがアナスロの台を置き換えるときに、別表記の古い記録を消すため。
-    final occupied = <String, (String, Object?)>{
-      for (final e in oldRecords.entries)
-        rackDayKey(e.value): (e.key, e.value['source_site']),
-    };
+    // 台・日 → {記録の鍵: 記録}。補完と正規記録・サイトセブン更新の衝突を、機種名の表記違いや取り込み順によらず同じ規則で解決する。
+    final occupied = <String, Map<String, Map<String, dynamic>>>{};
+    for (final e in oldRecords.entries) {
+      occupied.putIfAbsent(rackDayKey(e.value), () => {})[e.key] = e.value;
+    }
     var added = 0, updated = 0, unchanged = 0, keptLocal = 0;
     await db.transaction((txn) async {
       final batch = txn.batch();
@@ -1747,26 +1747,48 @@ class PscubeStore {
       }
       for (final record in records) {
         final key = _key(record, record: true);
-        // サイトセブンはアナスロで補った台を置き換える（PC `import_backup` と同じ、2026-11-07）。
-        // 機種名の表記が違っても、同じ台・日のアナスロの記録は消す。P’s CUBE本来・サイトセブンどうしは置き換えない。
-        final occupant = occupied[rackDayKey(record)];
-        // 確定前（その日の23:30より前に取った）のサイトセブンの台も、あとで取った台で置き換える（PC と同じ、2026-11-08）。
-        if (record['source_site'] == 'site777' &&
-            occupant != null &&
-            (occupant.$2 == 'anaslo' ||
-                site777Supersedes(oldRecords[occupant.$1], record))) {
-          occupied.remove(rackDayKey(record));
-          if (occupant.$1 != key) {
-            batch.delete('records', where: 'key=?', whereArgs: [occupant.$1]);
-            batch.delete(
-              'rack_captures',
-              where: 'key=?',
-              whereArgs: [occupant.$1],
-            );
+        final identity = rackDayKey(record);
+        final sourceSite = record['source_site'];
+        final occupants = occupied.putIfAbsent(identity, () => {});
+        // PC `import_backup`・閲覧用 `mergeData` と同じ規則：正規記録は同じ台・日の補完記録を別表記でも置き換え、
+        // 正規記録同士の別名衝突は自動削除しない。サイトセブンはアナスロまたは確定前サイトセブンだけを置き換える。
+        if (!['anaslo', 'site777'].contains(sourceSite)) {
+          for (final entry in occupants.entries.toList()) {
+            if (['anaslo', 'site777'].contains(entry.value['source_site']) &&
+                entry.key != key) {
+              batch.delete('records', where: 'key=?', whereArgs: [entry.key]);
+              batch.delete(
+                'rack_captures',
+                where: 'key=?',
+                whereArgs: [entry.key],
+              );
+              oldRecords.remove(entry.key);
+              occupants.remove(entry.key);
+            }
+          }
+        } else if (sourceSite == 'site777') {
+          final blocked = occupants.values.any(
+            (old) =>
+                old['source_site'] != 'anaslo' &&
+                !site777Supersedes(old, record),
+          );
+          if (!blocked && occupants.isNotEmpty) {
+            for (final oldKey in occupants.keys.toList()) {
+              occupants.remove(oldKey);
+              if (oldKey != key) {
+                batch.delete('records', where: 'key=?', whereArgs: [oldKey]);
+                batch.delete(
+                  'rack_captures',
+                  where: 'key=?',
+                  whereArgs: [oldKey],
+                );
+                oldRecords.remove(oldKey);
+              }
+            }
           }
         }
-        if (['anaslo', 'site777'].contains(record['source_site']) &&
-            occupied.containsKey(rackDayKey(record))) {
+        if (['anaslo', 'site777'].contains(sourceSite) &&
+            occupants.isNotEmpty) {
           // 既にある台・日は補完で上書きしない。ただし同じアナスロのページの補完に、後で推定差枚を
           // 付けたときは推定差枚だけ移す（_merge、PC `import_backup` と同じ、2026-11-06）。
           final previous = oldRecords[key];
@@ -1777,15 +1799,18 @@ class PscubeStore {
             continue;
           }
           updated++;
+          oldRecords[key] = moved;
+          occupants[key] = moved;
           batch.insert('records', {
             'key': key,
             'payload': jsonEncode(moved),
           }, conflictAlgorithm: ConflictAlgorithm.replace);
           continue;
         }
-        occupied[rackDayKey(record)] = (key, record['source_site']);
         final previous = oldRecords[key];
         final saved = _merge(previous, record);
+        oldRecords[key] = saved;
+        occupants[key] = saved;
         final numbersChanged =
             previous != null && numbers.any((f) => previous[f] != saved[f]);
         if (previous == null) {

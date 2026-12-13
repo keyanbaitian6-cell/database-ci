@@ -641,5 +641,383 @@ class TestEndToEndLearningAndGasProjection(unittest.TestCase):
                 self.assertNotIn('ev:slopachi_girl', keys)
 
 
+class TestPriorEntryStrictLearningBoundaries(unittest.TestCase):
+    """2026-12-13 点検③：当日入力・時刻不明イベントを段階2・3の学習・比較から除外し、暦ベースと前日入力を維持する。"""
+
+    def _pstation_cluster_rows(self, day: str, *, plus_count: int = 3) -> list[dict]:
+        racks = (1233, 1235, 1236, 1241)
+        out = []
+        for idx, rk in enumerate(racks):
+            win = idx < plus_count
+            out.append(_pscube_row(
+                day, rk, 'Lテスト機',
+                games=4200, bb=16 if win else 8, rb=12 if win else 6,
+                net=900 if win else -700,
+            ))
+        return out
+
+    def _run_stage2_case(self, target: str, event_obj: dict | None, *, input_day: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = el.EventLearningStore(Path(tmp) / 'state.sqlite3')
+            try:
+                rows = self._pstation_cluster_rows(input_day, plus_count=2)
+                events = {(ec.PSTATION_STORE, target): event_obj} if event_obj is not None else {}
+                ctx = el.EventLearningContext(
+                    stage1=el.Stage1EventTrendLearner({}),
+                    stage2=el.Stage2RuleWeightLearner({}),
+                    stage3_by_store_target={},
+                    ref_day=target,
+                )
+
+                def recorder(t_d, st, rid, ek, rks, base_rks):
+                    store.save_rule_prediction(t_d, st, rid, ek, rks, base_rks, f'{target}T01:00:00+09:00')
+
+                doc = ec.build_document(
+                    {
+                        'rows': rows,
+                        'events': events,
+                        'history_weeks': {},
+                        'low_racks_by_day': {},
+                        'daily_doc': None,
+                    },
+                    now=datetime.fromisoformat(f'{target}T01:00:00+09:00'),
+                    target_days=[target],
+                    learning=ctx,
+                    rule_recorder=recorder,
+                )
+                preds = store.db.execute(
+                    'SELECT rule_id, event_key FROM rule_predictions WHERE target = ? ORDER BY rule_id',
+                    (target,),
+                ).fetchall()
+                # 7日後（未成熟）と8日後（成熟）で採点を確認
+                rows_sd = {(ec.PSTATION_STORE, target): self._pstation_cluster_rows(target, plus_count=3)}
+                day7 = el.shift_day(target, 7)
+                day8 = el.shift_day(target, 8)
+                res7 = store.record_mature_outcomes(rows_sd, day7, f'{day7}T01:00:00+09:00')
+                res8 = store.record_mature_outcomes(rows_sd, day8, f'{day8}T01:00:00+09:00')
+                s2 = el.Stage2RuleWeightLearner.fit(store.load_rule_outcomes(day8), day8)
+                return doc, preds, res7, res8, s2
+            finally:
+                store.close()
+
+    def test_jst_midnight_utc_boundaries_and_same_day_edit(self):
+        target = '2026-12-03'
+        # JST 0時直前・同じ瞬間のUTC表記は前日入力として有効
+        self.assertTrue(el.entered_before_day({'name': '整列ドリラー取材', 'updated_at': '2026-12-02T23:59:59+09:00'}, target))
+        self.assertTrue(el.entered_before_day({'name': '整列ドリラー取材', 'updated_at': '2026-12-02T14:59:59Z'}, target))
+        # JST 0時ちょうど・同じ瞬間のUTC表記・当日修正・時刻不明はすべて除外
+        self.assertFalse(el.entered_before_day({'name': '整列ドリラー取材', 'updated_at': '2026-12-03T00:00:00+09:00'}, target))
+        self.assertFalse(el.entered_before_day({'name': '整列ドリラー取材', 'updated_at': '2026-12-02T15:00:00Z'}, target))
+        self.assertFalse(el.entered_before_day({'name': '整列ドリラー取材(修正)', 'updated_at': '2026-12-03T09:00:00+09:00'}, target))
+        self.assertFalse(el.entered_before_day({'name': '整列ドリラー取材', 'updated_at': None}, target))
+        self.assertFalse(el.entered_before_day({'name': '整列ドリラー取材'}, target))
+        self.assertFalse(el.entered_before_day({'name': '整列ドリラー取材', 'updated_at': '2026-12-02'}, target))
+
+    def test_stage2_excludes_same_day_and_untimed_events_but_keeps_display_and_calendar(self):
+        target = '2026-12-03'
+        input_day = '2026-12-02'
+
+        # 当日18時入力・時刻不明・JST 0時ちょうど(UTC 15:00Z)・当日修正はいずれも画面案内は出るが段階2には記録されない
+        for ev_obj in (
+            {'name': '整列ドリラー取材', 'updated_at': '2026-12-03T18:00:00+09:00'},
+            {'name': '整列ドリラー取材', 'updated_at': '2026-12-02T15:00:00Z'},
+            {'name': '整列ドリラー取材', 'updated_at': None},
+            {'name': '整列ドリラー取材（当日修正）', 'updated_at': '2026-12-03T08:30:00+09:00'},
+        ):
+            doc, preds, res7, res8, s2 = self._run_stage2_case(target, ev_obj, input_day=input_day)
+            self.assertEqual(len(doc['days']), 1, '画面への案内表示は維持する')
+            self.assertEqual(preds, [], f'当日/時刻不明で段階2予測を保存しない: {ev_obj}')
+            self.assertEqual(res7['rule_outcomes'], 0)
+            self.assertEqual(res8['rule_outcomes'], 0)
+            self.assertEqual(s2.get_weight(ec.PSTATION_STORE, 'ps:seiretsu_cluster'), 1.0)
+
+        # 前日23:59:59 JST と同じ瞬間の UTC 14:59:59Z は段階2に記録され、8日後に初めて採点・重み反映される
+        for ev_obj in (
+            {'name': '整列ドリラー取材', 'updated_at': '2026-12-02T23:59:59+09:00'},
+            {'name': '整列ドリラー取材', 'updated_at': '2026-12-02T14:59:59Z'},
+        ):
+            doc, preds, res7, res8, s2 = self._run_stage2_case(target, ev_obj, input_day=input_day)
+            self.assertIn(('ps:seiretsu_cluster', 'ev:seiretsu'), preds)
+            self.assertEqual(res7['rule_outcomes'], 0, '7日後は未成熟')
+            self.assertGreater(res8['rule_outcomes'], 0, '8日後に採点')
+            self.assertNotEqual(s2.get_weight(ec.PSTATION_STORE, 'ps:seiretsu_cluster'), 1.0)
+
+        # 暦特定日（5のつく日: 2026-12-05）に当日イベントを重ねた場合：暦ベースの ps:day5_normal は残り、整列は除外される
+        with tempfile.TemporaryDirectory() as tmp:
+            store = el.EventLearningStore(Path(tmp) / 'state.sqlite3')
+            try:
+                cal_target = '2026-12-05'
+                cal_input = '2026-12-04'
+                rows = [
+                    *self._pstation_cluster_rows(cal_input, plus_count=2),
+                    _pscube_row(cal_input, 1301, 'ﾏｲｼﾞｬｸﾞﾗｰV', games=4500, bb=18, rb=16, net=800),
+                ]
+                ctx = el.EventLearningContext(
+                    stage1=el.Stage1EventTrendLearner({}),
+                    stage2=el.Stage2RuleWeightLearner({}),
+                    stage3_by_store_target={},
+                    ref_day=cal_target,
+                )
+                ec.build_document(
+                    {
+                        'rows': rows,
+                        'events': {(ec.PSTATION_STORE, cal_target): {'name': '整列ドリラー取材', 'updated_at': '2026-12-05T10:00:00+09:00'}},
+                        'history_weeks': {},
+                        'low_racks_by_day': {},
+                        'daily_doc': None,
+                    },
+                    now=datetime.fromisoformat('2026-12-05T11:00:00+09:00'),
+                    target_days=[cal_target],
+                    learning=ctx,
+                    rule_recorder=lambda t_d, st, rid, ek, rks, brks: store.save_rule_prediction(
+                        t_d, st, rid, ek, rks, brks, '2026-12-05T11:00:00+09:00',
+                    ),
+                )
+                preds = store.db.execute(
+                    'SELECT rule_id, event_key FROM rule_predictions WHERE target = ? ORDER BY rule_id',
+                    (cal_target,),
+                ).fetchall()
+                self.assertIn(('ps:day5_normal', 'cal:day5'), preds)
+                self.assertFalse(any(rid.startswith('ps:seiretsu') for rid, _ in preds))
+            finally:
+                store.close()
+
+    def test_stage3_excludes_same_day_event_from_shadow_prediction_and_preserves_calendar(self):
+        # 2026-12-03（木・非特定日）に当日入力イベント、2026-12-05（土・5のつく日）に当日入力イベント、
+        # 2026-12-04（金・非特定日）に前日入力イベントを配置して段階3の固定保存を検証する。
+        helper = TestEndToEndLearningAndGasProjection()
+        start = date(2026, 10, 20)
+        base_pscube: list[dict] = []
+        base_events: dict[tuple[str, str], dict] = {}
+        for offset in range(44):
+            d = (start + timedelta(days=offset)).isoformat()  # 2026-10-20 〜 2026-12-02
+            if offset % 5 == 0:
+                base_events[(ec.PSTATION_STORE, d)] = _prior_event('整列ドリラー取材', d)
+            base_pscube.extend(_make_day_rows(ec.PSTATION_STORE, d, jug_plus=8 if offset % 5 == 0 else 3, hana_plus=4, at_plus=4))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            # 1) 非特定日 2026-12-03 に当日18時入力のイベント → 画面表示用 event_racks は作れるが model_predictions には固定されない
+            events1 = {
+                **base_events,
+                (ec.PSTATION_STORE, '2026-12-03'): {'name': '整列ドリラー取材', 'updated_at': '2026-12-03T18:00:00+09:00'},
+            }
+            helper._write_dbs(data_dir, [], base_pscube, events1)
+            ctx1, st1 = el.update_and_prepare(
+                data_dir, events1, ['2026-12-03'], '2026-12-03', '2026-12-03T18:05:00+09:00',
+                active_stores=(ec.PSTATION_STORE,), include_archive=False,
+            )
+            try:
+                res1 = ctx1.stage3_by_store_target[(ec.PSTATION_STORE, '2026-12-03')]
+                self.assertTrue(len(res1['event_racks']) > 0, '画面案内用の段階3候補は作れる')
+                self.assertFalse(res1['shadow_eligible'])
+                cnt = st1.db.execute(
+                    'SELECT COUNT(*) FROM model_predictions WHERE target = ? AND store = ?',
+                    ('2026-12-03', ec.PSTATION_STORE),
+                ).fetchone()[0]
+                self.assertEqual(cnt, 0, '当日入力イベントのみの非特定日は段階3比較記録を固定しない')
+            finally:
+                st1.close()
+
+            # 2) 前日入力（UTC 14:59:59Z = JST 23:59:59）の 2026-12-04 → 段階3比較記録が固定され、上書きされない
+            rows2 = [*base_pscube, *_make_day_rows(ec.PSTATION_STORE, '2026-12-03', jug_plus=5, hana_plus=4, at_plus=4)]
+            events2 = {
+                **events1,
+                (ec.PSTATION_STORE, '2026-12-04'): {'name': '整列ドリラー取材', 'updated_at': '2026-12-03T14:59:59Z'},
+            }
+            helper._write_dbs(data_dir, [], rows2, events2)
+            _ctx2, st2 = el.update_and_prepare(
+                data_dir, events2, ['2026-12-04'], '2026-12-04', '2026-12-04T01:00:00+09:00',
+                active_stores=(ec.PSTATION_STORE,), include_archive=False,
+            )
+            try:
+                row2 = st2.db.execute(
+                    'SELECT event_keys, saved_at FROM model_predictions WHERE target = ? AND store = ?',
+                    ('2026-12-04', ec.PSTATION_STORE),
+                ).fetchone()
+                self.assertIsNotNone(row2)
+                self.assertIn('ev:seiretsu', json.loads(row2[0]))
+                first_saved_at = row2[1]
+            finally:
+                st2.close()
+            # 再実行しても初回固定（saved_at）が保たれる
+            _ctx2b, st2b = el.update_and_prepare(
+                data_dir, events2, ['2026-12-04'], '2026-12-04', '2026-12-04T12:00:00+09:00',
+                active_stores=(ec.PSTATION_STORE,), include_archive=False,
+            )
+            try:
+                row2b = st2b.db.execute(
+                    'SELECT saved_at FROM model_predictions WHERE target = ? AND store = ?',
+                    ('2026-12-04', ec.PSTATION_STORE),
+                ).fetchone()
+                self.assertEqual(row2b[0], first_saved_at)
+            finally:
+                st2b.close()
+
+            # 3) 暦特定日（2026-12-05：5のつく日＋土曜）に当日入力イベント → 暦キーだけで段階3比較記録を固定する
+            rows3 = [*rows2, *_make_day_rows(ec.PSTATION_STORE, '2026-12-04', jug_plus=5, hana_plus=4, at_plus=4)]
+            events3 = {
+                **events2,
+                (ec.PSTATION_STORE, '2026-12-05'): {'name': '整列ドリラー取材', 'updated_at': '2026-12-05T09:00:00+09:00'},
+            }
+            helper._write_dbs(data_dir, [], rows3, events3)
+            _ctx3, st3 = el.update_and_prepare(
+                data_dir, events3, ['2026-12-05'], '2026-12-05', '2026-12-05T10:00:00+09:00',
+                active_stores=(ec.PSTATION_STORE,), include_archive=False,
+            )
+            try:
+                row3 = st3.db.execute(
+                    'SELECT event_keys FROM model_predictions WHERE target = ? AND store = ?',
+                    ('2026-12-05', ec.PSTATION_STORE),
+                ).fetchone()
+                self.assertIsNotNone(row3, '暦ベースで成立する日は段階3比較記録を残す')
+                saved_keys = json.loads(row3[0])
+                self.assertIn('cal:day5', saved_keys)
+                self.assertNotIn('ev:seiretsu', saved_keys, '当日入力イベント名は除外する')
+            finally:
+                st3.close()
+
+
+class TestCapturingStoreOutcomeDeferral(unittest.TestCase):
+    """2026-12-13 点検⑤：取り込み中店舗の成熟採点（段階2・3）を保留し、解除後に揃ってから1回だけ固定する。"""
+
+    def test_capturing_store_defers_stage2_and_stage3_outcomes_until_unskipped(self):
+        helper = TestEndToEndLearningAndGasProjection()
+        target = '2026-12-03'
+        ref_day = '2026-12-11'  # target + 8 暦日（成熟済み）
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            # 1) 事前に P-STATION と幸町の 12/03 分の段階2・段階3予測を登録
+            state_dir = data_dir / el.STATE_DIR
+            state_dir.mkdir(parents=True, exist_ok=True)
+            st0 = el.EventLearningStore(state_dir / el.STATE_DB)
+            try:
+                st0.save_rule_prediction(
+                    target, ec.PSTATION_STORE, 'ps:seiretsu_cluster', 'ev:seiretsu',
+                    [1233, 1235, 1236], [1233, 1235, 1236, 1241], '2026-12-03T01:00:00+09:00',
+                )
+                st0.save_model_prediction(
+                    target, ec.PSTATION_STORE, ['ev:seiretsu'],
+                    {'version': el.STAGE3_MODEL_VERSION, 'trained_days': 20, 'trained_event_days': 6,
+                     'event_top': [1233, 1235], 'baseline_top': [1236, 1241], 'event_feature_norm': 0.1},
+                    '2026-12-03T01:00:00+09:00',
+                )
+                st0.save_rule_prediction(
+                    target, 'saiwaichou', 'sw:juggler_day5_zoro', 'cal:day5',
+                    [101, 102], [101, 102, 103, 104], '2026-12-03T01:00:00+09:00',
+                )
+                st0.save_model_prediction(
+                    target, 'saiwaichou', ['cal:day5'],
+                    {'version': el.STAGE3_MODEL_VERSION, 'trained_days': 20, 'trained_event_days': 6,
+                     'event_top': [101, 102], 'baseline_top': [103, 104], 'event_feature_norm': 0.1},
+                    '2026-12-03T01:00:00+09:00',
+                )
+            finally:
+                st0.close()
+
+            # 2) 保留中（P-STATION は1台だけ取り込み途中、active_stores は幸町のみ）
+            sw_rows_1203 = [
+                _meruhen_row('saiwaichou', target, 101, 'ﾏｲｼﾞｬｸﾞﾗｰV', games=4500, bb=18, rb=16, net=900),
+                _meruhen_row('saiwaichou', target, 102, 'ﾏｲｼﾞｬｸﾞﾗｰV', games=4500, bb=18, rb=16, net=800),
+                _meruhen_row('saiwaichou', target, 103, 'ﾏｲｼﾞｬｸﾞﾗｰV', games=4500, bb=10, rb=8, net=-700),
+                _meruhen_row('saiwaichou', target, 104, 'ﾏｲｼﾞｬｸﾞﾗｰV', games=4500, bb=10, rb=8, net=-800),
+            ]
+            ps_partial_1 = [
+                _pscube_row(target, 1233, 'Lテスト機', games=4200, bb=16, rb=12, net=900),
+            ]
+            helper._write_dbs(data_dir, sw_rows_1203, ps_partial_1, {})
+
+            _ctx1, st1 = el.update_and_prepare(
+                data_dir, {}, [ref_day], ref_day, '2026-12-11T01:00:00+09:00',
+                active_stores=('saiwaichou',), include_archive=False,
+            )
+            try:
+                # 幸町は通常どおり段階2・3とも採点される
+                self.assertEqual(
+                    st1.db.execute('SELECT COUNT(*) FROM rule_outcomes WHERE store = ?', ('saiwaichou',)).fetchone()[0],
+                    1,
+                )
+                self.assertEqual(
+                    st1.db.execute('SELECT COUNT(*) FROM model_outcomes WHERE store = ?', ('saiwaichou',)).fetchone()[0],
+                    1,
+                )
+                # 取り込み中（active_stores 外）の P-STATION は段階2・3とも採点保留（0件）
+                self.assertEqual(
+                    st1.db.execute('SELECT COUNT(*) FROM rule_outcomes WHERE store = ?', (ec.PSTATION_STORE,)).fetchone()[0],
+                    0,
+                    '保留中は段階2を1台だけで固定しない',
+                )
+                self.assertEqual(
+                    st1.db.execute('SELECT COUNT(*) FROM model_outcomes WHERE store = ?', (ec.PSTATION_STORE,)).fetchone()[0],
+                    0,
+                    '保留中は段階3を1台だけで固定しない',
+                )
+            finally:
+                st1.close()
+
+            # 3) 保留解除後：P-STATION の4台がそろった状態で実行すると初めて4台分で採点される
+            ps_complete_4 = [
+                _pscube_row(target, 1233, 'Lテスト機', games=4200, bb=16, rb=12, net=900),
+                _pscube_row(target, 1235, 'Lテスト機', games=4200, bb=16, rb=12, net=800),
+                _pscube_row(target, 1236, 'Lテスト機', games=4200, bb=16, rb=12, net=700),
+                _pscube_row(target, 1241, 'Lテスト機', games=4200, bb=8, rb=6, net=-700),
+            ]
+            helper._write_dbs(data_dir, sw_rows_1203, ps_complete_4, {})
+            _ctx2, st2 = el.update_and_prepare(
+                data_dir, {}, [ref_day], ref_day, '2026-12-11T02:00:00+09:00',
+                active_stores=('saiwaichou', ec.PSTATION_STORE), include_archive=False,
+            )
+            try:
+                r_row = st2.db.execute(
+                    'SELECT recorded_at, payload FROM rule_outcomes WHERE store = ? AND target = ?',
+                    (ec.PSTATION_STORE, target),
+                ).fetchone()
+                m_row = st2.db.execute(
+                    'SELECT recorded_at, payload FROM model_outcomes WHERE store = ? AND target = ?',
+                    (ec.PSTATION_STORE, target),
+                ).fetchone()
+                self.assertIsNotNone(r_row)
+                self.assertIsNotNone(m_row)
+                r_doc = json.loads(r_row[1])
+                m_doc = json.loads(m_row[1])
+                self.assertEqual(r_doc['rule_judged'], 3)
+                self.assertEqual(r_doc['base_judged'], 4)
+                self.assertEqual(m_doc['event_judged'], 2)
+                self.assertEqual(m_doc['baseline_judged'], 2)
+                first_r_recorded_at = r_row[0]
+                first_m_recorded_at = m_row[0]
+            finally:
+                st2.close()
+
+            # 4) 再実行：初回固定が保たれ、2回目は追加・上書きされない
+            ps_changed = [
+                _pscube_row(target, 1233, 'Lテスト機', games=4200, bb=8, rb=6, net=-900),
+                _pscube_row(target, 1235, 'Lテスト機', games=4200, bb=8, rb=6, net=-800),
+                _pscube_row(target, 1236, 'Lテスト機', games=4200, bb=8, rb=6, net=-700),
+                _pscube_row(target, 1241, 'Lテスト機', games=4200, bb=16, rb=12, net=700),
+            ]
+            helper._write_dbs(data_dir, sw_rows_1203, ps_changed, {})
+            _ctx3, st3 = el.update_and_prepare(
+                data_dir, {}, [ref_day], ref_day, '2026-12-11T03:00:00+09:00',
+                active_stores=('saiwaichou', ec.PSTATION_STORE), include_archive=False,
+            )
+            try:
+                r_row2 = st3.db.execute(
+                    'SELECT recorded_at, payload FROM rule_outcomes WHERE store = ? AND target = ?',
+                    (ec.PSTATION_STORE, target),
+                ).fetchone()
+                m_row2 = st3.db.execute(
+                    'SELECT recorded_at, payload FROM model_outcomes WHERE store = ? AND target = ?',
+                    (ec.PSTATION_STORE, target),
+                ).fetchone()
+                self.assertEqual(r_row2[0], first_r_recorded_at)
+                self.assertEqual(m_row2[0], first_m_recorded_at)
+                self.assertEqual(json.loads(r_row2[1])['rule_plus'], 3)
+                self.assertEqual(json.loads(m_row2[1])['event_plus'], 2)
+            finally:
+                st3.close()
+
+
 if __name__ == '__main__':
     unittest.main()

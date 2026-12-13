@@ -174,3 +174,44 @@ class ImportTest(unittest.TestCase):
                 self.assertEqual(store.export_payload()['records'], [])
             finally:
                 store.close()
+
+    def test_different_alias_site777_and_native_merge_consistently_in_both_orders(self):
+        # 2026-12-13 点検①：同じ店・貸玉・営業日・台番号で機種名だけが異なる補完（推定+300枚）と
+        # 正規記録（実差枚+500枚）をどちらの順で合流しても1台・+500枚にそろえ、正規同士の衝突は消さない。
+        from pscube_import import PscubeStore
+        from test_pscube_sync import machine, record
+        site_doc = copy.deepcopy(self.backup())
+        site_doc['records'] = [site_doc['records'][0]]
+        site_doc['records'][0]['net_estimate'] = {'value': 300, 'sure': True, 'method': 'site777-axis-pixels-v2'}
+        native_m = machine('旧表記ジャグラー3')
+        native_rec = {**record(native_m, 101, '2026-11-06', games=3000, my=900), 'net_medals': 500}
+        native_doc = {'format': 'pscube-viewer', 'version': 1, 'machines': [native_m], 'records': [native_rec]}
+
+        for first, second in ((site_doc, native_doc), (native_doc, site_doc)):
+            with tempfile.TemporaryDirectory() as tmp:
+                store = PscubeStore(Path(tmp) / 'test.sqlite3', recording=False)
+                try:
+                    store.import_backup(first)
+                    store.import_backup(second)
+                    recs = [r for r in store.export_payload()['records'] if r['rack'] == 101 and r['day'] == '2026-11-06']
+                    self.assertEqual(len(recs), 1)
+                    self.assertIsNone(recs[0].get('source_site'))
+                    self.assertEqual(recs[0]['net_medals'], 500)
+                    self.assertEqual(recs[0]['machine'], '旧表記ジャグラー3')
+                finally:
+                    store.close()
+
+        # 正規記録同士の別名衝突は利用者判断なしに片方を消さない。
+        other_native_m = machine('別正規ジャグラー3')
+        other_native_rec = {**record(other_native_m, 101, '2026-11-06', games=3100, my=950), 'net_medals': 600}
+        other_native_doc = {'format': 'pscube-viewer', 'version': 1, 'machines': [other_native_m], 'records': [other_native_rec]}
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PscubeStore(Path(tmp) / 'test.sqlite3', recording=False)
+            try:
+                store.import_backup(native_doc)
+                store.import_backup(other_native_doc)
+                recs = [r for r in store.export_payload()['records'] if r['rack'] == 101 and r['day'] == '2026-11-06']
+                self.assertEqual(len(recs), 2)
+                self.assertEqual({r['machine'] for r in recs}, {'旧表記ジャグラー3', '別正規ジャグラー3'})
+            finally:
+                store.close()

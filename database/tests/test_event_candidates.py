@@ -819,6 +819,134 @@ class TestEventCandidatesUnification20261205(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=f'GAS射影失敗: stdout={proc.stdout} stderr={proc.stderr}')
 
+    def test_site777_low_racks_model_code_resolves_from_same_day_source_and_never_displays_code(self):
+        # 2026-12-13 点検④：サイトセブン実保存形式（日付-low.json = {"76543":[1236]}）を同日出典の mdc で対応付け、
+        # 設置ちょうど3台に数え、機種コードを表示名にしない。対応不明・全台控えのみ・架空数値なしも検証する。
+        import site777_absent
+        import site777_session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            # 1) 実保存経路 _remember_low で 2026-12-02-low.json を作成
+            dummy_log = type('DummyLog', (), {'write': lambda self, *a, **kw: None})()
+            sess = site777_session.Session(
+                data_dir,
+                dummy_log,
+                now=lambda: datetime(2026, 12, 3, 0, 10, tzinfo=ec.JST),
+            )
+            sess._day = '2026-12-02'
+            self.assertTrue(sess._remember_low('76543', [1236], datetime(2026, 12, 3, 0, 10, tzinfo=ec.JST)))
+            # 同日の対応が不明な機種コード（全3台控えのみ）と、全欠測で site777-absent.json に名前がある機種
+            self.assertTrue(sess._remember_low('99999', [1401, 1402, 1403], datetime(2026, 12, 3, 0, 10, tzinfo=ec.JST)))
+            self.assertTrue(sess._remember_low('55555', [1501, 1502, 1503], datetime(2026, 12, 3, 0, 10, tzinfo=ec.JST)))
+            site777_absent.remember(data_dir, '2026-12-02', '55555', 'L全欠測3台', [1501, 1502, 1503])
+
+            # 2) pscube.sqlite3 に 1233・1235番（Lテスト、mdc=76543、各3500G）を保存
+            pdb = sqlite3.connect(data_dir / 'pscube.sqlite3')
+            try:
+                pdb.execute('CREATE TABLE records (key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+                pdb.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+                for rk, net in ((1233, 600), (1235, 400)):
+                    payload = {
+                        'store': 'c740601',
+                        'rate': '20',
+                        'machine': 'Lテスト',
+                        'rack': rk,
+                        'day': '2026-12-02',
+                        'bb': 14,
+                        'rb': 8,
+                        'at_art': None,
+                        'games': 3500,
+                        'my': 1200,
+                        'net_medals': None,
+                        'net_estimate': {'value': net, 'sure': True, 'method': 'site777-axis-pixels-v2'},
+                        'source_site': 'site777',
+                        'source_url': 'https://m.site777.jp/f/D3300.do?pmc=04034001&urt=2000&mdc=76543&dtdd=0&pan=1',
+                    }
+                    key = json.dumps(['c740601', '20', 'Lテスト', rk, '2026-12-02'], ensure_ascii=False, separators=(',', ':'))
+                    pdb.execute('INSERT INTO records VALUES (?,?)', (key, json.dumps(payload, ensure_ascii=False)))
+                pdb.execute(
+                    'INSERT INTO state VALUES (?,?)',
+                    ('date_events', json.dumps([
+                        {'store': 'c740601', 'rate': '20', 'day': '2026-12-03',
+                         'name': '整列ドリラー取材', 'updated_at': '2026-12-02T21:00:00+09:00'},
+                    ], ensure_ascii=False)),
+                )
+                pdb.commit()
+            finally:
+                pdb.close()
+
+            source = ec.load_source_data(data_dir, first_day='2026-11-20')
+            # 1236番に架空の行は作られていないこと
+            self.assertEqual({r['rack'] for r in source['rows']}, {1233, 1235})
+
+            doc = ec.build_document(
+                source,
+                now=datetime(2026, 12, 3, 1, 0, tzinfo=ec.JST),
+                target_days=['2026-12-03'],
+            )
+            raw_text = json.dumps(doc, ensure_ascii=False)
+            self.assertNotIn('76543', raw_text, '機種コード76543を表示名に出さない')
+            self.assertNotIn('99999', raw_text, '対応不明コード99999を表示名に出さない')
+            self.assertNotIn('55555', raw_text, '機種コード55555を表示名に出さない')
+            self.assertNotIn('__unknown_model__', raw_text, '内部識別子を表示に出さない')
+            self.assertIsNone(HALF_KANA_RE.search(raw_text))
+
+            st = doc['days'][0]['stores'][0]
+            sec3 = next(s for s in st['sections'] if '設置ちょうど3台' in s['title'])
+            groups3 = {g['title']: g for g in sec3['groups']}
+            self.assertIn('Lテスト', groups3, '1233・1235・1236の3台を同一機種として数える')
+            self.assertEqual(groups3['Lテスト']['racks'], [1233, 1235, 1236])
+            self.assertIn('+1,000枚', groups3['Lテスト']['detail'])
+            # 全欠測の3台機種は site777-absent.json の名前で設置3台に入り、架空差枚（+0枚等）は作らない
+            self.assertIn('L全欠測3台', groups3)
+            self.assertEqual(groups3['L全欠測3台']['racks'], [1501, 1502, 1503])
+            self.assertIn('直近3日合計 差枚不明', groups3['L全欠測3台']['detail'])
+            # 対応不明コード（99999）は設置3台へ誤出力しない
+            self.assertFalse(any(g['racks'] == [1401, 1402, 1403] for g in sec3['groups']))
+
+            # 3台並び候補：Lテスト単一機種（機種内・設置3台全台）として出て、架空の0Gで平均を下げない
+            sec_cl = next(s for s in st['sections'] if '3台並び候補' in s['title'])
+            cl = next(g for g in sec_cl['groups'] if g['racks'] == [1233, 1235, 1236])
+            self.assertEqual(cl['machine'], 'Lテスト')
+            self.assertIn('機種内', cl['tags'])
+            self.assertNotIn('機種跨ぎ', cl['tags'])
+            self.assertIn('設置3台全台', cl['tags'])
+            self.assertIn('3,500G（記録2/3台）', cl['detail'])
+
+    def test_site777_low_racks_unknown_code_adjacent_avoids_misassignment_and_hides_code(self):
+        # 2026-12-13 点検④：1233・1235番が Lテスト（mdc=76543）、1236番が別コード88888（同日対応不明）のとき、
+        # 1236番を Lテスト へ誤割り当てせず（設置2台のまま）、並び表示でも「88888」ではなく「機種未特定」にする。
+        rows = [
+            {
+                **_pscube_row('2026-12-02', 1233, 'Lテスト', 3500, 14, 8, 600),
+                'source_site': 'site777',
+                'source_url': 'https://m.site777.jp/f/D3300.do?pmc=04034001&urt=2000&mdc=76543&dtdd=0&pan=1',
+            },
+            {
+                **_pscube_row('2026-12-02', 1235, 'Lテスト', 3500, 12, 6, 400),
+                'source_site': 'site777',
+                'source_url': 'https://m.site777.jp/f/D3300.do?pmc=04034001&urt=2000&mdc=76543&dtdd=0&pan=1',
+            },
+        ]
+        source = {
+            'rows': rows,
+            'events': {(ec.PSTATION_STORE, '2026-12-03'): {'name': '整列ドリラー取材', 'updated_at': '2026-12-02T21:00:00+09:00'}},
+            'history_weeks': {},
+            'low_racks_by_day': {'2026-12-02': {'88888': [1236]}},
+            'daily_doc': None,
+        }
+        doc = ec.build_document(source, now=datetime(2026, 12, 3, 1, 0, tzinfo=ec.JST), target_days=['2026-12-03'])
+        raw_text = json.dumps(doc, ensure_ascii=False)
+        self.assertNotIn('88888', raw_text)
+        self.assertNotIn('__unknown_model__', raw_text)
+        st = doc['days'][0]['stores'][0]
+        self.assertFalse(any('設置ちょうど3台' in s['title'] for s in st['sections']), '別コードを誤って3台機種にしない')
+        sec_cl = next(s for s in st['sections'] if '3台並び候補' in s['title'])
+        cl = next(g for g in sec_cl['groups'] if g['racks'] == [1233, 1235, 1236])
+        self.assertEqual(cl['machine'], 'Lテスト ／ 機種未特定')
+        self.assertIn('機種跨ぎ', cl['tags'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readBinaryPlist, readWebArchive } from '../web/pscube/archive.mjs';
 import { emptyData, validateData, mergeData, progress, siteUrl, isExcludedMachine, cleanEventName, dateEventNames } from '../web/pscube/data.mjs';
 import {netMedalsOfProbe, applyGraphProbe} from '../web/pscube/graph_probe.mjs';
-import {readPscubeFiles} from '../web/pscube/viewer_bridge.mjs';
+import {readPscubeFiles, createPscubeBridge} from '../web/pscube/viewer_bridge.mjs';
 
 const base = 'https://www.pscube.jp/dedamajyoho-P-townDMMpachi/c1/cgi-bin/';
 const machine = { store: 'c1', rate: '20', machine: '試験機種', expected_count: 2, url: `${base}nc-v05-011.php?cd_ps=2&bai=20` };
@@ -223,4 +223,113 @@ test('アナスロの補完の推定差枚は読み取り・同期スクリプ�
   assert.equal(merged.records[0].games, 600, '数値・出典は先にある方のまま');
   const other = mergeData(doc(anaslo()), doc(anaslo({net_estimate: e, source_sha256: 'b'.repeat(64)})));
   assert.equal('net_estimate' in other.records[0], false, '別のページの推定は移さない');
+});
+
+test('機種タイプ変更は単一readwrite取引で対象機種だけ更新し、別タブ追加分を保持する（未指定戻し・Drive置換削除も維持）', async () => {
+  // 2026-12-13 点検②：history_days 付きデータの機種タイプ変更で同日の2台目が消えないことを模擬IndexedDBで検証。
+  const store = new Map();
+  const txModes = [];
+  let onBeforeReadWrite = null;
+  const mockIdb = {
+    open() {
+      const req = {};
+      queueMicrotask(() => {
+        req.result = {
+          createObjectStore() {},
+          close() {},
+          transaction(_name, mode = 'readonly') {
+            txModes.push(mode);
+            if (mode === 'readwrite' && onBeforeReadWrite) {
+              const hook = onBeforeReadWrite;
+              onBeforeReadWrite = null;
+              hook();
+            }
+            let pending = 0, aborted = false;
+            const tx = {
+              error: null,
+              abort() {
+                aborted = true;
+                queueMicrotask(() => tx.onabort?.());
+              },
+              objectStore() {
+                const finish = () => {
+                  pending--;
+                  if (pending === 0 && !aborted) queueMicrotask(() => tx.oncomplete?.());
+                };
+                return {
+                  get(key) {
+                    pending++;
+                    const r = {readyState: 'pending', result: undefined};
+                    queueMicrotask(() => {
+                      if (aborted) return;
+                      r.readyState = 'done';
+                      const v = store.get(key);
+                      r.result = v === undefined ? undefined : structuredClone(v);
+                      r.onsuccess?.();
+                      finish();
+                    });
+                    return r;
+                  },
+                  put(value, key) {
+                    pending++;
+                    queueMicrotask(() => {
+                      if (aborted) return;
+                      store.set(key, structuredClone(value));
+                      finish();
+                    });
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  const prevIdb = globalThis.indexedDB;
+  globalThis.indexedDB = mockIdb;
+  try {
+    const rack2 = {
+      ...record, rack: 2, games: 1200, my: 400,
+      detail_url: `${base}nc-v06-001.php?cd_dai=2#20261001`,
+    };
+    const oneRack = validateData({...data(), history_days: ['2026-10-01']});
+    const twoRacks = validateData({
+      ...emptyData(),
+      machines: [machine],
+      records: [record, rack2],
+      history_days: ['2026-10-01'],
+    });
+    store.set('data', oneRack);
+    store.set('meta', {file: 'Googleドライブ（自動）', exported_at: '2026-10-01T12:00:00+09:00'});
+
+    const bridge = createPscubeBridge();
+    // 編集画面を開いたあとに別タブが2台目を保存し、readwrite取引開始時点で2台になっている状況を再現。
+    onBeforeReadWrite = () => { store.set('data', twoRacks); };
+    txModes.length = 0;
+    const savedText = await bridge.setPscubeType('pscube:c1:20', '試験機種', 'normal');
+    assert.deepEqual(txModes, ['readwrite'], '1回のreadwrite取引だけで完結する');
+    const returned = JSON.parse(savedText);
+    assert.deepEqual(returned.records.map(r => r.rack).sort((a, b) => a - b), [1, 2], '返却本文に2台目が残る');
+    assert.equal(returned.machines[0].machine_type, 'normal');
+    const reloaded = JSON.parse(await bridge.load());
+    assert.deepEqual(reloaded.records.map(r => r.rack).sort((a, b) => a - b), [1, 2], '再読み込み後も2台一致');
+    assert.equal(reloaded.machines[0].machine_type, 'normal');
+
+    // タイプを未指定（null）に戻しても2台とも残る。
+    const cleared = JSON.parse(await bridge.setPscubeType('pscube:c1:20', '試験機種', null));
+    assert.equal(cleared.machines[0].machine_type, null);
+    assert.deepEqual(cleared.records.map(r => r.rack).sort((a, b) => a - b), [1, 2]);
+    assert.equal(JSON.parse(await bridge.load()).machines[0].machine_type, null);
+
+    // 対照：Drive が明示的に history_days を指定して1台目を残し2台目を削除した置換は引き続き反映される。
+    await bridge.save(JSON.stringify(oneRack));
+    const afterDriveDelete = JSON.parse(await bridge.load());
+    assert.deepEqual(afterDriveDelete.records.map(r => r.rack), [1], 'Drive明示の置換日削除は維持される');
+  } finally {
+    globalThis.indexedDB = prevIdb;
+  }
 });

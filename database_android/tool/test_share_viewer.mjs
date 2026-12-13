@@ -684,6 +684,15 @@ test('重複は一度だけ・競合は全件保留し、入力を変えず全�
   const day=dayNet(conflict.get('saiwaichou|2026-10-01'));
   assert.equal(day.total,0); assert.equal(day.racks,1);assert.equal(day.judged,1);
   assert.equal(conflict.issues[0].kind,'conflict');
+  // 同じ店・貸玉・日・台番号で機種名だけが異なる衝突も二重計上せず conflict として保留する（2026-12-13 点検①）。
+  const aliasConflict=indexRecords([
+    {store:'pscube:c740601:20',day:'2026-11-06',machine:'試験ジャグラー3',rack:101,games:3000,bb:10,rb:8,net:300,source_site:'site777'},
+    {store:'pscube:c740601:20',day:'2026-11-06',machine:'旧表記ジャグラー3',rack:101,games:3000,bb:10,rb:8,net:500},
+  ]);
+  const aliasDay=dayNet(aliasConflict.get('pscube:c740601:20|2026-11-06'));
+  assert.deepEqual([aliasDay.racks,aliasDay.total],[0,null]);
+  assert.equal(aliasConflict.issues.length,1);
+  assert.equal(aliasConflict.issues[0].kind,'conflict');
 });
 
 test('換算額：0・小額の正負・欠測、丸めない58枚単価',async()=>{

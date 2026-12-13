@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {validateData,mergeData,site777Final} from '../web/pscube/data.mjs';
-import {pscubeRecords} from '../../share_viewer/data.mjs';
+import {pscubeRecords,indexRecords,dayNet} from '../../share_viewer/data.mjs';
 import {netCaptureLabel} from '../web/capture_health.mjs';
 import {buildCloudScript} from './build_pscube_cloud_sync.mjs';
 
@@ -171,5 +171,50 @@ test('確定はその日の23:30以降。確定前の台だけ、あとで取っ
     assert.equal(pick(merged).games,8000,name+'：確定した台は置き換えない');
     merged=merge(merged,early);
     assert.equal(pick(merged).games,8000,name+'：古い取り込みでは戻らない');
+  }
+});
+
+test('別名のサイトセブン補完(+300)と正規記録(+500)は両順で1台・+500枚に統一し、正規同士の衝突は自動削除しない',()=>{
+  // 2026-12-13 点検①：閲覧JS・GAS（pscubeCloudMerge）・共有カレンダー（indexRecords→dayNet）で一貫検証。
+  const site=fixture();
+  site.records=[site.records[0]];
+  site.records[0].net_estimate=estimate(300);
+  const base=site.records[0];
+  const makeNative=(machineName,netMedals,games=3000)=>({
+    format:'pscube-viewer',version:1,
+    machines:[{store:base.store,rate:base.rate,machine:machineName,expected_count:2,machine_type:null,
+      url:`https://www.pscube.jp/dedamajyoho-P-townDMMpachi/${base.store}/cgi-bin/nc-v05-011.php?cd_ps=2&bai=${base.rate}`}],
+    records:[{store:base.store,rate:base.rate,machine:machineName,rack:base.rack,day:base.day,
+      bb:10,rb:8,at_art:0,games,my:900,net_medals:netMedals,observed_at:`${base.day}T23:40:00+09:00`,
+      detail_url:`https://www.pscube.jp/dedamajyoho-P-townDMMpachi/${base.store}/cgi-bin/nc-v06-001.php?cd_dai=${base.rack}#${base.day.replaceAll('-','')}`,
+      graph:null}],
+  });
+  const nativeA=makeNative('旧表記ジャグラー3',500);
+  const nativeB=makeNative('別正規ジャグラー3',600,3100);
+  const gasSource=readFileSync(new URL('./pscube_cloud_sync.gs',import.meta.url),'utf8');
+  const context=vm.createContext({});
+  vm.runInContext(gasSource,context,{timeout:5000});
+
+  for(const [label,merge] of [['data.mjs',mergeData],['pscube_cloud_sync.gs',(a,b)=>plain(context.pscubeCloudMerge(a,b))]]){
+    for(const [order,first,second] of [['補完→正規',site,nativeA],['正規→補完',nativeA,site]]){
+      const merged=merge(validateData(first),validateData(second));
+      const same=merged.records.filter(r=>r.rack===base.rack&&r.day===base.day);
+      assert.equal(same.length,1,`${label}(${order})：同じ台が2台にならない`);
+      assert.equal(same[0].source_site,undefined,`${label}(${order})：正規記録を優先`);
+      assert.equal(same[0].net_medals,500,`${label}(${order})：実差枚+500枚`);
+      const byDay=indexRecords(pscubeRecords(merged));
+      assert.deepEqual(byDay.issues,[],`${label}(${order})：共有集計で競合なし`);
+      const net=dayNet(byDay.get(`pscube:${base.store}:${base.rate}|${base.day}`));
+      assert.deepEqual([net.racks,net.captured,net.total],[1,1,500],`${label}(${order})：共有カレンダーも1台・+500枚`);
+    }
+    // 正規記録同士の別名衝突は片方を自動削除せず、共有集計では競合として二重計上を防ぐ。
+    const bothNative=merge(validateData(nativeA),validateData(nativeB));
+    const nativeSame=bothNative.records.filter(r=>r.rack===base.rack&&r.day===base.day);
+    assert.equal(nativeSame.length,2,`${label}：正規記録同士の衝突は自動削除しない`);
+    const byDayConflict=indexRecords(pscubeRecords(bothNative));
+    assert.equal(byDayConflict.issues.length,1,`${label}：共有集計で別名衝突を検出`);
+    assert.equal(byDayConflict.issues[0].kind,'conflict');
+    const conflictNet=dayNet(byDayConflict.get(`pscube:${base.store}:${base.rate}|${base.day}`));
+    assert.deepEqual([conflictNet.racks,conflictNet.total],[0,null],`${label}：衝突した台を二重計上しない`);
   }
 });

@@ -111,6 +111,7 @@ class ViewerHome extends StatefulWidget {
     this.fetchShared,
     this.now,
     this.openSite,
+    this.savePscubeType,
   });
 
   /// 読み込み済みの内容で開く場合に指定する（通常はブラウザ内の保存内容を読む）。
@@ -133,6 +134,10 @@ class ViewerHome extends StatefulWidget {
 
   /// テスト用：外部データサイトを開く関数。null はブラウザの新しいタブで開く。
   final bool Function(String url)? openSite;
+
+  /// テスト用：P’s CUBE機種タイプ変更の差し替え。null は通常の [setPscubeMachineType]。
+  final Future<String?> Function(String scope, String machine, String? type)?
+  savePscubeType;
   @override
   State<ViewerHome> createState() => _ViewerHomeState();
 }
@@ -967,13 +972,15 @@ class _ViewerHomeState extends State<ViewerHome> {
     );
     if (result == null || !mounted || _store == null) return;
     try {
-      final text = await setPscubeMachineType(
+      final updateType = widget.savePscubeType ?? setPscubeMachineType;
+      final text = await updateType(
         _store!,
         result.$1,
         result.$2.isEmpty ? null : result.$2,
       );
+      // setPscubeMachineType は IndexedDB の単一取引で保存確定済みの最新本文を返すため、
+      // ここで古い本文を再保存（saveViewerData）して別タブの追加分を潰さない（2026-12-13 点検②）。
       if (text != null && mounted) {
-        await saveViewerData(text);
         setState(() => _show(ViewerData.parse(text)));
       }
     } catch (error) {

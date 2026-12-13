@@ -17,12 +17,14 @@ import re
 import sqlite3
 import threading
 import unicodedata
+from urllib.parse import parse_qs, urlparse
 
 import core
 import event_learning
 from file_io import atomic_writer
 import process_lock
 import pscube_import
+import site777_absent
 
 JST = timezone(timedelta(hours=9))
 FORMAT = 'event-candidates'
@@ -417,7 +419,7 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
     except Exception:  # noqa: BLE001 - 週イベント履歴が無いテスト環境でも安全に続行
         pass
 
-    # P-STATION サイトセブン500G未満の控え（day -> {machine: [rack, ...]}）。
+    # P-STATION サイトセブン500G未満・データなし台の控え（day -> {model_codeまたは旧形式機種名: [rack, ...]}）。
     low_racks_by_day: dict[str, dict[str, list[int]]] = {}
     staging = data_dir / 'site777-staging'
     if staging.is_dir():
@@ -443,6 +445,19 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
             if cleaned:
                 low_racks_by_day[day] = cleaned
 
+    # 同日に全台がデータなし（site777-absent.json）だった機種のコード→機種名対応も補助参照する。
+    low_model_names_by_day: dict[str, dict[str, str]] = {}
+    for day, models in site777_absent.read(data_dir).items():
+        if first_day and day < first_day:
+            continue
+        names_for_day: dict[str, str] = {}
+        for model_code, entry in models.items():
+            mname = entry.get('machine') if isinstance(entry, dict) else None
+            if isinstance(model_code, str) and model_code.isdecimal() and isinstance(mname, str) and mname.strip():
+                names_for_day[model_code] = mname.strip()
+        if names_for_day:
+            low_model_names_by_day[day] = names_for_day
+
     # 日次学習の公開用JSON（journal.sqlite3 の成績表は一切開かない）。
     daily_doc = None
     dl_path = data_dir / 'daily-learning.json'
@@ -463,6 +478,7 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
         'events': events,
         'history_weeks': history_weeks,
         'low_racks_by_day': low_racks_by_day,
+        'low_model_names_by_day': low_model_names_by_day,
         'daily_doc': daily_doc,
     }
 
@@ -559,11 +575,46 @@ def is_pscube_physical_adjacent(rack_a: int, rack_b: int) -> bool:
     return True
 
 
+_UNKNOWN_MODEL_PREFIX = '__unknown_model__:'
+
+
+def _is_unknown_model(name: str | None) -> bool:
+    return isinstance(name, str) and name.startswith(_UNKNOWN_MODEL_PREFIX)
+
+
+def _display_floor_machine(name: str | None) -> str:
+    if _is_unknown_model(name):
+        return '機種未特定'
+    return display_machine_name(name)
+
+
+def _site777_model_code(row: dict) -> str | None:
+    """サイトセブン出典URLの mdc（機種コード）を返す。取得できなければ None。"""
+    url = row.get('source_url')
+    if not isinstance(url, str) or 'm.site777.jp' not in url:
+        return None
+    try:
+        vals = parse_qs(urlparse(url).query).get('mdc')
+    except ValueError:
+        return None
+    if not vals or len(vals) != 1 or not vals[0].isdecimal():
+        return None
+    return vals[0]
+
+
 def _reconstruct_pscube_floor(store_rows: list[dict], low_racks_by_day: dict[str, dict[str, list[int]]],
-                              input_day: str, window_days: int = 14) -> dict[int, str]:
-    """直近 window_days 暦日（<= input_day）の記録＋500G未満控えから最新の (rack -> machine) を復元する。"""
+                              input_day: str, window_days: int = 14, *,
+                              model_names_by_day: dict[str, dict[str, str]] | None = None) -> dict[int, str]:
+    """直近 window_days 暦日（<= input_day）の記録＋500G未満控えから最新の (rack -> machine) を復元する。
+
+    控え（日付-low.json）はサイトセブンの実保存形式では機種コード（数字）をキーにするため、
+    同じ営業日の出典URL（mdc）から保存機種名へ対応付ける。同日の対応が不明・曖昧な場合は
+    機種コードを表示名にせず、他機種へも誤割り当てしない（2026-12-13 点検④）。
+    旧形式（機種名キー）の控えもそのまま扱う。
+    """
     first = shift_day(input_day, -(window_days - 1))
     latest_by_rack: dict[int, tuple[str, str]] = {}
+    day_model_names: dict[tuple[str, str], set[str]] = defaultdict(set)
     for r in store_rows:
         d = r.get('day') or ''
         if not (first <= d <= input_day):
@@ -572,18 +623,37 @@ def _reconstruct_pscube_floor(store_rows: list[dict], low_racks_by_day: dict[str
         m = r.get('machine')
         if not isinstance(rack, int) or rack <= 0 or not isinstance(m, str) or not m.strip():
             continue
+        mid = machine_identity(m)
         prev = latest_by_rack.get(rack)
         if prev is None or d >= prev[0]:
-            latest_by_rack[rack] = (d, machine_identity(m))
-    for d, m_map in low_racks_by_day.items():
+            latest_by_rack[rack] = (d, mid)
+        mdc = _site777_model_code(r)
+        if mdc is not None:
+            day_model_names[(d, mdc)].add(mid)
+    for d in sorted(low_racks_by_day):
         if not (first <= d <= input_day):
             continue
-        for m, rks in m_map.items():
-            mid = machine_identity(m)
+        m_map = low_racks_by_day[d]
+        for key, rks in m_map.items():
+            raw_key = str(key).strip()
+            if not raw_key:
+                continue
+            if raw_key.isdecimal():
+                names = day_model_names.get((d, raw_key))
+                if names and len(names) == 1:
+                    resolved = next(iter(names))
+                else:
+                    absent_name = (model_names_by_day or {}).get(d, {}).get(raw_key)
+                    if not names and isinstance(absent_name, str) and absent_name.strip():
+                        resolved = machine_identity(absent_name)
+                    else:
+                        resolved = f'{_UNKNOWN_MODEL_PREFIX}{d}:{raw_key}'
+            else:
+                resolved = machine_identity(raw_key)
             for rack in rks:
                 prev = latest_by_rack.get(rack)
                 if prev is None or d > prev[0]:
-                    latest_by_rack[rack] = (d, mid)
+                    latest_by_rack[rack] = (d, resolved)
     return {rk: m for rk, (_, m) in sorted(latest_by_rack.items())}
 
 
@@ -622,7 +692,7 @@ def _pick_pstation_racks(day_by_rack: dict[int, dict], floor: dict[int, str], dl
     """条件 predicate(rack, machine) に合う台を日次候補優先でピックアップする。"""
     items: list[tuple[tuple, dict]] = []
     for rack, machine in sorted(floor.items()):
-        if not predicate(rack, machine):
+        if _is_unknown_model(machine) or not predicate(rack, machine):
             continue
         row = day_by_rack.get(rack)
         in_sel = rack in dl['selected']
@@ -661,7 +731,8 @@ def _pick_pstation_racks(day_by_rack: dict[int, dict], floor: dict[int, str], dl
 
 def _build_pstation_entry(target: str, input_day: str, event_name: str,
                           store_rows: list[dict], low_racks_by_day: dict[str, dict[str, list[int]]],
-                          dl: dict) -> dict | None:
+                          dl: dict, *,
+                          low_model_names_by_day: dict[str, dict[str, str]] | None = None) -> dict | None:
     dt = date.fromisoformat(target)
     d_num = dt.day
     ev = norm_event_name(event_name)
@@ -687,7 +758,10 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
     is_caution_kiwami = ('極取材' in ev or '極調査' in ev or '極スロ' in ev
                          or ev.startswith('極') or ev.endswith('極'))
 
-    floor = _reconstruct_pscube_floor(store_rows, low_racks_by_day, input_day, window_days=14)
+    floor = _reconstruct_pscube_floor(
+        store_rows, low_racks_by_day, input_day, window_days=14,
+        model_names_by_day=low_model_names_by_day,
+    )
     if not floor:
         return None
     day_by_rack = {r['rack']: r for r in store_rows if r.get('day') == input_day and isinstance(r.get('rack'), int)}
@@ -705,6 +779,8 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
     def _candidate_concentrated_groups(limit: int = 6) -> list[dict]:
         cand_by_m: dict[str, list[int]] = defaultdict(list)
         for rk, m in floor.items():
+            if _is_unknown_model(m):
+                continue
             if rk in dl['selected'] or rk in dl['learned'] or rk in dl['current']:
                 cand_by_m[m].append(rk)
         out_groups: list[dict] = []
@@ -747,8 +823,13 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 active_cnt = sum(1 for rk in rks if (day_by_rack.get(rk) or {}).get('games', 0) >= 2500)
                 if active_cnt < 2:
                     continue
-            prev_games = [int((day_by_rack.get(rk) or {}).get('games') or 0) for rk in rks]
-            avg_g = round(sum(prev_games) / 3)
+            # 500G未満・数値なしの台は設置把握にのみ使い、架空の0Gや0枚は作らない（2026-12-13 点検④）。
+            known_games = [
+                int(day_by_rack[rk]['games']) for rk in rks
+                if rk in day_by_rack and isinstance(day_by_rack[rk].get('games'), int)
+                and not isinstance(day_by_rack[rk].get('games'), bool)
+            ]
+            avg_g = round(sum(known_games) / len(known_games)) if known_games else None
             nets = [record_net(day_by_rack[rk]) for rk in rks if rk in day_by_rack]
             known = [n for n in nets if n is not None]
             net_sum = sum(known) if known else None
@@ -757,16 +838,22 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 c_tags.append(f'候補{any_cnt}/3台')
                 if sel_cnt >= 2:
                     c_tags.append(f'採用{sel_cnt}台')
-            else:
+            elif avg_g is not None:
                 c_tags.append(f'平均{avg_g:,}G')
-            if len(unique_ms) == 1 and len(by_machine[unique_ms[0]]) == 3:
+            if len(unique_ms) == 1 and not _is_unknown_model(unique_ms[0]) and len(by_machine[unique_ms[0]]) == 3:
                 c_tags.append('設置3台全台')
-            m_label = ' ／ '.join(display_machine_name(m) for m in unique_ms)
-            if has_dl:
-                detail = f'日次候補 {any_cnt}/3台（採用{sel_cnt}・学習{l_cnt}・従来{c_cnt}）・前日平均 {avg_g:,}G・合計 {_signed_medals(net_sum)}'
+            m_label = ' ／ '.join(dict.fromkeys(_display_floor_machine(m) for m in unique_ms))
+            if avg_g is None:
+                games_text = '前日記録なし'
+            elif len(known_games) < 3:
+                games_text = f'前日平均 {avg_g:,}G（記録{len(known_games)}/3台）'
             else:
-                detail = f'前日平均 {avg_g:,}G・合計 {_signed_medals(net_sum)}'
-            sort_key = (-any_cnt, -sel_cnt, -(l_cnt + c_cnt), 0 if not cross else 1, -avg_g, r1)
+                games_text = f'前日平均 {avg_g:,}G'
+            if has_dl:
+                detail = f'日次候補 {any_cnt}/3台（採用{sel_cnt}・学習{l_cnt}・従来{c_cnt}）・{games_text}・合計 {_signed_medals(net_sum)}'
+            else:
+                detail = f'{games_text}・合計 {_signed_medals(net_sum)}'
+            sort_key = (-any_cnt, -sel_cnt, -(l_cnt + c_cnt), 0 if not cross else 1, -(avg_g or 0), r1)
             clusters.append((sort_key, {
                 'title': f'{r1}・{r2}・{r3}番（{m_label}）',
                 'racks': rks,
@@ -777,7 +864,9 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
         clusters.sort(key=lambda x: x[0])
         return [g for _, g in clusters[:limit]]
 
-    matched_machines = _extract_event_machine_matches(event_name, list(floor.values()))
+    matched_machines = _extract_event_machine_matches(
+        event_name, [m for m in floor.values() if not _is_unknown_model(m)],
+    )
 
     tags: list[dict] = []
     sections: list[dict] = []
@@ -787,7 +876,7 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
         # 1) 設置ちょうど3台機種の全一覧（前向き検証中 D4）
         three_groups: list[tuple[tuple, dict]] = []
         for m, rks in sorted(by_machine.items()):
-            if len(rks) != 3:
+            if _is_unknown_model(m) or len(rks) != 3:
                 continue
             rks_sorted = sorted(rks)
             nets3 = [record_net(r) for rk in rks_sorted for r in recent3_by_rack.get(rk, [])]
@@ -1763,10 +1852,17 @@ def _apply_learning_to_entry(entry: dict | None, *, store: str, target: str, inp
         if isinstance(r.get('rack'), int) and not isinstance(r.get('rack'), bool) and r['rack'] > 0
     })
     all_machines = sorted({machine_identity(r.get('machine')) for r in day_rows if r.get('machine')})
+    prior_entry = event_learning.entered_before_day(event_obj, target)
     matched_machines = _extract_event_machine_matches(ev_name, all_machines)
+    # 画面への案内表示は当日入力も含めて参照する。段階2の学習用記録は前日入力済みと暦ベースだけに絞る（2026-12-13 点検③）。
     all_ev_keys = event_learning.extract_event_keys(
         store, target, event_obj, require_prior_entry=False, matched_machines=matched_machines,
     )
+    learnable_ev_keys = event_learning.extract_event_keys(
+        store, target, event_obj, require_prior_entry=True,
+        matched_machines=matched_machines if prior_entry else (),
+    )
+    learnable_ev_key_set = set(learnable_ev_keys)
 
     stage1 = learning.stage1
     stage2 = learning.stage2
@@ -1799,8 +1895,12 @@ def _apply_learning_to_entry(entry: dict | None, *, store: str, target: str, inp
                             if isinstance(rk, int) and not isinstance(rk, bool)
                         )
                 if rule_recorder and sec_racks and base_racks:
-                    ek0 = ev_keys[0] if ev_keys else (all_ev_keys[0] if all_ev_keys else '')
-                    rule_recorder(target, store, rule_id, ek0, sec_racks, base_racks)
+                    eligible_keys = (
+                        [k for k in ev_keys if k in learnable_ev_key_set]
+                        if ev_keys else learnable_ev_keys
+                    )
+                    if eligible_keys:
+                        rule_recorder(target, store, rule_id, eligible_keys[0], sec_racks, base_racks)
                 if stage2 is not None:
                     s2_note = stage2.format_note(store, rule_id, as_of_day=target)
                     if s2_note:
@@ -1847,7 +1947,7 @@ def _apply_learning_to_entry(entry: dict | None, *, store: str, target: str, inp
                 s1_note = stage1.format_note(disc)
                 if disc['verdict'] == 'strong':
                     auto_racks = _pick_category_racks(store, day_rows, cat, dl, limit=8)
-                    if rule_recorder and auto_racks and base_racks:
+                    if rule_recorder and auto_racks and base_racks and disc['event_key'] in learnable_ev_key_set:
                         auto_rule_id = f'auto:{disc["event_key"]}:{cat}'
                         rule_recorder(target, store, auto_rule_id, disc['event_key'],
                                       [r['rack'] for r in auto_racks], base_racks)
@@ -1925,6 +2025,7 @@ def build_document(source: dict, *, now: datetime | None = None,
     events = source.get('events') or {}
     history_weeks = source.get('history_weeks') or {}
     low_racks_by_day = source.get('low_racks_by_day') or {}
+    low_model_names_by_day = source.get('low_model_names_by_day') or {}
     daily_doc = source.get('daily_doc')
 
     rows_by_store: dict[str, list[dict]] = defaultdict(list)
@@ -1969,12 +2070,18 @@ def build_document(source: dict, *, now: datetime | None = None,
 
             if st == PSTATION_STORE:
                 st_low = {d: v for d, v in low_racks_by_day.items() if d <= input_day}
-                entry = _build_pstation_entry(target, input_day, ev_name, st_rows, st_low, dl)
+                st_low_names = {d: v for d, v in low_model_names_by_day.items() if d <= input_day}
+                entry = _build_pstation_entry(
+                    target, input_day, ev_name, st_rows, st_low, dl,
+                    low_model_names_by_day=st_low_names,
+                )
             elif st == 'nagamachiminami':
+                # 長町南バラエティ構成要素（nm:var_*）はイベント名根拠のため、前日入力済みのみ段階2へ記録する。
+                nm_recorder = rule_recorder if event_learning.entered_before_day(ev_obj, target) else None
                 entry = _build_nagamachi_entry(
                     target, input_day, ev_name, st_rows,
                     history_weeks.get('nagamachiminami', []), dl,
-                    stage2=stage2, rule_recorder=rule_recorder,
+                    stage2=stage2, rule_recorder=nm_recorder,
                 )
             else:
                 entry = _build_saiwai_entry(target, input_day, ev_name, st_rows, dl)

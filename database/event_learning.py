@@ -158,10 +158,13 @@ def day_to_ord(day: str) -> int:
 
 
 def parse_iso_time(value: str | None) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s or ('T' not in s and ' ' not in s):
         return None
     try:
-        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(s.replace('Z', '+00:00').replace('z', '+00:00'))
     except ValueError:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=JST)
@@ -538,9 +541,15 @@ class EventLearningStore:
             return cur.rowcount > 0
 
     def record_mature_outcomes(self, rows_by_store_day: dict[tuple[str, str], list[dict]],
-                               ref_day: str, recorded_at: str) -> dict[str, int]:
-        """8日成熟済み（target <= ref_day - 8）の段階2・段階3予測を自動採点して1回だけ記録する。"""
+                               ref_day: str, recorded_at: str, *,
+                               active_stores: tuple[str, ...] | set[str] | None = None) -> dict[str, int]:
+        """8日成熟済み（target <= ref_day - 8）の段階2・段階3予測を自動採点して1回だけ記録する。
+
+        active_stores が指定されている場合、取り込み中として除外された店舗は採点を保留し、
+        解除後に必要なデータがそろってから初回採点する（2026-12-13 点検⑤）。
+        """
         cutoff = shift_day(ref_day, -MATURITY_LAG)
+        allowed = set(active_stores) if active_stores is not None else None
         rule_added = 0
         model_added = 0
 
@@ -552,6 +561,8 @@ class EventLearningStore:
         ).fetchall()
         with self.db:
             for key, target, store, rule_id, raw_payload in pending_rules:
+                if allowed is not None and store not in allowed:
+                    continue
                 day_rows = rows_by_store_day.get((store, target))
                 if not day_rows:
                     continue
@@ -592,6 +603,8 @@ class EventLearningStore:
                 (cutoff,),
             ).fetchall()
             for key, target, store, raw_payload in pending_models:
+                if allowed is not None and store not in allowed:
+                    continue
                 day_rows = rows_by_store_day.get((store, target))
                 if not day_rows:
                     continue
@@ -1393,7 +1406,13 @@ class EventAwareBlindModel:
             w_bs = self._bma_blend_at(self._bma_base, t_ord, active_dims=STAGE3_BASE_FEATURES)
             snapshots[t_day] = (w_ev, w_bs, self.trained_days, self.trained_event_days)
 
-        pred_features: dict[str, tuple[dict[str, list[tuple[dict, list[float]]]], list[str]]] = {}
+        pred_features: dict[str, tuple[
+            dict[str, list[tuple[dict, list[float]]]],
+            list[str],
+            dict[str, list[tuple[dict, list[float]]]] | None,
+            list[str],
+            bool,
+        ]] = {}
 
         for d in sorted_days:
             day_rows = rows_by_day[d]
@@ -1406,11 +1425,31 @@ class EventAwareBlindModel:
                 for t_day in by_input_day[d]:
                     ev_obj_t = events.get((self.store, t_day))
                     ev_name_t = str(ev_obj_t['name']) if isinstance(ev_obj_t, dict) and ev_obj_t.get('name') else ''
+                    prior_t = entered_before_day(ev_obj_t, t_day)
                     matched_t = set(extract_event_machine_matches(ev_name_t, all_m_d)) if ev_name_t else set()
                     ev_keys_t = extract_event_keys(self.store, t_day, ev_obj_t,
                                                    require_prior_entry=False, matched_machines=list(matched_t))
                     groups_t, _ = self._build_features_for_day(d, t_day, day_rows, ev_keys_t, matched_t, stage1)
-                    pred_features[t_day] = (groups_t, ev_keys_t)
+                    # 段階3の比較固定保存用（shadow）は前日入力済みイベント名と暦キーのみを使用する（2026-12-13 点検③）。
+                    # 当日入力・時刻不明のイベント名しかない非特定日は比較記録を固定せず、暦キーがある日はイベント名を除いた特徴で固定する。
+                    strict_ev_keys_t = extract_event_keys(
+                        self.store, t_day, ev_obj_t,
+                        require_prior_entry=True,
+                        matched_machines=list(matched_t) if prior_t else [],
+                    )
+                    if ev_name_t and not prior_t:
+                        if strict_ev_keys_t:
+                            strict_groups_t, _ = self._build_features_for_day(
+                                d, t_day, day_rows, strict_ev_keys_t, set(), stage1,
+                            )
+                            shadow_eligible = True
+                        else:
+                            strict_groups_t = None
+                            shadow_eligible = False
+                    else:
+                        strict_groups_t = groups_t
+                        shadow_eligible = True
+                    pred_features[t_day] = (groups_t, ev_keys_t, strict_groups_t, strict_ev_keys_t, shadow_eligible)
 
             # 3. 連日ペア (d -> next_d) の成熟済み学習
             next_d = shift_day(d, 1)
@@ -1498,6 +1537,23 @@ class EventAwareBlindModel:
         while pending_targets:
             _snapshot_target(pending_targets.pop(0))
 
+        def _rank_groups(groups_map: dict[str, list[tuple[dict, list[float]]]],
+                         w_ev: list[float], w_bs: list[float]):
+            ev_ranked: list[tuple[float, float, dict]] = []
+            bs_ranked: list[tuple[float, dict]] = []
+            for gname, g_items in groups_map.items():
+                scored_ev = [(_dot(w_ev, vec), _dot(w_bs, vec), r) for r, vec in g_items]
+                scored_ev.sort(key=lambda x: (-x[0], int(x[2]['rack'])))
+                scored_bs = sorted(scored_ev, key=lambda x: (-x[1], int(x[2]['rack'])))
+                k_pick = 3 if gname == '__VARIETY__' else 1
+                for s_ev, s_bs, r in scored_ev[:k_pick]:
+                    ev_ranked.append((s_ev, s_ev - s_bs, r))
+                for _, s_bs, r in scored_bs[:k_pick]:
+                    bs_ranked.append((s_bs, r))
+            ev_ranked.sort(key=lambda x: (-x[0], -x[1], int(x[2]['rack'])))
+            bs_ranked.sort(key=lambda x: (-x[0], int(x[1]['rack'])))
+            return ev_ranked, bs_ranked
+
         results: dict[str, dict[str, Any]] = {}
         for t_day, _inp in ordered_pairs:
             w_ev, w_bs, tr_days, tr_ev_days = snapshots[t_day]
@@ -1512,23 +1568,25 @@ class EventAwareBlindModel:
                     'event_top': [],
                     'baseline_top': [],
                     'event_racks': [],
+                    'shadow_eligible': False,
+                    'shadow_event_keys': [],
+                    'shadow_event_top': [],
+                    'shadow_baseline_top': [],
                 }
                 continue
-            groups_t, ev_keys_t = pf
-            event_ranked: list[tuple[float, float, dict]] = []
-            base_ranked: list[tuple[float, dict]] = []
-            for gname, g_items in groups_t.items():
-                scored_ev = [(_dot(w_ev, vec), _dot(w_bs, vec), r) for r, vec in g_items]
-                scored_ev.sort(key=lambda x: (-x[0], int(x[2]['rack'])))
-                scored_bs = sorted(scored_ev, key=lambda x: (-x[1], int(x[2]['rack'])))
-                k_pick = 3 if gname == '__VARIETY__' else 1
-                for s_ev, s_bs, r in scored_ev[:k_pick]:
-                    event_ranked.append((s_ev, s_ev - s_bs, r))
-                for _, s_bs, r in scored_bs[:k_pick]:
-                    base_ranked.append((s_bs, r))
+            groups_t, ev_keys_t, strict_groups_t, strict_ev_keys_t, shadow_eligible = pf
+            event_ranked, base_ranked = _rank_groups(groups_t, w_ev, w_bs)
+            if not shadow_eligible or strict_groups_t is None:
+                shadow_ev_top: list[int] = []
+                shadow_bs_top: list[int] = []
+            elif strict_groups_t is groups_t:
+                shadow_ev_top = [int(r['rack']) for _, _, r in event_ranked[:12]]
+                shadow_bs_top = [int(r['rack']) for _, r in base_ranked[:12]]
+            else:
+                s_ev_ranked, s_bs_ranked = _rank_groups(strict_groups_t, w_ev, w_bs)
+                shadow_ev_top = [int(r['rack']) for _, _, r in s_ev_ranked[:12]]
+                shadow_bs_top = [int(r['rack']) for _, r in s_bs_ranked[:12]]
 
-            event_ranked.sort(key=lambda x: (-x[0], -x[1], int(x[2]['rack'])))
-            base_ranked.sort(key=lambda x: (-x[0], int(x[1]['rack'])))
             ready = (tr_days >= STAGE3_MIN_TRAIN_DAYS and tr_ev_days >= STAGE3_MIN_EVENT_DAYS)
             results[t_day] = {
                 'ready': ready,
@@ -1537,6 +1595,10 @@ class EventAwareBlindModel:
                 'event_keys': ev_keys_t,
                 'event_top': [int(r['rack']) for _, _, r in event_ranked[:12]],
                 'baseline_top': [int(r['rack']) for _, r in base_ranked[:12]],
+                'shadow_eligible': shadow_eligible,
+                'shadow_event_keys': strict_ev_keys_t,
+                'shadow_event_top': shadow_ev_top,
+                'shadow_baseline_top': shadow_bs_top,
                 'event_racks': [
                     {
                         'rack': int(r['rack']),
@@ -1723,25 +1785,31 @@ def update_and_prepare(data_dir: Path, events: dict[tuple[str, str], dict],
                        include_archive: bool = True) -> tuple[EventLearningContext, EventLearningStore]:
     """成熟済み結果の答え合わせ＋段階1〜3の学習更新をまとめて実行する。"""
     first_day = shift_day(ref_day, -LEARNING_LOOKBACK_DAYS)
-    rows_by_sd = _load_extended_rows(data_dir, first_day, ref_day, include_archive=include_archive)
+    active_set = set(active_stores)
+    all_rows_by_sd = _load_extended_rows(data_dir, first_day, ref_day, include_archive=include_archive)
+    # 取り込み中として除外された店舗は、採点・段階1集計・段階3学習のいずれにも途中の行を混ぜない（2026-12-13 点検⑤）。
+    rows_by_sd = {(st, d): rs for (st, d), rs in all_rows_by_sd.items() if st in active_set}
     store = EventLearningStore(Path(data_dir) / STATE_DIR / STATE_DB)
     try:
-        store.record_mature_outcomes(rows_by_sd, ref_day, now_iso)
+        store.record_mature_outcomes(rows_by_sd, ref_day, now_iso, active_stores=active_stores)
         ctx = build_learning_context(rows_by_sd, events, target_days, ref_day,
                                      state_store=store, stores=active_stores)
-        # 段階3のシャドー予測を初回固定記録（上書き不可）
+        # 段階3のシャドー予測を初回固定記録（上書き不可）。
+        # 当日入力・時刻不明のイベント名だけを根拠とする日は固定せず、暦で成立する日もイベント名を除いた予測を固定する。
         for (st, target), res in ctx.stage3_by_store_target.items():
             if st not in active_stores:
                 continue
-            if res.get('event_top') and res.get('baseline_top'):
+            shadow_ev_top = res.get('shadow_event_top')
+            shadow_bs_top = res.get('shadow_baseline_top')
+            if res.get('shadow_eligible', True) and shadow_ev_top and shadow_bs_top:
                 store.save_model_prediction(
-                    target, st, res.get('event_keys') or [],
+                    target, st, res.get('shadow_event_keys') or [],
                     {
                         'version': STAGE3_MODEL_VERSION,
                         'trained_days': res['trained_days'],
                         'trained_event_days': res['trained_event_days'],
-                        'event_top': res['event_top'],
-                        'baseline_top': res['baseline_top'],
+                        'event_top': shadow_ev_top,
+                        'baseline_top': shadow_bs_top,
                         'event_feature_norm': res.get('event_feature_norm', 0.0),
                     },
                     now_iso,

@@ -1386,10 +1386,10 @@ class PscubeStore:
             # separate process. Protect same rack/day even if aliases differ.
             if _transaction and not self.db.in_transaction:
                 self.db.execute('BEGIN IMMEDIATE')
-            occupied = {}
+            occupied: dict[tuple, dict[str, dict]] = {}
             for (payload,) in self.db.execute('SELECT payload FROM records'):
                 r = json.loads(payload)
-                occupied[(r['store'], r['rate'], r['rack'], r['day'])] = (_record_key(r), r.get('source_site'), r)
+                occupied.setdefault((r['store'], r['rate'], r['rack'], r['day']), {})[_record_key(r)] = r
             if summary['events']:
                 self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
                                 ('date_events', json.dumps(merged_events, ensure_ascii=False)))
@@ -1406,18 +1406,29 @@ class PscubeStore:
             for r in data['records']:
                 key = _record_key(r)
                 identity = (r['store'], r['rate'], r['rack'], r['day'])
-                # サイトセブンはアナスロで補った台を置き換える（2026-11-07 利用者「サイトセブンのを取り込んでっていってるの。
-                # 差枚の計算データにもつながるでしょ」。サイトセブンには MY・グラフ・画像の推定差枚がある）。機種名の表記が
-                # 違っても同じ台・日のアナスロの記録は消す。P’s CUBE本来の記録は今までどおり置き換えない。
-                # サイトセブンどうしは、確定前（その日の23:30より前に取った）の台だけ、あとで取った台で置き換える（2026-11-08）。
-                occupant = occupied.get(identity)
-                if r.get('source_site') == 'site777' and occupant and (
-                        occupant[1] == 'anaslo' or site777_supersedes(occupant[2], r)):
-                    old_key = occupied.pop(identity)[0]
-                    if old_key != key:
-                        self.db.execute('DELETE FROM records WHERE key=?', (old_key,))
-                        self.db.execute('DELETE FROM rack_captures WHERE key=?', (old_key,))
-                if r.get('source_site') in ('anaslo', 'site777') and identity in occupied:
+                source_site = r.get('source_site')
+                occupants = occupied.setdefault(identity, {})
+                # 同じ店・貸玉・営業日・台番号で機種名だけが異なる補完と正規記録の衝突を、取り込み順によらず同じ規則で解決する。
+                # 正規記録は既存の補完記録（anaslo / site777）を別表記でも置き換え、正規記録同士の別名衝突は自動削除しない。
+                # サイトセブンは正規記録・確定済みサイトセブンを置き換えず、アナスロまたは確定前サイトセブンだけを置き換える。
+                if source_site not in ('anaslo', 'site777'):
+                    for old_key, old_rec in list(occupants.items()):
+                        if old_rec.get('source_site') in ('anaslo', 'site777') and old_key != key:
+                            self.db.execute('DELETE FROM records WHERE key=?', (old_key,))
+                            self.db.execute('DELETE FROM rack_captures WHERE key=?', (old_key,))
+                            occupants.pop(old_key, None)
+                elif source_site == 'site777':
+                    blocked = any(
+                        old_rec.get('source_site') != 'anaslo' and not site777_supersedes(old_rec, r)
+                        for old_rec in occupants.values()
+                    )
+                    if not blocked and occupants:
+                        for old_key in list(occupants):
+                            occupants.pop(old_key, None)
+                            if old_key != key:
+                                self.db.execute('DELETE FROM records WHERE key=?', (old_key,))
+                                self.db.execute('DELETE FROM rack_captures WHERE key=?', (old_key,))
+                if source_site in ('anaslo', 'site777') and occupants:
                     # 既にある台・日は補完で上書きしない。ただし同じアナスロのページの補完に、後で推定差枚を
                     # 付けたときは推定差枚だけ移す（_merge、2026-11-06）。
                     previous = self._read('records', key)
@@ -1427,11 +1438,12 @@ class PscubeStore:
                         summary['unchanged'] += 1
                         continue
                     summary['updated'] += 1
+                    occupants[key] = moved
                     self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (key, json.dumps(moved, ensure_ascii=False)))
                     continue
-                occupied[identity] = (key, r.get('source_site'), r)
                 previous = self._read('records', key)
                 saved = _merge(previous, r)
+                occupants[key] = saved
                 numbers = ('bb', 'rb', 'at_art', 'games', 'my')
                 if previous is None:
                     summary['added'] += 1

@@ -247,4 +247,82 @@ void main() {
     expect(sNoGraph.positive, isNull);
     expect(sNoGraph.retention, isNull);
   });
+
+  testWidgets('機種タイプ保存は返却された最新本文（2台目含む）をそのまま表示し、未指定戻しもできる', (
+    tester,
+  ) async {
+    // 2026-12-13 点検②：編集開始時に1台だった日へ別タブが2台目を保存したあと、
+    // setPscubeType が返した2台入り本文をそのまま表示し、タイプ未指定（null）にも戻せることを確認。
+    await tester.binding.setSurfaceSize(const Size(393, 852));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Map<String, dynamic> oneDayDoc(List<int> racks, String? machineType) => {
+      'format': 'pscube-viewer',
+      'version': 1,
+      'history_days': ['2026-10-01'],
+      'machines': [
+        {
+          'store': 'c740601',
+          'rate': '20',
+          'machine': '試験機種',
+          'expected_count': 2,
+          'machine_type': machineType,
+          'url':
+              'https://www.pscube.jp/dedamajyoho-P-townDMMpachi/c740601/cgi-bin/nc-v05-011.php?cd_ps=2&bai=20',
+        },
+      ],
+      'records': [
+        for (final rk in racks)
+          {
+            'store': 'c740601',
+            'rate': '20',
+            'machine': '試験機種',
+            'rack': rk,
+            'day': '2026-10-01',
+            'games': 3000,
+            'bb': 10,
+            'rb': 8,
+            'at_art': 0,
+            'my': rk * 500,
+            'detail_url':
+                'https://www.pscube.jp/dedamajyoho-P-townDMMpachi/c740601/cgi-bin/nc-v06-001.php?cd_dai=$rk#20261001',
+            'graph': null,
+          },
+      ],
+    };
+
+    final calls = <(String, String, String?)>[];
+    final initial = ViewerData.parse(jsonEncode(oneDayDoc([101], 'normal')));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ViewerHome(
+          initialData: initial,
+          savePscubeType: (scope, machine, type) async {
+            calls.add((scope, machine, type));
+            return jsonEncode(oneDayDoc([101, 102], type));
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1台'), findsWidgets);
+    expect(find.textContaining('2台'), findsNothing);
+
+    await tester.tap(find.byTooltip('機種タイプ'));
+    await tester.pumpAndSettle();
+    // 「ノーマルタイプ」→「機種名から自動判定」（未指定 null）へ変更して保存。
+    await tester.tap(find.text('ノーマルタイプ').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('機種名から自動判定').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(calls, [('pscube:c740601:20', '試験機種', null)]);
+    // 画面上の表示が2台入りの返却本文へ更新され、機種タイプも未指定（自動判定）へ戻っている。
+    expect(find.textContaining('2台'), findsWidgets);
+    await tester.tap(find.byTooltip('機種タイプ'));
+    await tester.pumpAndSettle();
+    expect(find.text('機種名から自動判定'), findsOneWidget);
+  });
 }

@@ -1724,6 +1724,97 @@ void main() {
       await reopen();
       expect([await absent(), await rows()], [marks, saved]);
     });
+
+    test('別名のサイトセブン補完(+300)と正規記録(+500)は両順で1台・+500枚になり、正規同士の別名衝突は消さない', () async {
+      // 2026-12-13 点検①：PC `import_backup`・閲覧JS・GAS と同じ規則。
+      final siteFixture =
+          jsonDecode(File('test/fixtures/site777_backup.json').readAsStringSync())
+              as Map<String, dynamic>;
+      final siteRec = Map<String, dynamic>.from(
+        (siteFixture['records'] as List).first as Map,
+      )..['net_estimate'] = {
+        'value': 300,
+        'sure': true,
+        'method': 'site777-axis-pixels-v2',
+      };
+      final siteBackup = jsonEncode({
+        ...siteFixture,
+        'records': [siteRec],
+      });
+      String makeNativeBackup(String machineName, int netMedals, int games) {
+        final rack = siteRec['rack'] as int;
+        final d = siteRec['day'] as String;
+        final m = {
+          'store': siteRec['store'],
+          'rate': siteRec['rate'],
+          'machine': machineName,
+          'url':
+              '${PscubeStore.root}cgi-bin/nc-v05-011.php?cd_ps=2&bai=${siteRec['rate']}',
+          'expected_count': 2,
+          'machine_type': null,
+        };
+        final r = {
+          'store': siteRec['store'],
+          'rate': siteRec['rate'],
+          'machine': machineName,
+          'rack': rack,
+          'day': d,
+          'bb': 10,
+          'rb': 8,
+          'at_art': 0,
+          'games': games,
+          'my': 900,
+          'net_medals': netMedals,
+          'observed_at': '${d}T23:40:00+09:00',
+          'detail_url':
+              '${PscubeStore.root}cgi-bin/nc-v06-001.php?cd_dai=$rack#${d.replaceAll('-', '')}',
+          'graph': null,
+        };
+        return jsonEncode({
+          'format': 'pscube-viewer',
+          'version': 1,
+          'machines': [m],
+          'records': [r],
+        });
+      }
+
+      final nativeA = makeNativeBackup('旧表記ジャグラー3', 500, 3000);
+      final nativeB = makeNativeBackup('別正規ジャグラー3', 600, 3100);
+      var seq = 0;
+      for (final pair in [(siteBackup, nativeA), (nativeA, siteBackup)]) {
+        final s = await PscubeStore.open(
+          path: '${dir.path}/alias_${seq++}.sqlite3',
+          factory: databaseFactoryFfi,
+        );
+        addTearDown(s.close);
+        await s.importBackup(pair.$1);
+        await s.importBackup(pair.$2);
+        final out = await s.calendarData();
+        final same = (out['records'] as List)
+            .cast<Map<String, dynamic>>()
+            .where((r) => r['rack'] == siteRec['rack'] && r['day'] == siteRec['day'])
+            .toList();
+        expect(same, hasLength(1));
+        expect(same.single['source_site'], isNull);
+        expect(same.single['net_medals'], 500);
+        expect(same.single['machine'], '旧表記ジャグラー3');
+      }
+
+      final conflictStore = await PscubeStore.open(
+        path: '${dir.path}/alias_conflict.sqlite3',
+        factory: databaseFactoryFfi,
+      );
+      addTearDown(conflictStore.close);
+      await conflictStore.importBackup(nativeA);
+      await conflictStore.importBackup(nativeB);
+      final out = await conflictStore.calendarData();
+      final same = (out['records'] as List)
+          .cast<Map<String, dynamic>>()
+          .where((r) => r['rack'] == siteRec['rack'] && r['day'] == siteRec['day'])
+          .toList();
+      expect(same, hasLength(2));
+      expect(same.map((r) => r['machine']).toSet(), {'旧表記ジャグラー3', '別正規ジャグラー3'});
+    });
   });
 
   test('取り込み日を指定すると、全台一覧はその日の日付タブで開く（サイトは#以降の日付でタブを選ぶ）', () {

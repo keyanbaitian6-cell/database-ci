@@ -2160,3 +2160,42 @@
 | 実際の発生・配布環境 | 未確認 | 実DB・対象サイト・日次学習の記録DB・評価日前の成績は未読。実機、実Drive、公開版、実際の発生頻度は未確認 |
 
 - 変更は報告書とこの追記のみ。既存の同期GAS 2本と共有側の変更は対象外。全体ゲート・ビルド・同期・GAS貼り替え・公開・pushは行わず、ローカル記録まで。
+
+### 2026-12-13 Gemini（Antigravity）：12月13日点検の優先5件を修正・回帰試験追加
+
+- 依頼：利用者より、`DATABASE_REVIEW_20261213.md` の優先5件（①別名・同一台の二重計上、②閲覧ページの機種タイプ変更での別タブ新着消失、③当日入力・時刻不明イベントの段階2・3学習混入、④500G未満控えの機種コード誤認、⑤取り込み中店舗の途中データ採点固定）を修正し、各項目に修正前の再現条件を通す回帰試験を追加してローカルコミットまで実施。
+- 基準コミット：両 `main` を取得し、正本 `imakurudev-eng/database` `23332ed82e344f6aed6b7b43dbefc71937f89fb2` が `keyanbaitian6-cell/database-ci` `5fb28c68767f97d105ce4679b857e645d41e7dda` を包含（左0・右151）すること、および手元 `HEAD` `9607d7d04370657a68f6d9546c3967d93e1cedab`（報告書コミット）に後続修正がないことを確認。作業前から改行差のみの `database_android/tool/meruhen_cloud_sync.gs`・`share_viewer/capture_health.mjs` には触れず保持した。
+- 変更内容と方針（18ファイル＋本記録）：
+  1. **同一台二重計上（`database/pscube_import.py`・`database_android/lib/pscube_store.dart`・`database_android/web/pscube/data.mjs`・`database_android/tool/pscube_cloud_sync.gs`・`share_viewer/data.mjs`）**：
+     - 4系統すべての合流で `(store, rate, rack, day)` ごとに既存の記録一覧を保持し、正規記録は別表記の補完記録（`site777`・`anaslo`）を両順で置き換える規則に統一した。サイトセブン同士の23:30確定、アナスロ優先、`net_estimate` 移送を維持し、正規記録同士の別名衝突は自動削除せず保持する。
+     - `pscube_cloud_sync.gs` は `node database_android/tool/build_pscube_cloud_sync.mjs` で生成元から再生成した。
+     - 共有カレンダーの `share_viewer/data.mjs` `indexRecords` は重複・衝突キーを `[r.store, r.day, r.rack]` に改め、別名衝突の二重計上を防ぎ `conflict` として検出するようにした。
+  2. **閲覧ページの機種タイプ変更競合（`database_android/web/pscube/viewer_bridge.mjs`・`database_android/web/index.html`・`database_android/lib/viewer_main.dart`）**：
+     - `setPscubeType` を単一の IndexedDB `readwrite` 取引に改め、取引内で現在の `'data'` を読んで対象機種の `machine_type` のみ更新（`null` への未指定戻し含む）し、確定後の最新本文を返すようにした。`index.html` は返却本文で `remember(..., 'pscube')` を更新する。
+     - `viewer_main.dart` `_editPscubeType` の冗長な `saveViewerData(text)` 再保存を除去し、返却された確定済み本文をそのまま画面反映するようにした（Drive 明示の `history_days` 置換削除は `save` → `write` → `mergeData` で維持）。
+  3. **当日入力・時刻不明イベントの段階2・3学習除外（`database/event_candidates.py`・`database/event_learning.py`）**：
+     - `parse_iso_time` で時刻欠落（日付のみ等）を弾きつつ、画面案内用の `all_ev_keys`（当日入力含む）と学習用の `learnable_ev_keys`（`require_prior_entry=True`：暦キー＋JST前日以前入力済みイベント名のみ）を分離。
+     - 段階2（`rule_recorder`：通常ルール・`auto:ev_raw:*`・長町南 `nm:var_*`）は `learnable_ev_keys` に根拠があるもののみ記録（暦ベースは維持、当日入力・時刻不明・当日修正は除外）。
+     - 段階3（`EventAwareBlindModel.fit_and_rank_many`・`update_and_prepare`）も画面表示用 `event_racks` と比較固定保存用 `shadow_*` を分離し、当日入力・時刻不明イベント名しかない非特定日は `model_predictions` を固定せず、暦特定日はイベント名を除いた特徴・キーで固定するようにした。
+  4. **500G未満控えの機種コード対応付け（`database/event_candidates.py`）**：
+     - `load_source_data` で `site777-absent.json` の同日機種名も補助読込し、`_reconstruct_pscube_floor` で `日付-low.json` の数字コードキーを同日出典URL（`mdc`）の保存機種名へ一意対応付け（旧形式の機種名キー互換も維持）。
+     - 同日対応が不明・曖昧なコードは内部識別子 `_UNKNOWN_MODEL_PREFIX` として扱い、他機種への誤割り当て・設置3台への誤出力・コード数字の表示を防ぎ、並び表示では「機種未特定」とする。500G未満・数値なしの台に架空の0Gや差枚を作らず、並びの平均G数も記録のある台のみで算出するようにした。
+  5. **取り込み中店舗の成熟採点保留（`database/event_learning.py`）**：
+     - `record_mature_outcomes` に `active_stores` 引数を追加し、対象外店舗の段階2（`rule_outcomes`）・段階3（`model_outcomes`）成熟採点を保留。`update_and_prepare` でも `active_stores` で行を絞って渡し、他店舗は通常どおり処理しつつ、保留解除後にデータが揃ってから初回1回だけ採点・固定されるようにした。
+- 保持した仕様・制約：サイトセブン取り込み間隔（3〜5秒）・500G未満除外・23:30確定・P’s CUBE 取り込み終了・8暦日成熟遅延・初回固定・実サイト／実Drive／運用中GAS／実DB／`journal.sqlite3`（`outcomes`・`decisions`）未接触をすべて維持。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| ①別名・同一台の両順合流（1台・+500枚）・既存優先規則・正規同士非自動削除・GAS一致・共有集計 | 済 | PC `test_site777_import.py` 11件 OK、Android `pscube_store_test.dart` 39件 OK、JS/GAS/共有 `test_site777_import.mjs`・`test_pscube_cloud_sync.mjs`・`test_share_viewer.mjs`・`test_viewer_parts.mjs` 含む11本 185/185 PASS（`pscube_cloud_sync.gs` と `buildCloudScript()` 一致確認） |
+| ②単一 `readwrite` 取引での機種タイプ変更・2台目保持・未指定戻し・Drive置換削除維持・Dart再保存除去 | 済 | `test_pscube_data.mjs` 19/19 PASS（模擬IndexedDB単一取引・未指定戻し・Drive置換削除）、Flutter `pscube_viewer_test.dart` 含む全975件 All tests passed、`flutter analyze --no-pub --no-fatal-infos` エラー・警告0 |
+| ③当日入力・時刻不明イベントの段階2・3学習除外（画面案内・暦ベース・JST0時境界/UTC・当日修正・8日遅延・初回固定） | 済 | `TZ=JST-9`（実測 `+0900`）で `test_event_learning.py` 17件 OK（`TestPriorEntryStrictLearningBoundaries` 3件追加） |
+| ④`日付-low.json` 実形式（機種コード）の同日 `mdc` 対応付け・不明コード誤割当て防止・旧形式互換・架空数値なし | 済 | `TZ=JST-9` で `test_event_candidates.py` 24件 OK（`site777_session._remember_low` → `load_source_data` → `build_document` 通し試験2件追加） |
+| ⑤取り込み中店舗の段階2・3採点保留と解除後の初回1回固定 | 済 | `TZ=JST-9` で `test_event_learning.py` `TestCapturingStoreOutcomeDeferral` OK（保留中1台→解除後4台→再実行） |
+| 変更経路の広範囲回帰試験（PC・Flutter・非ブラウザJS） | 済 | PC `test_event_*.py`(132)・`test_site777_*.py`(152)・`test_pscube_*.py`(174)・`test_sqlite_fixture_cleanup.py`(1) 計459件 OK（`TZ=JST-9` 実測 `+0900`）、Flutter `flutter test --no-pub` 975件 OK・`flutter analyze --no-pub --no-fatal-infos` OK、非ブラウザJS 11本 185件 OK |
+| Playwright ブラウザ画面試験・全体ゲート（`check_before_build.sh`）・PC全件（非関連含む） | 未確認 | この環境で Playwright モジュール未解決のためブラウザ画面試験（`*_browser.mjs`・`test_vegas_nakakecho.mjs` 等）と全体ゲートは未実施 |
+| 既存データの重複整理・過去学習記録の再採点・配布（Web公開・GAS貼り替え・APK・push） | 未実施 | 依頼の制約どおり実DB・実Drive・運用GASは未変更、EXE/APK・Web公開・GAS貼り替え・push は利用者判断待ち |
+
+- 既存データへの影響と次の判断事項：
+  - **①既存保存データの重複**：今回の修正は今後の合流・復元時および共有集計時の衝突検出に効く。すでに `pscube.sqlite3` や Drive 日別原本に「別名の補完＋正規」が二重保存されている日がある場合、その調査・整理は別作業として判断が必要。
+  - **③⑤既存の学習記録（`database/data/event-learning/state.sqlite3`）**：`rule_predictions`・`rule_outcomes`・`model_predictions`・`model_outcomes` は初回固定（`INSERT OR IGNORE`）のため、修正前に当日入力イベントや取り込み途中データで既に保存された過去行は自動削除・再採点されない（実ファイル未閲覧）。過去分を削除・再採点するかは別途判断が必要。
+  - **反映・公開が必要な箇所**：PC版は `database/start.cmd` 再起動で反映（EXE 不要）。閲覧ページ（`database-viewer`）は①②のため再公開が必要、共有カレンダー（`database-share`）は①のため再公開が必要、P’s CUBE 同期用 GAS（`database_android/tool/pscube_cloud_sync.gs`）は①のため貼り替えが必要（`GOOGLE_SCRIPTS.md` 手順・既存デプロイ更新）。Android APK は①の取り込み側修正を含むが、指示待ち（未更新）。全体ゲート（`check_before_build.sh`）確認後に push・公開・GAS 貼り替えを判断。
