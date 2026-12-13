@@ -2199,3 +2199,19 @@
   - **①既存保存データの重複**：今回の修正は今後の合流・復元時および共有集計時の衝突検出に効く。すでに `pscube.sqlite3` や Drive 日別原本に「別名の補完＋正規」が二重保存されている日がある場合、その調査・整理は別作業として判断が必要。
   - **③⑤既存の学習記録（`database/data/event-learning/state.sqlite3`）**：`rule_predictions`・`rule_outcomes`・`model_predictions`・`model_outcomes` は初回固定（`INSERT OR IGNORE`）のため、修正前に当日入力イベントや取り込み途中データで既に保存された過去行は自動削除・再採点されない（実ファイル未閲覧）。過去分を削除・再採点するかは別途判断が必要。
   - **反映・公開が必要な箇所**：PC版は `database/start.cmd` 再起動で反映（EXE 不要）。閲覧ページ（`database-viewer`）は①②のため再公開が必要、共有カレンダー（`database-share`）は①のため再公開が必要、P’s CUBE 同期用 GAS（`database_android/tool/pscube_cloud_sync.gs`）は①のため貼り替えが必要（`GOOGLE_SCRIPTS.md` 手順・既存デプロイ更新）。Android APK は①の取り込み側修正を含むが、指示待ち（未更新）。全体ゲート（`check_before_build.sh`）確認後に push・公開・GAS 貼り替えを判断。
+
+### 2026-12-13 午前 Claude（PC）：Gemini の `59e1317`（点検の優先5件）の確認・全体ゲート・共有カレンダーのメルヘンの扱い
+
+- 依頼：利用者が Gemini の引き継ぎ文を貼り、`59e1317` の差分確認・全体ゲート・記録・push・閲覧ページと共有カレンダーの公開・`pscube_cloud_sync.gs` の貼り替え（手順か可否の確認）を依頼。途中で利用者「メルヘンは今まで通りにして、P’s CUBEだけ変えて」「あとスクリプト変えておいて」（＝P-STATION 同期スクリプトの貼り替えを頼んだと受け取った）。
+- 基準：手元 `main` `59e1317`（親 `9607d7d`）。`push_ci.py --dry-run` で正本・`database-ci` の両方を含むことを確認（送り先は正本、日本時間 12/13 は前半）。作業前からの `meruhen_cloud_sync.gs`・`share_viewer/capture_health.mjs` は改行だけの差（`git diff --stat` 空）なので触らず、コミットに入れない。
+- 差分の確認（Claude が読んだ範囲）：PC `pscube_import.py`・閲覧 `data.mjs` の重複の解き方（台・日ごとに記録の一覧を持つ）、`viewer_bridge.mjs` の機種タイプ変更（1回の readwrite 取引の中で読んで書く）、`viewer_main.dart` の再保存の除去、共有 `indexRecords`。問題は見つからなかった（event_candidates・event_learning は試験の結果だけで判断）。
+- **共有カレンダーのメルヘンの扱いを直した**：Gemini の版は共有 `indexRecords` の重複の鍵から機種名を外していた（全店）。保存済みのメルヘンの DB（`database.sqlite3` の `days`、読み取り専用）を数えると、同じ店・日・台番号に機種が2つある組が7つ（長町南 2026-09-15 の4台〔285〜287 など、頭文字D2nd と 戦国乙女5〕、幸町 2026-10-20 の3台〔1214・1242・1245〕）あり、Gemini の版ではこの2日が「衝突」になって日の集計が消える（`share_viewer/app.mjs` が衝突の日の `summaries` を消す）。利用者「メルヘンは今まで通りにして、P’s CUBEだけ変えて」で、店が `pscube:` のときだけ `[store, day, rack]`、メルヘンは今までどおり `[store, day, machine, rack]` にした（`share_viewer/data.mjs`）。試験 `test_share_viewer.mjs` に「メルヘンは同じ台番号に2機種あっても衝突にしない」を足した。P’s CUBE の保存（`pscube.sqlite3`、45,376件）には同じ店・貸玉・台・日の重複は0組だった（読み取り専用）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 全体ゲート（`59e1317` ＋共有 `data.mjs` の直し） | 済（ALL PASSED） | `check_before_build.sh`：PC 1,649件 OK、UTC のイベント試験 31件 OK、Flutter 975件 All tests passed、analyze OK（info のみ）、閲覧ページ作成・stage OK、共有ページ stage OK（版 `4908ea9a0dcc`・20ファイル。ゲートの `share/data.mjs` に今回の直しが入っていることを確認）、JS 試験 108本すべて OK（失敗・未実行 0） |
+| 共有カレンダー：P’s CUBE は台番号で重複、メルヘンは今までどおり | 済 | `node tool/test_share_viewer.mjs` 失敗0（ゲートの中でも OK） |
+| 既存の P’s CUBE 保存の別名重複 | 済（0組） | `pscube.sqlite3` を読み取り専用で数えた |
+| `event-learning/state.sqlite3` の過去行（当日入力・取り込み途中で固定された行） | 未確認 | 開いていない。消す・採点し直すかは利用者の判断 |
+
+- 送信・公開・Google スクリプトの貼り替えの結果は、この下に追記する。

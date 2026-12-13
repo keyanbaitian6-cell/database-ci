@@ -187,9 +187,11 @@ export function indexRecords(records) {
   const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
   // 通常の1件だけの台は本文を文字列化しない。重複したキーだけ全内容を比較する。
-  // 同じ店（P’s CUBE は貸玉込み）・営業日・台番号は1台だけのため、機種名違いの衝突も見逃さない。
+  // P’s CUBE（店は貸玉込み）は同じ営業日・台番号を1台として、機種名違いの衝突も見逃さない（2026-12-13 点検①）。
+  // メルヘンは今までどおり機種名も含めて比べる（2026-12-13 利用者「メルヘンは今まで通りにして、P’s CUBEだけ変えて」。
+  // 機種の入れ替え日などに同じ台番号へ2機種ある日があり、その日を衝突にして日の集計を消さないため）。
   for (const r of records) {
-    const id = JSON.stringify([r.store, r.day, r.rack]);
+    const id = JSON.stringify(String(r.store).startsWith('pscube:') ? [r.store, r.day, r.rack] : [r.store, r.day, r.machine, r.rack]);
     const group = groups.get(id);
     if (!group) groups.set(id, {record:r, count:1, signature:null, conflict:false});
     else {

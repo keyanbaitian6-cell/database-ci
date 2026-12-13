@@ -693,6 +693,13 @@ test('重複は一度だけ・競合は全件保留し、入力を変えず全�
   assert.deepEqual([aliasDay.racks,aliasDay.total],[0,null]);
   assert.equal(aliasConflict.issues.length,1);
   assert.equal(aliasConflict.issues[0].kind,'conflict');
+  // メルヘンは今までどおり機種名も含めて比べ、同じ台番号に2機種ある日を衝突にしない（2026-12-13 利用者指定）。
+  const meruhenTwo=indexRecords([
+    {store:'saiwaichou',day:'2026-10-20',machine:'試験ドリーム',rack:1214,games:3000,bb:10,rb:8,net:300},
+    {store:'saiwaichou',day:'2026-10-20',machine:'試験剣',rack:1214,games:2000,bb:5,rb:4,net:-200},
+  ]);
+  assert.equal(meruhenTwo.issues.length,0);
+  assert.equal(meruhenTwo.get('saiwaichou|2026-10-20').length,2);
 });
 
 test('換算額：0・小額の正負・欠測、丸めない58枚単価',async()=>{
