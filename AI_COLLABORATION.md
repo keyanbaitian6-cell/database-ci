@@ -2242,3 +2242,4 @@
 | 取り込み途中のデータで保存された予測 | 済（4行・未採点） | 予測の保存時刻と各店の取り込み時刻（`captured_at`・`source_captured_at`）の重なり |
 | 4行が取り込み中扱いでなかった理由 | 未確認 | 窓の開け閉めの記録が無い |
 | 4行の扱い | 未決 | 利用者の判断待ち（12/14 の採点の前） |
+- **4行を消した（12/13 11:07、利用者「写して4行消して」）**：先に `database/data/event-learning/state.pre-partial-capture-delete-20261213-110712.sqlite3` へ写した（SQLite のバックアップ機能。`integrity_check` ok、件数は元と同じ。このファイルは git に入れない）。そのあと1つの取引で、対象日・店・規則・保存時刻（`2026-12-07T07:17:01+09:00`）がそろう行だけを消した：`rule_predictions` の `2026-12-07|nagamachiminami|nm:half_row`・`2026-12-08|nagamachiminami|nm:half_row`、`model_predictions` の `2026-12-08|nagamachiminami`・`2026-12-08|saiwaichou`。どれも採点の行は無かった（確かめてから消した）。消したあとは `rule_predictions` 13・`model_predictions` 25・`rule_outcomes` 5・`model_outcomes` 3。予測は次の対象日の分だけ保存するので、12/7・12/8 の分が作り直されることはない。上の表の「4行の扱い」は「済（消した）」。
