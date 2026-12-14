@@ -1814,7 +1814,11 @@ function vhPscube(folder, base, props, startedAt) {
     inputs: () => {
       const legacy = pscubeCloudUniqueFile(folder, PSCUBE_CLOUD_BACKUP);
       const inputs = [vhInput(base, 'pc'), ...(legacy ? [vhInput(legacy, 'legacy')] : []),
-        ...pscubeCloudListInputs([folder, DriveApp.getRootFolder()]).map(i => vhInput(i.file, i.browser ? 'browser' : 'backup'))];
+        // PCの全期間の控え pscube-backup-auto.json は読まない（2026-12-15 利用者「案Aで進めて」）。51MBになり48MiBの
+        // 上限を超えて毎回「取り込めないファイル」になっていた。直近の日は PC の閲覧用入力（base）から届く。メルヘンの
+        // 同期も全期間の控えは読まない。入力から外すと、この控えの失敗の記録も次の同期で消える。
+        ...pscubeCloudListInputs([folder, DriveApp.getRootFolder()]).filter(i => i.name !== 'pscube-backup-auto.json')
+          .map(i => vhInput(i.file, i.browser ? 'browser' : 'backup'))];
       const baseline = vpHash(vpCanonical(inputs.filter(i=>i.kind!=='browser').map(i=>[i.id,i.version])));
       for (const input of inputs) if (input.kind==='browser') input.baseline=baseline;
       return inputs;

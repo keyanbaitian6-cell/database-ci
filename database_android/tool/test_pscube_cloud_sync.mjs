@@ -24,7 +24,7 @@ const backup = (records, patch = {}) => ({...emptyData(), kind: 'backup', source
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test('P-STATION履歴：31日以前も保持・全期間ファイルは上書きせず日別原本に完全グラフと取得印を残す', () => {
-  const d = drive({history: true}); d.setup();
+  const d = drive({history: true}); pcFullAsManual(d); d.setup();
   const baseFile = d.files.find(f => f.name === 'pscube-viewer-drive.json');
   const doc = () => plain(d.context.vpGet(baseFile, 'pscube', {}));
   assert.deepEqual(doc().records.map(r => r.day), ['2026-09-01', '2026-10-12']);
@@ -95,7 +95,7 @@ for (const [label, oldGraph, pcGraph] of [
 });
 
 test('P-STATION履歴：新しい不正入力だけ報告・一時障害は次回再試行・旧入力削除でも履歴保持', () => {
-  const d = drive({history: true}); d.setup();
+  const d = drive({history: true}); pcFullAsManual(d); d.setup();
   const bad = d.add('pscube-backup-android-20261014-000000.json', '{bad');
   assert.throws(() => d.sync(), /一部のバックアップ/); const reads = bad.reads;
   d.sync(); assert.equal(bad.reads, reads);
@@ -216,6 +216,14 @@ function drive({seed = true, incremental = false, history = false} = {}) {
   return {context, files, writes, logs, triggers, properties, folder, root, add, doc, replace, calls, status, failures,
     setMode: value => vm.runInContext('PSCUBE_INCREMENTAL_VIEWER = ' + value, context),
     failApi: (status, name = null) => { apiStatus = status; apiName = name; }, flaky, setup: () => context.setupPscubeCloudSync(), sync: () => context.syncPscubeCloud()};
+}
+
+// 履歴方式は PC の全期間の控え pscube-backup-auto.json を読まない（2026-12-15、51MBで48MiBの上限を超えた）。
+// 全期間の入力を使う履歴方式の試験は、今も読む PC の手動バックアップの名前に付け替えてから同期する。
+function pcFullAsManual(d) {
+  const file = d.files.find(f => f.name === 'pscube-backup-auto.json');
+  file.name = 'pscube-backup-pc-20261013-000000.json';
+  return file;
 }
 
 test('配布用Apps Scriptは共通パーサー・ランタイムから再生成した内容と一致する', () => {
@@ -446,7 +454,7 @@ test('先に届いたスマホ補完は、元記録が後で届いたとき再�
 test('診断の元数値は日別原本に保持し、公開閲覧パーツには載せない。更新元と処理時刻も保持する',()=>{
   const doc=JSON.parse(fixtureText);doc.source='pc';doc.kind='backup';doc.exported_at='2026-10-24T12:00:00+09:00';
   doc.records[0].net_capture.checked_at=new Date().toISOString();
-  const d=drive({history:true}),input=d.files.find(f=>f.name==='pscube-backup-auto.json');d.replace(input,doc);
+  const d=drive({history:true}),input=pcFullAsManual(d);d.replace(input,doc);
   const light=structuredClone(doc);delete light.records[0].net_capture.probe;light.records[0].net_capture.probe_available=true;
   d.replace(d.files.find(f=>f.name==='pscube-viewer-drive.json'),{...light,kind:'viewer'});d.setup();
   const view=readPublished(d),capture=view.records[0].net_capture;
@@ -786,7 +794,7 @@ test('古いPC入力が後から更新されても、新しい書き出しのDri
   for(const history of [false,true]) {
     const d=drive({seed:false,history});
     const newer='2026-10-24T10:00:00Z',older='2026-10-23T10:00:00Z';
-    const pc=d.add('pscube-backup-auto.json',backup([record(1)],{source:'pc',exported_at:newer}));
+    const pc=d.add(history ? 'pscube-backup-pc-20261024-100000.json' : 'pscube-backup-auto.json',backup([record(1)],{source:'pc',exported_at:newer}));
     d.add('pscube-viewer-drive.json',{...backup([record(1)],{source:'pc',exported_at:older}),kind:'viewer'});
     d.setup();
     const health=()=>history ? d.doc('database-viewer-parts-pscube.json').header.sync_status : d.doc('pscube-backup-cloud.json').sync_status;
@@ -795,6 +803,26 @@ test('古いPC入力が後から更新されても、新しい書き出しのDri
     d.add('pscube-backup-pc-20261023-090000.json',backup([record(1)],{source:'pc',exported_at:older}));d.sync();
     assert.deepEqual(plain(health().writes.find(w=>w.source==='pc')),first);
   }
+});
+
+test('P-STATION履歴：PCの全期間の控え（pscube-backup-auto.json）は48MiBを超えても読まず、前の失敗の記録も消す',()=>{
+  // 2026-12-15：控えが51MBになり、同期のたびに「取り込めないファイル」になっていた（利用者「案Aで進めて」）。
+  const d=drive({history:true}),auto=d.files.find(f=>f.name==='pscube-backup-auto.json');
+  auto.getSize=()=>51*1024*1024;
+  const failed={name:auto.name,reason:'ファイルが48MiBを超えています。記録は変更していません。',version:'1-1',checked_at:'2026-12-14T21:59:52Z',size:51*1024*1024};
+  d.properties.set('pscubeCloudErrors',JSON.stringify({['backup:'+auto.id]:failed}));
+  d.properties.set('pscubeCloudFailed',JSON.stringify({['backup:'+auto.id]:'1-1'}));
+  d.setup();
+  assert.equal(auto.reads,0,'全期間の控えは読まない');
+  assert.deepEqual(d.failures(),[],'前の失敗の記録は入力から外れて消える');
+  assert.equal(JSON.parse(d.properties.get('pscubeCloudFailed')??'{}')['backup:'+auto.id],undefined);
+  // 直近の日は PC の閲覧用入力から今までどおり届く。
+  assert.deepEqual(readPublished(d).records.map(r=>r.day),['2026-10-12']);
+  d.replace(auto,backup([record(1,'2026-09-01'),record(1),record(9)],{source:'pc'}));auto.getSize=()=>51*1024*1024;
+  d.sync();assert.equal(auto.reads,0,'控えが更新されても読まない');assert.deepEqual(d.failures(),[]);
+  // 非履歴方式（全期間の統合）は今までどおり控えを読む。
+  const legacy=drive();legacy.setup();
+  assert.ok(legacy.files.find(f=>f.name==='pscube-backup-auto.json').reads>0);
 });
 
 test('P-STATION履歴のイベント統合：小数秒6桁で同ミリ秒内の削除復活を防ぎ、時差表記違いの同一時刻は後着優先', () => {

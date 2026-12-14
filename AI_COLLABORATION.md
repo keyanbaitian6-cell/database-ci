@@ -24,6 +24,7 @@
 - **担当1（Codex）**：`AGENTS.md` の予定2行（DeepSearch の前向き検証 2027-04-08以降・分割ツールの運用）は利用者の確認待ち。
 - **担当8（段階B）**：B5 は公開済み、iPhone の一致待ち。期限は 2027-01-05ごろ。
 - **iPhone で見るもの（利用者）**：共有カレンダーの帯の直し（12/6）、幸町のバラエティ週表の自動作成（12/1、12/7 の週から）。
+- **P-STATION同期スクリプトの貼り替え待ち（12/15）**：P-STATIONのApps Scriptが `pscube-backup-auto.json` を読まないようにした（末尾「2026-12-15 朝 Claude」）。利用者が `GOOGLE_SCRIPTS.md` の手順で貼り替えるまで、Google側では「取り込めないファイル」が出続ける（表示の更新は止まらない）。
 - **12/16**：月後半の送り先 `database-ci` を正本に追いつかせる（`tools/push_ci.py` が決める）。
 - 12/5〜12/6 の済んだ項目（担当2〜7、取り込み窓の記録 A・ポートの見張り B、イベント別自動学習の初回）は 12/7 夕方の洗い出しの「前回…の状態」の表で確かめたので、ここから外した。
 
@@ -2243,3 +2244,22 @@
 | 4行が取り込み中扱いでなかった理由 | 未確認 | 窓の開け閉めの記録が無い |
 | 4行の扱い | 未決 | 利用者の判断待ち（12/14 の採点の前） |
 - **4行を消した（12/13 11:07、利用者「写して4行消して」）**：先に `database/data/event-learning/state.pre-partial-capture-delete-20261213-110712.sqlite3` へ写した（SQLite のバックアップ機能。`integrity_check` ok、件数は元と同じ。このファイルは git に入れない）。そのあと1つの取引で、対象日・店・規則・保存時刻（`2026-12-07T07:17:01+09:00`）がそろう行だけを消した：`rule_predictions` の `2026-12-07|nagamachiminami|nm:half_row`・`2026-12-08|nagamachiminami|nm:half_row`、`model_predictions` の `2026-12-08|nagamachiminami`・`2026-12-08|saiwaichou`。どれも採点の行は無かった（確かめてから消した）。消したあとは `rule_predictions` 13・`model_predictions` 25・`rule_outcomes` 5・`model_outcomes` 3。予測は次の対象日の分だけ保存するので、12/7・12/8 の分が作り直されることはない。上の表の「4行の扱い」は「済（消した）」。
+
+### 2026-12-15 朝 Claude（Opus 5.5）：P-STATIONの同期が「pscube-backup-auto.json が48MiB超え」で一部失敗→履歴方式では読まないようにした
+
+- 依頼：利用者が P-STATION の Apps Script の実行ログ（12/15 6:59）を見せて「どうしようか」。ログ：「状態：一部失敗（ほかは反映済み）（2026-12-14T21:59:52Z）・履歴を日別に保存・0日更新」「取り込めないファイル：pscube-backup-auto.json（ファイルが48MiBを超えています。…）」。基準コミット `57aa594`。
+- 原因（確認済み）：同期フォルダ `G:\マイドライブ\database共有\pscube-backup-auto.json`（PCが保存のたびに書く全期間の控え、`pscube_import._auto_backup`）が **51,004,888バイト**（12/15 6:31）で、上限48MiB（50,331,648バイト）を超えた。12/3 の点検（`DATABASE_REVIEW_20261203.md`）では約46MB。履歴方式の `vhPscube`（`database_android/tool/viewer_history_adapters.js`）が、PCの閲覧用 `pscube-viewer-drive.json`（8,337,391バイト・直近31日）に加えて、この控えも入力にしていた。
+- 影響（直す前）：閲覧用の入力は読めていたので、閲覧ページ・共有カレンダーの直近の日は更新されていた（ログの「ほかは反映済み」）。届かなかったのは、31日より前の日の直し・新しい日の全点グラフ（閲覧ページはもともと16点に間引く）・診断の元数値（`net_capture.probe`、公開パーツには載せない）。控えは保存のたびに版が変わるので、毎回「一部失敗」になっていた。
+- 利用者に案A（Googleが控えを読まない）・案B（PCが直近31日・全点グラフの別ファイルを書いて読む）・案C（何もしない）を示し、利用者「案Aで進めて」。
+- 変更：`viewer_history_adapters.js` の `vhPscube` の入力から `pscube-backup-auto.json` を外した（`.filter(i => i.name !== 'pscube-backup-auto.json')`）。入力から外れると、`vhSync` が今ある入力に無いIDの失敗の記録（`pscubeCloudErrors`・`pscubeCloudFailed`）を消すので、ログの「取り込めないファイル」も次の同期で消える見込み。旧方式（`PSCUBE_HISTORY_VIEWER = false`）の全期間統合は変えていない。`node -e "import('./build_viewer_parts.mjs').then(m=>m.buildPartsFiles())"` で `pscube_cloud_sync.gs`・`meruhen_cloud_sync.gs`（同じ部品を同梱。メルヘンでは `vhPscube` は動かないので貼り替え不要）を作り直した。説明は `database_android/PSCUBE_CLOUD_SYNC.md` に追記。
+- 残る制限（利用者に伝えた）：PCで31日より前の日を直した・足した分（アナスロの過去分など）は Google の日別原本へ届かない。必要になったら案B（直近の全点グラフのファイル）か、期間を分けた控えを検討する。PCの手動バックアップ `pscube-backup-pc-*.json` を同期フォルダに置くと、全期間で48MiBを超えて1回だけ「取り込めないファイル」になりうる（版が変わらなければ読み直さない）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 履歴方式で控えを読まない・48MiB超えでも失敗にしない・前の失敗の記録を消す・旧方式は読む | 済 | 新しい試験「P-STATION履歴：PCの全期間の控え（pscube-backup-auto.json）は48MiBを超えても読まず、前の失敗の記録も消す」。直す前の .gs では落ちることを確認 |
+| 既存の履歴方式の試験（31日以前の保持・不正入力・診断の元数値・Drive時刻）が守る中身は保つ | 済 | 4件は、全期間の入力を今も読む手動バックアップの名前 `pscube-backup-pc-*.json` に付け替える形に直した（`pcFullAsManual`） |
+| P’s CUBE 同期の試験 | 済 | `node --test test_pscube_cloud_sync.mjs` 51件 pass（`PYTHON` はプロジェクトの .venv） |
+| 関係する試験（メルヘン同期・閲覧ページの部品・Drive スクリプト・共有の読み直し・名掛丁ほか11ファイル） | 済 | 152件中149件 pass、残る3件は playwright の場所の指定不足 → ゲートと同じ `NODE`・`PLAYWRIGHT_MODULE` で `test_share_history_reread_browser.mjs`・`test_vegas_nakakecho.mjs` 7件 pass |
+| 全体ゲート | 未実施 | ビルド・公開をしないため（.gs と試験だけの変更） |
+| Google への貼り替え | 未 | 利用者が `GOOGLE_SCRIPTS.md` の手順で行う。貼るときは `PSCUBE_HISTORY_VIEWER = true` の行を確かめる |
+| 実際の Google の次の同期で「取り込めないファイル」が消える | 未確認 | 貼り替え後のログで確かめる |
