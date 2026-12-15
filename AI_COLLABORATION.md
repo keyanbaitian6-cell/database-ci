@@ -2371,3 +2371,29 @@
 | 合成データの完走境界比較（PC・Windows・Chromium 151） | 済 | 修正前 340 超〜350 MiB 以下 → 修正後 270 超〜290 MiB 以下（280 MiB 付近境界、340/350 MiB 全完走、上限なし 861.8→538.8 MiB）。全完走回で B0〜B5 全一致・保存 78,860 件を確認 |
 | 全体ゲート（`check_before_build.sh`）・PC 試験全体 | 未実施 | 閲覧ページ（Dart/JS）のみの変更かつ公開・push 対象外のため未実行。公開・push 前に実施する |
 | 実データ・実 Google・実 iPhone（Safari）・配布反映 | 未確認・未実施 | 実データ・実 Google・対象サイトへ未接続。Web 公開（`database-viewer`）・GAS 貼り替え・Android APK・GitHub push はいずれも未実施（ローカルコミットまで） |
+
+### 2026-12-15 夕方 Claude（Opus 5.5）：閲覧ページの修正（`b120a5e`・`3a9630c`）の最終点検・全体ゲート・閲覧ページの公開・送信
+
+- **依頼**：利用者から、`b120a5e`（P’s CUBE 版の要約での統合・全履歴の写しの早期解放）と `3a9630c`（Gemini、メルヘン版の全履歴の参照期間の短縮・保存競合の防止・共有GETの期限・2タブの誤中断防止・カレンダー索引の解放）について、最終点検・全体ゲート・閲覧ページの公開・送信を頼まれた。基準は `3a9630c`（両 `main` を含む `8f2d082` の上）。改行だけが違う3ファイル（`tool/viewer_drive_script.gs`・`tool/viewer_drive_script_readonly.gs`・`share_viewer/capture_health.mjs`）には触れていない。
+- **差分の点検（`b120a5e..3a9630c`）**：問題は見つからなかった。
+  - `index.html` の `writeMeruhen`：照合（`data_rev`）と書き込みが同じ readwrite の中にある。競合のときは中止して `{conflict:true}` を返し、保存の失敗には数えない。`saveIf` の経路では `store.put` が投げた例外をそのまま返す。P’s CUBE の `save` は、`active_source` を書くだけの今までの動きのまま。
+  - `viewer_main.dart`：`_openInitialBody`・`_syncDriveBody` に分けたことで、起動時の本文と受信・保存の本文は関数の中で手放される。保存は最大3回まで読み直して統合し（`prepareMerge(最新, 統合済み)`）、最新と同じなら巻き戻さずにその最新を表示する。`_refreshFromDrive` は最外側の `finally` で `_syncing` を必ず外す。`_pullShared` は期限切れのとき残りの共有GETを省いて B0〜B5 へ進む。`_show` での `_netData` などの解放は、`_indexCalendar` が使うときに作り直すので表示は変わらない。P’s CUBE の保存経路（`saveViewerData(meruhen:false)`）は変わっておらず、`b120a5e` の P’s CUBE 要約（`rev` なし）とも両立する。
+- **全体ゲート**（`CHECK_BUILD_WORK=/c/w/cbw-viewer-20261215`、作業コピーは `3a9630c`）：1件だけ失敗。PC 1,649件 OK、UTC のイベント試験 31件 OK、Flutter 978件 All tests passed、analyze OK（info 34件のみ）、閲覧ページの作成と stage OK、共有ページの stage OK（版 `4908ea9a0dcc`・20ファイル）、JS 試験は111本中110本が OK。失敗したのは `test_viewer_daily_learning_browser`（2つ目の場面で読み込みの記録が `[]`、期待は `['daily-learning-v2','daily-learning']`）。
+  - 原因は試験の待ち方にあった（アプリの不具合ではない）。ホーム画面の翌日候補に、同じ台番号（`101番台`・`525番台`）が最初から出ている。そのため「101番」を待つだけでは、日次学習の画面が開く前に先へ進めてしまい、通信より先に記録を照合していた。押す直前の表示を一時的な写しの試験で確かめ（写しは消した）、単体では4回とも合格すること、待ちが延びると再現することも確かめた。
+  - 直し（`01760e3`、試験だけ）：読み込みの回数がそろうまで待ってから、日次学習の画面にしか出ない見出し（「ベガス名掛丁・12月11日（金）・1機種の保存済み候補」「長町南・…」）を確かめ、そのあとに台番号を見る。試験は弱めていない（日次学習の画面を開いたことを、新たに確かめるようになった）。
+  - 流し直し（決まりの「落ちた項目だけの流し直し」。変えたのは試験ファイル1つだけ）：`node --test tool/test_viewer_daily_learning_browser.mjs` をゲートで作った閲覧ページ（`VIEWER_WEB_ROOT=/c/w/cbw-viewer-20261215/viewer/`）に対して3回流し、3回とも合格。
+- **GAS の貼り替え・共有カレンダー**：`git diff 1910813..HEAD -- '*.gs' share_viewer/` に差は無い。ゲートで作った共有ページの版 `4908ea9a0dcc` は、公開中の `database-share` `b8b431d`（12/13）と同じ。共有ページは閲覧側の `web/*.mjs` を取り込んでいない。このため、どちらも**不要として行っていない**。
+- **閲覧ページの公開**：`flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` → `stage_viewer.py`（記録の文字列 90 種で確かめ、該当なし）→ 公開物はゲートの `viewer` 段と `diff -r` で同じ → `keyanbaitian6-cell/database-viewer` [`7132082`](https://github.com/keyanbaitian6-cell/database-viewer/commit/7132082)（source `01760e3`。アプリのソースは `3a9630c` と同じ）。中身の差は `index.html`・`main.dart.js`・`storage_report.mjs`・`shared_events.mjs`・`pscube/sync.mjs`・`pscube/viewer_bootstrap.mjs`・`pscube/viewer_bridge.mjs` の7ファイルで、メルヘン版と P’s CUBE 版の両方を新しくした。Pages の実行 [49489161412](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/49489161412) は成功。
+- **配信の照合**（`https://keyanbaitian6-cell.github.io/database-viewer/`）：上の7ファイルはすべて HTTP 200 で、公開コミットと SHA-256 が一致した。`database-viewer.json`・`data.json`・`database-backup.json`・`assets/database_seed.json`・`.git/config` は 404。PC の Chromium（Playwright、ヘッドレス）でメルヘン版と P’s CUBE 版（`active_source=pscube`）を開いたところ、ページのエラー・コンソールのエラー・失敗した通信はいずれも0件で、通信先は github.io と fonts.gstatic.com だけ（Google のスクリプトへの通信なし）。診断は新しい形式（`runs`）だった。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| `b120a5e..3a9630c` の差分の点検（`writeMeruhen`・`_syncDriveBody` の競合再統合・`_pullShared` の期限・`finally`・索引の解放・P’s CUBE との両立） | 済（問題なし） | 上の点検 |
+| GAS の貼り替え・共有カレンダーの再公開が要るか | 済（不要） | `git diff 1910813..HEAD -- '*.gs' share_viewer/` に差なし。共有ページの版 `4908ea9a0dcc` は公開中と同じ |
+| 全体ゲート | 済（1件失敗 → 試験の直し → その項目を3回流し直して合格） | `/c/w/cbw-viewer-20261215`：PC 1,649・UTC 31・Flutter 978・analyze OK・JS 110/111。`01760e3` のあと `test_viewer_daily_learning_browser` 3/3 合格 |
+| 閲覧ページの公開（メルヘン版・P’s CUBE 版） | 済 | `database-viewer` `7132082`。Pages 49489161412 成功 |
+| 配信の照合 | 済 | 7ファイル 200 で SHA-256 一致、非公開のパス 404、ヘッドレスでエラー0（両版） |
+| 送信（正本） | この下に追記 | `python tools/push_ci.py`（dry-run の時点で日本時間 12/15 16:36 → 正本） |
+| iPhone 実機（Safari）での更新・2タブ・競合の確かめ | 未確認 | 実機・実 Google・実データには触れていない |
+
+- **未確認・次の手順**：利用者の iPhone で、閲覧ページを開き直してから「Googleドライブの最新を読み込む」を1回行い、落ちないか、診断の「途中で終わった」が増えないか、B0〜B5 が一致のままかを見る。Android APK は作っていない（利用者の指示待ち）。
