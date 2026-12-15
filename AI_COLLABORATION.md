@@ -2393,7 +2393,7 @@
 | 全体ゲート | 済（1件失敗 → 試験の直し → その項目を3回流し直して合格） | `/c/w/cbw-viewer-20261215`：PC 1,649・UTC 31・Flutter 978・analyze OK・JS 110/111。`01760e3` のあと `test_viewer_daily_learning_browser` 3/3 合格 |
 | 閲覧ページの公開（メルヘン版・P’s CUBE 版） | 済 | `database-viewer` `7132082`。Pages 49489161412 成功 |
 | 配信の照合 | 済 | 7ファイル 200 で SHA-256 一致、非公開のパス 404、ヘッドレスでエラー0（両版） |
-| 送信（正本） | この下に追記 | `python tools/push_ci.py`（dry-run の時点で日本時間 12/15 16:36 → 正本） |
+| 送信（正本） | 済（CI は記録の時点で実行中） | `python tools/push_ci.py`（日本時間 12/15 16:36）で正本へ `1910813..a9d5d04`（`f078b25`・`8f2d082`・`b120a5e`・`3a9630c`・`01760e3`・`a9d5d04`）。CI [49489563426](https://github.com/imakurudev-eng/database/actions/runs/49489563426) |
 | iPhone 実機（Safari）での更新・2タブ・競合の確かめ | 未確認 | 実機・実 Google・実データには触れていない |
 
 - **未確認・次の手順**：利用者の iPhone で、閲覧ページを開き直してから「Googleドライブの最新を読み込む」を1回行い、落ちないか、診断の「途中で終わった」が増えないか、B0〜B5 が一致のままかを見る。Android APK は作っていない（利用者の指示待ち）。
