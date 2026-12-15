@@ -2398,3 +2398,4 @@
 
 - **未確認・次の手順**：利用者の iPhone で、閲覧ページを開き直してから「Googleドライブの最新を読み込む」を1回行い、落ちないか、診断の「途中で終わった」が増えないか、B0〜B5 が一致のままかを見る。Android APK は作っていない（利用者の指示待ち）。
 - **利用者の報告（12/15 夕方）**：閲覧ページ `7132082` の iPhone 実機での確かめについて、利用者から「OKだったよ」。AI は実機を直接見ていない。どの画面・どの操作で確かめたかの詳しい内容は聞いていない。上の表の「iPhone 実機」の行は、利用者の報告で OK とする。
+- **CI の結果（`a9d5d04`）**：[49489563426](https://github.com/imakurudev-eng/database/actions/runs/49489563426) は**失敗**。`pc`（ubuntu・windows、UTC）は成功で、`full`（Linux のビルド前ゲート）の `test_viewer_drive_hold_browser` だけが落ちた。`test_viewer_drive_hold_browser.mjs:103` が `log.running` を `null` と期待したところ、段階B4の区切り（`{phase:'nextday', view:'meruhen'}`）がまだ実行中だった。手元の Windows のゲート（`/c/w/cbw-viewer-20261215`）では合格している。B0〜B5 が終わる前に照合する試験の待ち方の競合（`3a9630c` で Gemini が足した2タブの場面か、そのあとの照合）の疑いが強いが、**原因は未調査**。利用者の指示でPCをシャットダウンするため、ここで止めた。次の手順：CI のログ（`test_viewer_drive_hold_browser.log`）と試験の69〜103行目を読み、B5 まで終わるのを待ってから `running` を照合する形にする（試験は弱めない）。直すまで CI を再実行しない。閲覧ページ `7132082` は公開済みのまま（利用者の iPhone では OK）。
