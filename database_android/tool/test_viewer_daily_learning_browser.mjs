@@ -92,7 +92,7 @@ async function waitSeen(page, pattern, what) {
 
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox']});
 try {
-  async function runScenario({store, rack, legacyScriptOnly, expectCalls, expectRackText}) {
+  async function runScenario({store, rack, legacyScriptOnly, expectCalls, expectRackText, expectStatusText}) {
     const context = await browser.newContext({viewport: {width: 393, height: 1000}});
     const page = await context.newPage();
     // 2026-12-11 09:00 JST に固定し、対象日 2026-12-11 が初期選択されるようにする。
@@ -159,6 +159,11 @@ try {
     await button.waitFor({timeout: 30000});
     await button.click();
 
+    // ホーム画面の翌日候補にも同じ台番号が出るので、台番号だけでは日次学習の画面を開いたかが分からない（2026-12-15、
+    // 全体ゲートの負荷で読み込みより先に下の照合へ進み、読み込みの記録が空で落ちた）。読み込みがそろうまで待ち、
+    // 日次学習の画面にしか出ない見出し（店・対象日の保存済み候補）を確かめてから台番号を見る。
+    for (let i = 0; i < 80 && dailyCalls.length < expectCalls.length; i++) await page.waitForTimeout(250);
+    await waitSeen(page, expectStatusText, `日次学習の見出し ${expectStatusText}`);
     await waitSeen(page, expectRackText, `候補台番号 ${expectRackText}`);
     const seen = await labels(page);
     assert.deepEqual(dailyCalls, expectCalls);
@@ -178,6 +183,7 @@ try {
     legacyScriptOnly: false,
     expectCalls: ['daily-learning-v2'],
     expectRackText: /525番/,
+    expectStatusText: /ベガス名掛丁・12月11日（金）・1機種の保存済み候補/,
   });
 
   // 2. 古いスクリプト：v2 がエラーなら今までの読み方へ戻り、既存店（長町南 101番）を表示する。
@@ -187,6 +193,7 @@ try {
     legacyScriptOnly: true,
     expectCalls: ['daily-learning-v2', 'daily-learning'],
     expectRackText: /101番/,
+    expectStatusText: /長町南・12月11日（金）・1機種の保存済み候補/,
   });
 
   console.log('成功：ビルド済み閲覧ページの実ボタンからv2優先（名掛丁525番）と旧スクリプト戻り（長町南101番）・歯車非表示を確認');
