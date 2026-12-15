@@ -440,9 +440,10 @@
       },
       // 端末に保存した本文の要約（Googleドライブの更新で、古い日を足す必要がないか調べるため）。記録の中身は
       // 読み込まず、記録を除いた外枠の原文（envelope）と、記録に出てくる日（days）だけを返す。JSON。
-      // 無い・読めない・P’s CUBEのときは null（呼び出し側は、本文を読む今までの方法を使う）。
+      // 無い・読めないときは null（呼び出し側は、本文を読む今までの方法を使う）。P’s CUBEは橋渡しの loadSummary
+      // （記録・機種を空にした外枠。2026-12-15）。
       async loadSummary() {
-        if (await pscubeActive()) return null;
+        if (await pscubeActive()) return (await pscubeBridge()).loadSummary();
         try {
           let text = await readStored();
           if (!text) return null;

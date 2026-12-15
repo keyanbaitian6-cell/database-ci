@@ -119,6 +119,7 @@ void expectSame(
 }
 
 void main() {
+  pscubeMain();
   const days = ['2026-11-05', '2026-11-06', '2026-11-07'];
   final oldEvent = {
     'store': 'saiwaichou',
@@ -161,7 +162,11 @@ void main() {
         exportedAt: '2026-11-11T00:00:00+09:00',
         days: days,
         events: [
-          {...oldEvent, 'name': 'Driveのイベント', 'updated_at': '2026-11-10T08:00:00+09:00'},
+          {
+            ...oldEvent,
+            'name': 'Driveのイベント',
+            'updated_at': '2026-11-10T08:00:00+09:00',
+          },
         ],
       ),
     );
@@ -223,15 +228,209 @@ void main() {
     expect(
       ViewerData.prepareMergeFromSummary(
         summary,
-        jsonEncode({...header('2026-11-11T00:00:00+09:00'), 'records': const []}),
+        jsonEncode({
+          ...header('2026-11-11T00:00:00+09:00'),
+          'records': const [],
+        }),
       ),
       isNull,
     );
     expect(ViewerData.prepareMergeFromSummary('{壊れた', '{}'), isNull);
-    expect(ViewerData.prepareMergeFromSummary('{"envelope":1,"days":[]}', '{}'), isNull);
     expect(
-      ViewerData.prepareMergeFromSummary(summary, '{"records":['),
+      ViewerData.prepareMergeFromSummary('{"envelope":1,"days":[]}', '{}'),
       isNull,
     );
+    expect(ViewerData.prepareMergeFromSummary(summary, '{"records":['), isNull);
+  });
+}
+
+// P’s CUBE（2026-12-15、iPhoneで更新の途中に落ちる）：橋渡し（web/pscube/viewer_bridge.mjs の loadSummary）は、
+// 端末の本文の外枠から機種・記録を空にした要約（`pscube: true`）を返す。P’s CUBEは記録を橋渡しで統合済みで、
+// Dartが端末の本文から使うのは取得状況（sync_status）だけなので、本文を読んだときと同じ結果になること。
+Map<String, Object?> pscubeRecord(String day, int rack, {int games = 3000}) => {
+  'store': 'c740601',
+  'rate': '20',
+  'machine': 'ｼﾞｬｸﾞﾗｰ',
+  'rack': rack,
+  'day': day,
+  'bb': 10,
+  'rb': 5,
+  'at_art': 0,
+  'games': games,
+  'my': 300,
+  'detail_url':
+      'https://www.pscube.jp/dedamajyoho-P-townDMMpachi/c740601/cgi-bin/nc-v06-001.php?cd_dai=$rack#${day.replaceAll('-', '')}',
+  'observed_at': '${day}T22:00:00+09:00',
+  'graph': {
+    'kind': 'daily',
+    'zero_y': 100,
+    'points': [
+      [0, 100],
+      [10, 90],
+    ],
+  },
+};
+
+Map<String, Object?> pscubeDoc({
+  required String exportedAt,
+  required List<Map<String, Object?>> records,
+  required Map<String, Object?> syncStatus,
+}) => {
+  'format': 'pscube-viewer',
+  'version': 1,
+  'machines': [
+    {
+      'store': 'c740601',
+      'rate': '20',
+      'machine': 'ｼﾞｬｸﾞﾗｰ',
+      'url': 'https://www.pscube.jp/dedamajyoho-P-townDMMpachi/c740601/cgi-bin/nc-v05-011.php?bai=20',
+      'expected_count': null,
+      'machine_type': 'normal',
+    },
+  ],
+  'records': records,
+  'sync_status': syncStatus,
+  'history': true,
+  'history_days': {for (final r in records) r['day']}.toList(),
+  'date_events': [
+    {
+      'store': 'c740601',
+      'rate': '20',
+      'day': '2026-12-14',
+      'name': 'イベ',
+      'updated_at': '2026-12-01T00:00:00Z',
+    },
+  ],
+  'header': {'source': 'pscube', 'exported_at': exportedAt},
+  'file': 'Googleドライブ（自動）',
+  'loaded_at': exportedAt,
+};
+
+Map<String, Object?> pscubeWrite(String source, String at, String day) => {
+  'version': 1,
+  'writes': [
+    {
+      'source': source,
+      'at': at,
+      'stores': [
+        {'store': 'c740601', 'rate': '20', 'day': day, 'count': 2},
+      ],
+    },
+  ],
+};
+
+String pscubeSummaryOf(Map<String, Object?> doc) => jsonEncode({
+  'envelope': jsonEncode({...doc, 'machines': const [], 'records': const []}),
+  'days': const [],
+  'pscube': true,
+});
+
+void expectSamePscube(Map<String, Object?> old, Map<String, Object?> incoming) {
+  final oldText = jsonEncode(old), incomingText = jsonEncode(incoming);
+  final full = ViewerData.prepareMerge(oldText, incomingText);
+  final fast = ViewerData.prepareMergeFromSummary(
+    pscubeSummaryOf(old),
+    incomingText,
+  );
+  expect(fast, isNotNull);
+  expect(fast!.text, full.text, reason: '保存する本文が同じ');
+  expect(fast.note, full.note);
+  final a = fast.data, b = full.data;
+  expect(a.source, 'pscube');
+  expect(
+    a.records.map((r) => (r.store, r.day, r.rack, r.games)).toList(),
+    b.records.map((r) => (r.store, r.day, r.rack, r.games)).toList(),
+  );
+  expect(a.exportedAtText, b.exportedAtText);
+  expect(
+    a.dateEvents.map((k, v) => MapEntry(k, v.toJson())),
+    b.dateEvents.map((k, v) => MapEntry(k, v.toJson())),
+  );
+}
+
+void pscubeMain() {
+  group('P’s CUBEの要約（2026-12-15）', () {
+    final oldRecords = [
+      pscubeRecord('2026-12-13', 101),
+      pscubeRecord('2026-12-13', 102),
+    ];
+    final freshRecords = [
+      ...oldRecords,
+      pscubeRecord('2026-12-14', 101, games: 4000),
+      pscubeRecord('2026-12-14', 102),
+    ];
+    test('取得状況が違う：本文を読んだときと同じ本文・表示', () {
+      expectSamePscube(
+        pscubeDoc(
+          exportedAt: '2026-12-14T00:00:00+09:00',
+          records: oldRecords,
+          syncStatus: pscubeWrite(
+            'android',
+            '2026-12-14T00:00:00+09:00',
+            '2026-12-13',
+          ),
+        ),
+        pscubeDoc(
+          exportedAt: '2026-12-15T00:00:00+09:00',
+          records: freshRecords,
+          syncStatus: pscubeWrite(
+            'pc',
+            '2026-12-15T00:00:00+09:00',
+            '2026-12-14',
+          ),
+        ),
+      );
+    });
+    test('取得状況が同じ・端末の方が新しい書き出し：本文を読んだときと同じ', () {
+      final status = pscubeWrite(
+        'pc',
+        '2026-12-15T00:00:00+09:00',
+        '2026-12-14',
+      );
+      expectSamePscube(
+        pscubeDoc(
+          exportedAt: '2026-12-16T00:00:00+09:00',
+          records: oldRecords,
+          syncStatus: status,
+        ),
+        pscubeDoc(
+          exportedAt: '2026-12-15T00:00:00+09:00',
+          records: freshRecords,
+          syncStatus: status,
+        ),
+      );
+    });
+    test('メルヘンの要約・形の違う入力には使わない（null）', () {
+      final old = pscubeDoc(
+        exportedAt: '2026-12-14T00:00:00+09:00',
+        records: oldRecords,
+        syncStatus: pscubeWrite(
+          'pc',
+          '2026-12-14T00:00:00+09:00',
+          '2026-12-13',
+        ),
+      );
+      expect(
+        ViewerData.prepareMergeFromSummary(
+          pscubeSummaryOf(old),
+          jsonEncode({
+            ...header('2026-12-15T00:00:00+09:00'),
+            'records': const [],
+          }),
+        ),
+        isNull,
+      );
+      expect(
+        ViewerData.prepareMergeFromSummary(
+          jsonEncode({
+            'envelope': jsonEncode({...header('x'), 'records': const []}),
+            'days': const [],
+            'pscube': true,
+          }),
+          jsonEncode(old),
+        ),
+        isNull,
+      );
+    });
   });
 }

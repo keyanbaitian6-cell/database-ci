@@ -630,6 +630,22 @@ class ViewerData {
     final old = _decodeDocument(decoded['envelope'] as String);
     final fresh = _decodeDocument(incoming);
     if (old == null || fresh == null) return null;
+    // P’s CUBE（2026-12-15、iPhoneで更新の途中に落ちる）：記録は橋渡しの fromRemote が統合済みで、[_mergeRecords] は
+    // 常にDriveの内容をそのまま使う。端末の本文から使うのは取得状況（sync_status）だけ（🌈の印は P’s CUBE の本文に無い）。
+    // 橋渡しの要約（`pscube: true`、機種・記録を空にした外枠）で、本文を読んだときと同じ結果になる。
+    if (decoded['pscube'] == true) {
+      if (fresh['format'] != 'pscube-viewer' ||
+          old['format'] != 'pscube-viewer') {
+        return null;
+      }
+      final merged = _mergeDecoded(old, fresh);
+      final doc = merged.document;
+      return (
+        text: identical(doc, fresh) ? incoming : jsonEncode(doc),
+        note: merged.note,
+        data: _parseDocument(doc),
+      );
+    }
     // この要約で足りるのは、[_mergeRecords] が「Driveの内容をそのまま使う」場合だけ（古い日が無い）。
     if (fresh['format'] == 'pscube-viewer' ||
         old['format'] == 'pscube-viewer') {
