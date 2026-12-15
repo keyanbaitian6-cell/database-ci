@@ -128,7 +128,84 @@ try {
     assert.ok(requests.some(url => url.includes('check=1')));
     assert.equal(await page.getByText(NOTICE, {exact: false}).count(), 0);
   });
-  console.log('PASS: 更新の途中で終わった記録があれば6時間は自動更新しない／手動は使える／終われば印が消える（実ブラウザ・実ビルド）');
+
+  // 2026-12-15（項目4）：2タブで、片方の更新中にもう片方を開く。進行中の更新を「途中で終わった」と誤認せず、
+  // 6時間保留の案内も出さない。両方終われば running=null・unfinished=0・drive_halt なし。
+  {
+    const context = await browser.newContext({viewport: {width: 393, height: 852}});
+    const pageA = await context.newPage();
+    const errors = [];
+    pageA.on('pageerror', e => errors.push(e.message));
+    let releaseFirstCheck;
+    const firstCheckHeld = new Promise(resolve => { releaseFirstCheck = resolve; });
+    let firstCheckSeen = false;
+    let firstCheckArrived;
+    const onFirstCheck = new Promise(resolve => { firstCheckArrived = resolve; });
+
+    await context.route('https://script.google.com/**', async route => {
+      const url = route.request().url();
+      const headers = {'access-control-allow-origin': '*'};
+      if (url.includes('check=1')) {
+        if (!firstCheckSeen) {
+          firstCheckSeen = true;
+          firstCheckArrived();
+          await firstCheckHeld;
+        }
+        return route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify({format: 'drive-check', version: 'v1', name: 'database-viewer.json'})});
+      }
+      if (url.includes('file=')) return route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify({error: 'この試験では共有ファイルを返しません。'})});
+      return route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify(fresh)});
+    });
+    await pageA.goto(origin + '/setup');
+    await pageA.evaluate(async ({data, script}) => {
+      localStorage.setItem('database-viewer-remote', script);
+      const db = await new Promise((resolve, reject) => { const q = indexedDB.open('database-viewer', 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onsuccess = () => resolve(q.result); q.onerror = () => reject(q.error); });
+      await new Promise((resolve, reject) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(JSON.stringify(data), 'data'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); }); db.close();
+    }, {data: stored, script});
+
+    const diagOf = p => p.evaluate(() => JSON.parse(localStorage.getItem('database-viewer-diag') || 'null'));
+    const navA = pageA.goto(origin + prefix + '?semantics');
+    await onFirstCheck;
+    await navA;
+    // タブAが drive 区切りを保持している状態を確認。
+    for (let i = 0; i < 40; i++) {
+      const d = await diagOf(pageA);
+      if (d?.running?.phase === 'drive') break;
+      await pageA.waitForTimeout(100);
+    }
+    const mid = await diagOf(pageA);
+    assert.equal(mid?.running?.phase, 'drive', 'タブAがdrive進行中');
+
+    // タブAの更新中に同じブラウザーコンテキストでタブBを開く。
+    const pageB = await context.newPage();
+    pageB.on('pageerror', e => errors.push(e.message));
+    await pageB.goto(origin + prefix + '?semantics');
+    await pageB.waitForSelector('flt-glass-pane', {state: 'attached', timeout: 60000});
+    await pageB.getByText('database 閲覧', {exact: true}).waitFor({timeout: 60000});
+    await updated(pageB).waitFor({timeout: 60000});
+    assert.equal(await pageB.getByText(NOTICE, {exact: false}).count(), 0, '別タブ進行中に中断案内を出さない');
+    const during = await diagOf(pageB);
+    assert.equal(during?.drive_halt, undefined, '別タブ進行中にdrive_haltを立てない');
+    assert.equal(during?.phases?.drive?.unfinished ?? 0, 0, '別タブ進行中を途中終了に数えない');
+
+    // タブAの応答を返して両方完了させる。
+    releaseFirstCheck();
+    await updated(pageA).waitFor({timeout: 60000});
+    for (let i = 0; i < 120; i++) {
+      const d = await diagOf(pageA);
+      if (d && d.running === null && (d.phases?.drive?.count ?? 0) >= 2 && Object.keys(d.runs || {}).length === 0) break;
+      await pageA.waitForTimeout(200);
+    }
+    const done = await diagOf(pageA);
+    assert.equal(done.drive_halt, undefined, '両タブ完了後もdrive_haltなし');
+    assert.equal(done.phases.drive.unfinished, 0, '両タブとも正常終了でunfinished=0');
+    assert.ok(done.phases.drive.count >= 2, `両タブ分のdrive完了が数えられる（${done.phases.drive.count}）`);
+    assert.equal(done.running, null);
+    assert.deepEqual(Object.keys(done.runs || {}), []);
+    assert.deepEqual(errors, [], '[2タブ同時進行] pageerror');
+    await context.close();
+  }
+  console.log('PASS: 更新の途中で終わった記録があれば6時間は自動更新しない／手動は使える／終われば印が消える／2タブ同時進行で誤認しない（実ブラウザ・実ビルド）');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

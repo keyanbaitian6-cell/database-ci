@@ -237,24 +237,14 @@ class _ViewerHomeState extends State<ViewerHome> {
   Future<void> _start() async {
     _remote = loadRemoteUrl();
     await _readDeviceMarks();
-    // 保存の診断（web/storage_report.mjs）：端末の内容を開く間にページが終わったら、次に開いたときに数える。
-    await markViewerPhase('open', done: false);
-    try {
-      // 手元での確認用：同じサイト内のファイルを ?load= で読む。
-      final url = Uri.base.queryParameters['load'];
-      final text = url != null
-          ? await backupFromUrl(url)
-          : await loadViewerData();
-      _bodyId = url != null ? null : loadedViewerDataId();
-      if (text != null) _show(ViewerData.parse(text));
-    } catch (error) {
-      _error = '前に読み込んだ内容を開けませんでした。もう一度読み込んでください。\n$error';
-    } finally {
-      await markViewerPhase('open', done: true);
-    }
+    // 手元での確認用：同じサイト内のファイルを ?load= で読む。
+    final loadUrl = Uri.base.queryParameters['load'];
+    // 起動時の旧本文（数十MB）は表示データを作って画面へ渡したら手放す。自動更新を待つ関数と分けることで、
+    // 後続の更新・照合まで旧本文がフレームに残らないようにする（2026-12-15）。
+    await _openInitialBody(loadUrl);
     if (mounted) setState(() => _loading = false);
     // 前の内容をすぐ出してから、Driveの最新を読みに行く。
-    if (_remote != null && Uri.base.queryParameters['load'] == null) {
+    if (_remote != null && loadUrl == null) {
       // 前回の更新が途中で止まっていたら、しばらく自動では更新しない（落ち続けて開けなくなるのを防ぐ）。
       // 手動の更新ボタンは、いつでも使える。
       if (await autoUpdateHeldUntil() != null) {
@@ -270,37 +260,71 @@ class _ViewerHomeState extends State<ViewerHome> {
     }
   }
 
-  /// Googleのスクリプト経由で、Driveの最新（database-viewer.json）を読む。
-  /// 表示中の内容と同じ書き出しなら、先頭の1行だけで読むのをやめ、組み立て直し・
-  /// 保存し直し・採点のやり直しもしない（開くたびに同じ中身を丸ごと読み直すと、
-  /// 通信と計算で電池を使うため）。読めなければ、前に読み込んだ内容のまま理由を
-  /// 出す。[manual] は利用者が押したとき（変わっていなくても知らせる）。
-  Future<void> _refreshFromDrive({bool manual = false}) async {
-    final url = _remote;
-    if (url == null || _syncing || _loading) return;
-    setState(() {
-      _syncing = true;
-      _error = null;
-    });
+  /// 起動時に保存済みの本文（または `?load=` のファイル）を読んで表示データを作る段。
+  /// 読み込んだ本文文字列を後続の自動更新へ持ち越さないよう [_start] から分離する。
+  Future<void> _openInitialBody(String? loadUrl) async {
+    // 保存の診断（web/storage_report.mjs）：端末の内容を開く間にページが終わったら、次に開いたときに数える。
+    await markViewerPhase('open', done: false);
+    try {
+      String? text = loadUrl != null
+          ? await backupFromUrl(loadUrl)
+          : await loadViewerData();
+      _bodyId = loadUrl != null ? null : loadedViewerDataId();
+      if (text != null) {
+        final parsed = ViewerData.parse(text);
+        text = null;
+        _show(parsed);
+      }
+    } catch (error) {
+      _error = '前に読み込んだ内容を開けませんでした。もう一度読み込んでください。\n$error';
+    } finally {
+      await markViewerPhase('open', done: true);
+    }
+  }
+
+  /// 要約JSON（`{envelope, days, rev}`）から、読み取り時点の書き込みの版を取り出す。
+  static String? _summaryRev(String summary) {
+    try {
+      final decoded = jsonDecode(summary);
+      if (decoded is Map && decoded['rev'] is String) {
+        return decoded['rev'] as String;
+      }
+    } on Object {
+      // 要約が壊れているときは prepareMergeFromSummary も null になる。
+    }
+    return null;
+  }
+
+  /// 共有ファイル読み込み（web/shared_events.mjs の fetchShared）の中止期限切れか。
+  static bool _isSharedTimeout(Object error) =>
+      '$error'.contains('終わらなかったため、やめました');
+
+  /// Googleドライブの最新を取得・統合・保存して画面表示を更新する段。
+  /// 旧表示データや本文文字列を後続の共有データ取得・段階B0〜B5の照合へ持ち越さないよう
+  /// [_refreshFromDrive] から分離し、保存の成否と続行可否だけを返す（2026-12-15）。
+  Future<({bool saved, bool continueAfter})> _syncDriveBody(
+    String url, {
+    required bool manual,
+  }) async {
     // 保存の診断：Driveの内容を読み・合わせ・保存する間（メモリの山）にページが終わったら数える。
     await markViewerPhase('drive', done: false);
     var saved = false;
     try {
-      final current = _data;
-      final text = await backupFromRemote(
+      final knownExportedAtText = _data?.exportedAtText;
+      final knownExportedAt = _data?.exportedAt;
+      String? incoming = await backupFromRemote(
         url,
-        unlessExportedAt: current?.exportedAtText,
+        unlessExportedAt: knownExportedAtText,
       );
-      if (!mounted) return;
+      if (!mounted) return (saved: false, continueAfter: false);
       _checkedAt = DateTime.now();
-      if (text == null) {
-        final at = current?.exportedAt;
+      if (incoming == null) {
         if (manual && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
                 'Googleドライブの内容は変わっていません'
-                '${at == null ? '' : '（${_when(at)}書き出し）'}。',
+                '${knownExportedAt == null ? '' : '（${_when(knownExportedAt)}書き出し）'}。',
               ),
             ),
           );
@@ -309,47 +333,99 @@ class _ViewerHomeState extends State<ViewerHome> {
         // 前に読み込んだ内容と合わせる（新しい方を使い、Driveに無い古い日は残す）。
         // 端末の本文の記録の日がすべてDriveの内容に含まれるときは、本文の記録（数十MB）を読み込まず、要約だけで
         // 合わせる（更新1回のメモリの山を下げる）。そうでなければ、今までどおり本文を読んで合わせる。
-        String? stored;
-        var summarized = false;
-        ({String text, String? note, ViewerData data})? merged;
-        try {
-          final summary = await loadViewerSummary();
-          if (summary != null) {
-            merged = ViewerData.prepareMergeFromSummary(summary, text);
-            summarized = merged != null;
+        String? saveText;
+        String? expectRev;
+        late ViewerData data;
+        String? note;
+        {
+          String? stored;
+          var summarized = false;
+          ({String text, String? note, ViewerData data})? merged;
+          try {
+            final summary = await loadViewerSummary();
+            if (summary != null) {
+              expectRev = _summaryRev(summary);
+              merged = ViewerData.prepareMergeFromSummary(summary, incoming);
+              summarized = merged != null;
+            }
+          } on Object {
+            merged = null;
           }
-        } on Object {
+          if (merged == null) {
+            // 2026-11-26 点検②：端末の本文を読めない・壊れているときは、初回（本文が無い）と同じ扱いにしない。
+            // Driveの新着だけを保存すると、端末だけにあった古い日を失う。保存せずに見送り、次の更新でまた試す。
+            try {
+              stored = await loadViewerData();
+            } on Object catch (error) {
+              throw StoredBodyUnreadable('端末に保存した内容を読めませんでした（$error）。');
+            }
+            expectRev = loadedViewerDataRev();
+            merged = ViewerData.prepareMerge(stored, incoming);
+          }
+          data = merged.data;
+          note = merged.note;
+          if (summarized || merged.text != stored) saveText = merged.text;
+          incoming = null;
+          stored = null;
           merged = null;
         }
-        if (merged == null) {
-          // 2026-11-26 点検②：端末の本文を読めない・壊れているときは、初回（本文が無い）と同じ扱いにしない。
-          // Driveの新着だけを保存すると、端末だけにあった古い日を失う。保存せずに見送り、次の更新でまた試す。
-          try {
-            stored = await loadViewerData();
-          } on Object catch (error) {
-            throw StoredBodyUnreadable('端末に保存した内容を読めませんでした（$error）。');
+        if (saveText != null) {
+          if (data.source == 'pscube') {
+            await saveViewerData(saveText, meruhen: false);
+            saveText = null;
+            _bodyId = null;
+            saved = true;
+          } else {
+            // メルヘン本体：読み取り時点の書き込みの版（expectRev）と照合して保存する（2026-12-15）。
+            // 別のタブが先にイベントや新版を保存していたら最新の本文を読み直して再統合し、先の保存を巻き戻さない。
+            const maxAttempts = 3;
+            var currentRev = expectRev;
+            for (var attempt = 0; attempt < maxAttempts; attempt++) {
+              final result = await saveViewerDataIf(
+                saveText!,
+                expectRev: currentRev,
+              );
+              if (!result.conflict) {
+                saveText = null;
+                _bodyId = result.id;
+                saved = true;
+                break;
+              }
+              if (attempt == maxAttempts - 1) {
+                throw StateError(
+                  'ほかの画面で同時に保存されたため、今回の更新を保存しませんでした。もう一度更新してください。',
+                );
+              }
+              String? latest;
+              try {
+                latest = await loadViewerData();
+              } on Object catch (error) {
+                throw StoredBodyUnreadable('端末に保存した内容を読めませんでした（$error）。');
+              }
+              final latestId = loadedViewerDataId();
+              currentRev = loadedViewerDataRev();
+              final remerged = ViewerData.prepareMerge(latest, saveText);
+              data = remerged.data;
+              note = remerged.note;
+              if (remerged.text == latest) {
+                // 別のタブがさらに新しい本体を保存済み：巻き戻さず、その最新を表示する。
+                saveText = null;
+                _bodyId = latestId;
+                saved = false;
+                break;
+              }
+              saveText = remerged.text;
+            }
           }
-          merged = ViewerData.prepareMerge(stored, text);
         }
-        final data = merged.data;
-        if (summarized || merged.text != stored) {
-          final id = await saveViewerData(
-            merged.text,
-            meruhen: data.source != 'pscube',
-          );
-          _bodyId = data.source == 'pscube' ? null : id;
-          saved = true;
-        }
-        if (!mounted) return;
-        _show(data);
+        if (!mounted) return (saved: saved, continueAfter: false);
+        final message =
+            note ?? 'Googleドライブの最新（${data.records.length}台）を読み込みました。';
+        // 共有取得・B0〜B5の前に画面も新しい表示データへ切り替え、ウィジェット木から旧表示データへの参照を切る。
+        setState(() => _show(data));
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                merged.note ??
-                    'Googleドライブの最新（${data.records.length}台）を読み込みました。',
-              ),
-            ),
+            SnackBar(content: Text(message)),
           );
         }
       }
@@ -363,23 +439,43 @@ class _ViewerHomeState extends State<ViewerHome> {
     } finally {
       await markViewerPhase('drive', done: true);
     }
-    // 共有カレンダー：Driveの中身が変わっていなくても、ほかの端末で入れたイベントは取り込む。
-    await _pullShared(url);
-    // 段階B0（VIEWER_DAY_STORE.md）：本体を保存し直したら、日別キャッシュと日ごとに同じかを照合して診断に控える。
-    // 読むだけで表示は変えない。更新と重ならないよう、更新中の印（_syncing）を外す前に行う。
-    if (saved) await checkViewerDayCache();
-    // 段階B1（VIEWER_DAY_STORE.md）：カレンダーの日ごとの差枚を日別キャッシュから1日ずつ計算し、今の計算と
-    // 照合して診断に控える。カレンダーに出す値は今までの計算のまま（読み先はまだ切り替えない）。
-    if (saved) await _checkCalendarFromCache();
-    // 段階B2：日・機種一覧の台の点数を、日別キャッシュの「その日と前30暦日」だけから計算して照合する（表示は変えない）。
-    if (saved) await _checkScoresFromCache();
-    // 段階B3：台の推移（直近7記録と各日の点数）を、日別キャッシュから作って照合する（表示は変えない）。
-    if (saved) await _checkTrendFromCache();
-    // 段階B4：翌日候補・★を、日別キャッシュの窓（その日と前30暦日、幸町のジャグラー・ハナハナは前60暦日）から出して照合する（表示は変えない）。
-    if (saved) await _checkNextDayFromCache();
-    // 段階B5：入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを、日別キャッシュ（全日）から作って照合する（表示は変えない）。
-    if (saved) await _checkVarietyFromCache();
-    if (mounted) setState(() => _syncing = false);
+    return (saved: saved, continueAfter: true);
+  }
+
+  /// Googleのスクリプト経由で、Driveの最新（database-viewer.json）を読む。
+  /// 表示中の内容と同じ書き出しなら、先頭の1行だけで読むのをやめ、組み立て直し・
+  /// 保存し直し・採点のやり直しもしない（開くたびに同じ中身を丸ごと読み直すと、
+  /// 通信と計算で電池を使うため）。読めなければ、前に読み込んだ内容のまま理由を
+  /// 出す。[manual] は利用者が押したとき（変わっていなくても知らせる）。
+  Future<void> _refreshFromDrive({bool manual = false}) async {
+    final url = _remote;
+    if (url == null || _syncing || _loading) return;
+    setState(() {
+      _syncing = true;
+      _error = null;
+    });
+    try {
+      final sync = await _syncDriveBody(url, manual: manual);
+      if (!sync.continueAfter) return;
+      // 共有カレンダー：Driveの中身が変わっていなくても、ほかの端末で入れたイベントは取り込む。
+      await _pullShared(url);
+      // 段階B0（VIEWER_DAY_STORE.md）：本体を保存し直したら、日別キャッシュと日ごとに同じかを照合して診断に控える。
+      // 読むだけで表示は変えない。更新と重ならないよう、更新中の印（_syncing）を外す前に行う。
+      if (sync.saved) await checkViewerDayCache();
+      // 段階B1（VIEWER_DAY_STORE.md）：カレンダーの日ごとの差枚を日別キャッシュから1日ずつ計算し、今の計算と
+      // 照合して診断に控える。カレンダーに出す値は今までの計算のまま（読み先はまだ切り替えない）。
+      if (sync.saved) await _checkCalendarFromCache();
+      // 段階B2：日・機種一覧の台の点数を、日別キャッシュの「その日と前30暦日」だけから計算して照合する（表示は変えない）。
+      if (sync.saved) await _checkScoresFromCache();
+      // 段階B3：台の推移（直近7記録と各日の点数）を、日別キャッシュから作って照合する（表示は変えない）。
+      if (sync.saved) await _checkTrendFromCache();
+      // 段階B4：翌日候補・★を、日別キャッシュの窓（その日と前30暦日、幸町のジャグラー・ハナハナは前60暦日）から出して照合する（表示は変えない）。
+      if (sync.saved) await _checkNextDayFromCache();
+      // 段階B5：入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを、日別キャッシュ（全日）から作って照合する（表示は変えない）。
+      if (sync.saved) await _checkVarietyFromCache();
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
   }
 
   Future<void> _checkScoresFromCache() async {
@@ -568,13 +664,45 @@ class _ViewerHomeState extends State<ViewerHome> {
     }
   }
 
+  /// 共有イベントの反映（メルヘン）：最新の本文と書き込みの版を読み、別のタブが先に保存していれば
+  /// 読み直して再適用することで、別タブの新しい本体やイベントを巻き戻さない（2026-12-15）。
+  Future<void> _applyMeruhenSharedEvents(String shared) async {
+    const maxAttempts = 3;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      final stored = await loadViewerData();
+      if (stored == null) return;
+      final keepId = loadedViewerDataId();
+      final rev = loadedViewerDataRev();
+      final text = ViewerData.withSharedEvents(stored, shared);
+      if (text == null) {
+        if (attempt > 0) {
+          _bodyId = keepId;
+          if (mounted) setState(() => _show(ViewerData.parse(stored)));
+        }
+        return;
+      }
+      // イベントだけを足した保存は記録を変えないので、最新の本文と同じ本体の目印（keepId）を保つ。
+      final saved = await saveViewerDataIf(
+        text,
+        keepId: keepId,
+        expectRev: rev,
+      );
+      if (!saved.conflict) {
+        _bodyId = saved.id;
+        if (mounted) setState(() => _show(ViewerData.parse(text)));
+        return;
+      }
+    }
+  }
+
   /// 共有カレンダー（EVENT_CALENDAR.md）：ほかの端末で入れたイベントを取り込む。共有ファイルが
   /// 無い・古いスクリプト・通信の失敗では何もしない（次に読むときにまた試す）。
+  /// 1つが中止期限で切れたときは同じGoogleスクリプトへの残りの共有読み込みを省き、待ちを重ねない。
   Future<void> _pullShared(String url) async {
-    final data = _data;
-    if (data == null) return;
+    final source = _data?.source;
+    if (_data == null) return;
     try {
-      if (data.source == 'pscube') {
+      if (source == 'pscube') {
         try {
           final text = await mergePscubeSharedEvents(
             await fetchSharedEvents(url, 'pscube-events'),
@@ -582,8 +710,16 @@ class _ViewerHomeState extends State<ViewerHome> {
           if (text != null && mounted) {
             setState(() => _show(ViewerData.parse(text)));
           }
-        } on Object {
-          // イベントが読めなくてもイベント別候補は読む。
+        } on Object catch (error) {
+          if (_isSharedTimeout(error)) {
+            if (mounted) {
+              setState(
+                () => _eventCandidatesStatus = EventCandidatesStatus.error,
+              );
+            }
+            return;
+          }
+          // 期限切れ以外の失敗ではイベント別候補も読む。
         }
         await _pullEventCandidates(url);
         return;
@@ -591,19 +727,21 @@ class _ViewerHomeState extends State<ViewerHome> {
       try {
         final shared = await fetchSharedEvents(url, 'events');
         // 表示中のイベントで変わらないと分かれば、端末の本体は読まない。
-        final stored = ViewerData.sharedEventsChange(data.dateEvents, shared)
-            ? await loadViewerData()
-            : null;
-        if (stored != null) {
-          final text = ViewerData.withSharedEvents(stored, shared);
-          if (text != null) {
-            // イベントだけを足した保存は記録を変えないので、本体の目印はそのまま（差枚表を使い続ける）。
-            _bodyId = await saveViewerData(text, keepId: loadedViewerDataId());
-            if (mounted) setState(() => _show(ViewerData.parse(text)));
-          }
+        final currentEvents = _data?.dateEvents;
+        if (currentEvents != null &&
+            ViewerData.sharedEventsChange(currentEvents, shared)) {
+          await _applyMeruhenSharedEvents(shared);
         }
-      } on Object {
-        // イベントが読めなくても🌈は読む。
+      } on Object catch (error) {
+        if (_isSharedTimeout(error)) {
+          if (mounted) {
+            setState(
+              () => _eventCandidatesStatus = EventCandidatesStatus.error,
+            );
+          }
+          return;
+        }
+        // 期限切れ以外の失敗では🌈・イベント別候補も読む。
       }
       // ほかの端末（別のiPhoneなど）で付け外しした🌈。PCが取り込む前でも表示に入れる。本体とは別の
       // 印だけを書き、本体は読み直さない（本体の書き直しと読み直しで、iPhoneが落ちた、2026-10-29）。
@@ -614,7 +752,15 @@ class _ViewerHomeState extends State<ViewerHome> {
         if (shared != null && shared.isNotEmpty) {
           await _addDeviceMarks(shared.values);
         }
-      } on Object {
+      } on Object catch (error) {
+        if (_isSharedTimeout(error)) {
+          if (mounted) {
+            setState(
+              () => _eventCandidatesStatus = EventCandidatesStatus.error,
+            );
+          }
+          return;
+        }
         // 古いスクリプト（🌈を足す前）・通信の失敗では何もしない。
       }
       await _pullEventCandidates(url);
@@ -798,6 +944,10 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (merged.changed > 0) data = data.withRainbowMarks(merged.marks);
     }
     _data = data;
+    _netData = null;
+    _netLookup = null;
+    _dayRecords = const {};
+    _storedNets = null;
     if (rainbowOnly) {
       bindRemoteCurves(data.records, remoteCurveFetcher);
     } else {
@@ -1193,20 +1343,35 @@ class _ViewerHomeState extends State<ViewerHome> {
     List<String> days,
     String? name,
   ) async {
-    final stored = await loadViewerData();
-    if (stored == null) throw StateError('先にバックアップを読み込んでください。');
-    final text = ViewerData.setEvents(
-      stored,
-      store,
-      days,
-      name,
-      DateTime.now(),
-    );
-    if (identical(text, stored)) return;
-    // イベントだけを変えた保存は記録を変えないので、本体の目印はそのまま。
-    _bodyId = await saveViewerData(text, keepId: loadedViewerDataId());
-    if (mounted) setState(() => _show(ViewerData.parse(text)));
-    await _pushShared(pscube: false);
+    const maxAttempts = 3;
+    final at = DateTime.now();
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      final stored = await loadViewerData();
+      if (stored == null) throw StateError('先にバックアップを読み込んでください。');
+      final keepId = loadedViewerDataId();
+      final rev = loadedViewerDataRev();
+      final text = ViewerData.setEvents(stored, store, days, name, at);
+      if (identical(text, stored)) {
+        if (attempt > 0) {
+          _bodyId = keepId;
+          if (mounted) setState(() => _show(ViewerData.parse(stored)));
+        }
+        return;
+      }
+      // イベントだけを変えた保存は記録を変えないので、最新の本文と同じ本体の目印（keepId）を保つ。
+      final saved = await saveViewerDataIf(
+        text,
+        keepId: keepId,
+        expectRev: rev,
+      );
+      if (!saved.conflict) {
+        _bodyId = saved.id;
+        if (mounted) setState(() => _show(ViewerData.parse(text)));
+        await _pushShared(pscube: false);
+        return;
+      }
+    }
+    throw StateError('ほかの画面で同時に保存されたため、イベントを保存できませんでした。もう一度保存してください。');
   }
 
   void _exportMeruhenEvents() {

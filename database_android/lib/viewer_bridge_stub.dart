@@ -11,9 +11,17 @@ Future<String?> saveViewerData(
   String? keepId,
 }) async => null;
 
+Future<({bool conflict, String? id, String? rev})> saveViewerDataIf(
+  String text, {
+  String? keepId,
+  String? expectRev,
+}) async => (conflict: false, id: null, rev: null);
+
 Future<String?> loadViewerData() async => null;
 
 String? loadedViewerDataId() => null;
+
+String? loadedViewerDataRev() => null;
 
 Future<String?> loadViewerSummary() async => null;
 

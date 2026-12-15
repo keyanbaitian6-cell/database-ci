@@ -24,8 +24,18 @@ external JSPromise<JSString?> _save(
   JSString? keepId,
 );
 
+@JS('databaseViewer.saveIf')
+external JSPromise<JSString?> _saveIf(
+  JSString text,
+  JSString? keepId,
+  JSString? expectRev,
+);
+
 @JS('databaseViewer.loadedId')
 external JSString? _loadedId();
+
+@JS('databaseViewer.loadedRev')
+external JSString? _loadedRev();
 
 @JS('databaseViewer.load')
 external JSPromise<JSString?> _load();
@@ -61,12 +71,47 @@ Future<String?> saveViewerData(
   String? keepId,
 }) async => (await _save(text.toJS, meruhen.toJS, keepId?.toJS).toDart)?.toDart;
 
+/// メルヘンの本体を、読んだときの書き込みの版 [expectRev]（[loadedViewerDataRev]・要約の `rev`。版の無い
+/// 古い本体は null）が今も同じときだけ保存する（2026-12-15）。別のタブが先に保存していたら何も書かずに
+/// `conflict: true` を返す。
+Future<({bool conflict, String? id, String? rev})> saveViewerDataIf(
+  String text, {
+  String? keepId,
+  String? expectRev,
+}) async {
+  final raw = (await _saveIf(
+    text.toJS,
+    keepId?.toJS,
+    expectRev?.toJS,
+  ).toDart)?.toDart;
+  if (raw == null) return (conflict: false, id: null, rev: null);
+  final map = jsonDecode(raw) as Map<String, dynamic>;
+  if (map['conflict'] == true) {
+    return (conflict: true, id: null, rev: null);
+  }
+  return (
+    conflict: false,
+    id: map['id'] is String ? map['id'] as String : null,
+    rev: map['rev'] is String ? map['rev'] as String : null,
+  );
+}
+
 Future<String?> loadViewerData() async => (await _load().toDart)?.toDart;
 
 /// 直前の [loadViewerData]（または [saveViewerData]）の本体の目印。目印の無い古い本体・P’s CUBEは null。
 String? loadedViewerDataId() {
   try {
     return _loadedId()?.toDart;
+  } on Object {
+    return null;
+  }
+}
+
+/// 直前の [loadViewerData]（または [saveViewerData]・[saveViewerDataIf]）の書き込みの版。
+/// 無い・版の無い古い本体・P’s CUBEは null。
+String? loadedViewerDataRev() {
+  try {
+    return _loadedRev()?.toDart;
   } on Object {
     return null;
   }

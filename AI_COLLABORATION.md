@@ -2308,3 +2308,66 @@
 4. **中　日別差枚を見た後、更新前の全件がカレンダー用の索引に残る。** 「日別の差枚（推定）」を開いて戻り、同じ日の600台を601台へ更新。生成JSの更新末尾で `_dayRecords` に旧600件が残っていることを確認。メモリ回収を実行し、次の変更なしの手動更新末尾でも、新表示の601件と別の600件を参照していた。`lib/viewer_main.dart:795-812,1144-1167,1442-1450`。B1末尾（同:548）は `_netData` だけを無効化。前の調査①の関数分割に加えて、表示データ交換時に古い索引・差枚検索用の参照を外し、再度開くときに再構築する案。旧行の参照を解放できても、削減量は未測定。再表示時の差枚・台一覧と採点は要照合。
 
 - 以上4件は合成条件での再現。実際の発生頻度、iPhoneでの挙動・停止原因、各案の修正効果は未確認。今回の変更はこの記録だけ。実データ・対象サイト・実Googleへの接続、コード修正、公開、push、CI実行はなし。
+
+### 2026-12-15 Gemini（Antigravity）：メルヘン閲覧ページの更新修正（全履歴の参照期間短縮＋追加点検4件：保存競合・共有タイムアウト・2タブ診断・カレンダー索引解放）
+
+- **依頼と引き継ぎ**：
+  - 当初依頼（Codex 調査 `f078b25` 指摘①）：メルヘン閲覧ページの `_start`・`_refreshFromDrive` を関数分離し、起動旧本文・旧表示データ・受信／保存本文が後続処理（共有取得・B0〜B5）まで残る時間を短くする。
+  - 追加引き継ぎ（Codex 追加点検 `8f2d082` の4項目）：途中で止めた Claude の未コミット JS 変更を引き継ぎ、Dart 側実装・回帰試験・計測・デバッガー確認・コミットまで Gemini が一括担当。
+- **基準コミット**：
+  - 今回の修正・計測・比較の基準：**`b120a5e`**（両 `main` を含む `8f2d082`〔正本 `1910813`・`database-ci` `5fb28c6` を包含〕の上に、Claude が利用者の指示で P’s CUBE 版修正 5 ファイルをコミットした状態）。※参考：12/15 調査時の基準は公開中閲覧ページ `ce7a695` の公開元 `03ae498`（着手前の予備計測のみ `f078b25` で実施）。
+  - 改行コード差のみの 3 ファイル（`database_android/tool/viewer_drive_script.gs`・`database_android/tool/viewer_drive_script_readonly.gs`・`share_viewer/capture_health.mjs`）は未接触・コミット除外。
+- **Claude 由来部分の採否と修正・Gemini 追加分**：
+  1. **全履歴の参照期間短縮＋カレンダー索引解放（Gemini 実装：`database_android/lib/viewer_main.dart`）**：
+     - `_start` から `_openInitialBody(loadUrl)` を分離し、起動旧本文の解析・`_show` 後に `text = null` で解放して関数終了させることで、自動更新待ち・更新中へ旧本文を持ち越さないようにした。
+     - `_refreshFromDrive` から `_syncDriveBody(url, manual: manual)` を分離し、`knownExportedAtText`・`knownExportedAt` のみ先行取得して旧 `ViewerData` をローカルに保持せず、保存前に `incoming`・`stored`・`merged` を解放、保存後に `saveText = null` とし、戻り値は `({bool saved, bool continueAfter})` のみに絞った。表示更新も `setState(() => _show(data))` としてウィジェット木から旧表示データへの参照を B0〜B5 の前に切るようにした。
+     - `_show` で `_netData = null; _netLookup = null; _dayRecords = const {}; _storedNets = null;` を解放し、カレンダー／日別差枚を開いた後の更新でも旧全件索引が残らないようにした（再表示時は `_indexCalendar` で再構築）。
+  2. **項目1（保存競合防止：Claude の JS 側を採用・1点修正＋Gemini が Dart 側を実装）**：
+     - **採用（Claude 由来：`database_android/web/index.html`）**：書き込み版 `data_rev`、`readStoredWithId()`、`loadedRev()`、`loadSummary()` の `rev` 返却、`writeMeruhen`、`saveIf(text, keepId, expectRev)`。
+     - **Gemini によるバグ修正（`database_android/web/index.html`）**：回帰試験で、`writeMeruhen` の `saveIf` 経路（`current.onsuccess` 内）で `store.put` が `QuotaExceededError` を投げた際に非同期ハンドラー内未捕捉例外として `AbortError` に化け、`save_fail.name` が失われる不具合を検出。`try { write(); } catch (e) { fail = e; try { tx.abort(); } catch (_) {} reject(e); }` で元の例外をそのまま返すよう修正した。
+     - **Gemini 実装（`database_android/lib/viewer_bridge_web.dart`・`viewer_bridge_stub.dart`・`viewer_main.dart`）**：`saveViewerDataIf`・`loadedViewerDataRev`・`_summaryRev` を追加。メルヘンの Drive 更新保存（`_syncDriveBody`）・共有イベント反映（`_applyMeruhenSharedEvents`）・手動イベント保存（`_saveMeruhenEvents`）の 3 経路すべてを `saveViewerDataIf` による最大 3 回の読み直し・再統合ループへ統一した。Drive 更新の競合時は最新本文を読み直して `ViewerData.prepareMerge(latest, saveText)` で再統合し、別タブのイベント追加・編集・削除や新版レコードを巻き戻さない（P’s CUBE の保存経路は従来どおり維持）。
+  3. **項目3（共有 GET タイムアウト・復帰保証：Claude の JS 側・試験を採用＋Gemini が Dart 側を実装）**：
+     - **採用（Claude 由来：`database_android/web/shared_events.mjs`・`tool/test_shared_events_timeout.mjs`）**：`fetchShared` に `SHARED_TIMEOUT_MS = 45000`（リクエスト開始〜本文読了までの `AbortController`＋`Promise.race`＋`finally` タイマー解放）。
+     - **Gemini 実装（`database_android/lib/viewer_main.dart`）**：`_refreshFromDrive` 最外側を `try ... finally` で囲み `_syncing = false` 復帰を保証。`_pullShared` では 1 つが中止期限切れ（`_isSharedTimeout`）になった時点で同じスクリプトへの残りの共有 GET を省いて `_eventCandidatesStatus = EventCandidatesStatus.error` とし（最長約 135 秒→約 45 秒）、そのまま B0〜B5 へ進むようにした（期限切れ以外の失敗は従来どおり後続の共有読み込みを継続）。`test_daily_learning.mjs` の静的検査互換のため `fetchSharedEvents(url, '...')` 直接呼び出しを維持。
+  4. **項目4（2タブ同時進行の誤中断防止：Claude の JS 側・試験を採用＋Gemini が実ビルド 2 タブ画面試験を追加）**：
+     - **採用（Claude 由来：`database_android/web/storage_report.mjs`・`web/pscube/viewer_bootstrap.mjs`・`web/index.html` の `await phaseStarted`・`tool/test_viewer_storage_report.mjs`）**：`log.runs[実行ID]`＋Web Locks による別タブ進行中判定・画面名 `view` 記録・旧形式互換。
+     - **Gemini 追加（`database_android/tool/test_viewer_drive_hold_browser.mjs`）**：実ビルド閲覧ページで「タブ A が `drive` 更新中に同じブラウザーでタブ B を開く」場面を追加し、中断案内・`drive_halt`・`unfinished` 誤計上が起きず両タブ完走することを確認。
+- **変更ファイル（計 12 ファイル＋本記録）**：
+  - Dart：`database_android/lib/viewer_main.dart`、`database_android/lib/viewer_bridge_web.dart`、`database_android/lib/viewer_bridge_stub.dart`
+  - Web JS（Claude 引き継ぎ＋`index.html` 例外修正）：`database_android/web/index.html`、`database_android/web/shared_events.mjs`、`database_android/web/storage_report.mjs`、`database_android/web/pscube/viewer_bootstrap.mjs`
+  - 試験：`database_android/tool/test_shared_events_timeout.mjs`（Claude 由来・新規）、`database_android/tool/test_viewer_storage_report.mjs`（Claude 由来・更新）、`database_android/tool/test_viewer_drive_hold_browser.mjs`（2タブ追加）、`database_android/tool/test_viewer_refresh_lifecycle_browser.mjs`（新規・4シナリオ）、`database_android/tool/test_viewer_conflict_and_timeout_browser.mjs`（新規・5シナリオ）
+- **デバッガー参照確認（ヒープ上限比較とは別実行・`b120a5e` 修正前後）**：
+  - 同じ合成データ（108日×730件・最終日+20件）で生成した `staged/main.dart.js` に CDP `Debugger` でブレークポイントを置き、自動更新呼び出し直前・B0 直前・B5 直前のローカル／クロージャー変数を直接検査した。
+  - **修正前（`b120a5e`）**：自動更新呼び出し直前（`:57443`）に起動旧本文 `l`（33,454,899 文字）、B0 直前（`:57559`）・B5 直前（`:57579`）に旧表示データ `k`（78,840 件）・受信本文 `j`（33,464,812 文字）・保存本文 `f.c`（33,464,812 文字）・要約文字列 `e`（397,555 文字）・新表示データ `f.a`/`c`（78,860 件）が残存。
+  - **修正後（`b120a5e`＋本修正）**：自動更新呼び出し直前（`:57468`）・B0 直前（`:57687`）・B5 直前（`:57707`）のいずれでも、更新処理のローカル／クロージャー変数は `ViewerHomeState` のみとなり、起動旧本文・旧表示データ・受信本文・保存本文・要約文字列への参照がすべて切れていることを確認（B0〜B5 全一致）。
+- **PCのChromiumでの合成データの値（修正前後比較・`b120a5e` 基準）**：
+  - 環境：**Windows、Chromium 151.0.7922.34、Node v26.13.1、Flutter 3.47.1**（※iPhone 実機・Safari の値ではない）。分離した git worktree で `flutter pub get --offline --enforce-lockfile` → `flutter build web --no-pub -t lib/viewer_main.dart --release --base-href /database-viewer/` → `stage_viewer.py` を作成（終了後 `git worktree remove` で削除済み）。
+  - 条件：`measure_viewer_update_peak.mjs`、108日×730件（旧 78,840 件・33,454,899 文字、最終日 +20 件）、`SCENARIOS=changed1`、`WAIT_SCORES=1`、`FALLBACK_MS=120000`。実行時ラッパー（`PLAYWRIGHT_MODULE`）で 1,500ms 待ちを B5（`variety`）完了まで延長し、120 秒未完時はタイムアウト打ち切り・診断記録（アプリ本体と計測器ファイルは未変更）。完走した全試行で **B0〜B5 全 `match`（B1 `switched: true`）・保存 78,860 件（33,464,812 文字・最終日 750 件）**を確認。
+  - **修正前（`b120a5e`）**：完走境界は **340 超〜350 MiB 以下**。
+    - `HEAP_LIMIT=340`：0/2 完走（2 回とも 120 秒未完）
+    - `HEAP_LIMIT=350`：2/2 完走（JS ヒープ最大 **342.4・341.3 MiB**、終了後 69.2・69.1 MiB、描画プロセス 895.9・895.6 MiB）
+    - 上限なし：1/1 完走（JS ヒープ最大 **861.8 MiB**、終了後 69.1 MiB、描画プロセス 1,293.7 MiB）
+    - ※参考：着手前の `f078b25` でも 340 MiB 0/2 完走、350 MiB 3/3 完走（342.4・342.0・342.6 MiB）、上限なし 1,018.0 MiB で同じ境界。
+  - **修正後（`b120a5e`＋本修正）**：完走境界は **270 超〜290 MiB 以下（280 MiB 付近で揺らぎ）**。340・350 MiB は余裕で完走し、完走境界が約 60〜70 MiB 低下した。
+    - `HEAP_LIMIT=260`：0/1 完走（120 秒未完）
+    - `HEAP_LIMIT=270`：0/2 完走（2 回とも 120 秒未完）
+    - `HEAP_LIMIT=280`：1/2 完走（1 回目完走：JS ヒープ最大 **275.2 MiB**・終了後 69.4 MiB・描画プロセス 873.5 MiB／2 回目：120 秒未完）
+    - `HEAP_LIMIT=290`：1/1 完走（JS ヒープ最大 **280.5 MiB**、終了後 69.4 MiB、描画プロセス 838.0 MiB）
+    - `HEAP_LIMIT=300`：2/2 完走（JS ヒープ最大 **277.4・282.9 MiB**、終了後 69.4 MiB、描画プロセス 797.7・866.1 MiB）
+    - `HEAP_LIMIT=320`：1/1 完走（JS ヒープ最大 **289.7 MiB**）
+    - `HEAP_LIMIT=330`：1/1 完走（JS ヒープ最大 **321.8 MiB**）
+    - `HEAP_LIMIT=340`：2/2 完走（JS ヒープ最大 **322.4・320.7 MiB**、終了後 69.4 MiB、描画プロセス 871.6・887.6 MiB）
+    - `HEAP_LIMIT=350`：2/2 完走（JS ヒープ最大 **322.6・296.9 MiB**、終了後 69.4 MiB、描画プロセス 851.9・881.3 MiB）
+    - 上限なし：1/1 完走（JS ヒープ最大 **538.8 MiB**、終了後 69.4 MiB、描画プロセス 1,112.6 MiB）
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| Flutter 静的解析・全単体試験（Claude の `b120a5e` P’s CUBE 修正との両立含む） | 済 | `flutter analyze --no-pub --no-fatal-infos` エラー・警告 0（既存 info 34 件のみ）、`flutter test --no-pub` 978 件全合格（最終微調整後の `viewer_merge_summary_test.dart`・`pscube_viewer_test.dart`・`viewer_history_guard_test.dart`・`daily_learning_vegas_test.dart` 27 件も全合格） |
+| 同一合成入力での修正前後一致（保存本文・表示/採点・本体 ID・共有イベント/🌈・B0〜B5） | 済 | `test_viewer_refresh_lifecycle_browser.mjs`（自動更新・手動更新/更新なし・保存失敗・端末だけの過去日の 4 シナリオ）を `b120a5e` 修正前後ビルドで実行し、`loaded_at` 固定スナップショットが完全一致（`EXACT MATCH b120 before === after`） |
+| 項目 1・3・追加点検④の新規実ブラウザ回帰試験 | 済 | `test_viewer_conflict_and_timeout_browser.mjs` 5 シナリオ全合格（共有イベント競合＋旧形式 `data_rev` なし／Drive 更新逆順競合＋イベント編集・削除保持／共有 GET 中止期限切れ＋残りスキップ＋B0〜B5 完走＋`finally` 復帰／カレンダー索引解放後の再表示一致／手動イベント保存競合） |
+| 項目 4（2 タブ同時進行）の実ブラウザ・単体試験 | 済 | `test_viewer_drive_hold_browser.mjs`（2 タブ同時進行追加）合格、`test_viewer_storage_report.mjs` 18 件・`test_shared_events_timeout.mjs` 5 件全合格 |
+| 関連 JS・ブラウザ試験（メルヘン・P’s CUBE・日次学習・共有） | 済 | 非ブラウザ JS 10 本 165/165 合格（`test_pscube_data`・`test_pscube_sync`・`test_daily_learning`・`test_event_history`・`test_event_candidates`・`test_viewer_parts`・`test_viewer_day_store`・`test_viewer_backup_parser`・`test_shared_events_timeout`・`test_viewer_storage_report`）、既存ブラウザ試験 13 本全合格（`test_viewer_update_saved_text`・`test_viewer_update_equivalence`・`test_viewer_save_failure`・`test_viewer_day_cache_check`・`test_viewer_calendar_check`・`test_viewer_history_guard`・`test_viewer_event_calendar`・`test_viewer_shared_calendar`・`test_viewer_built_drive`・`test_viewer_daily_learning`・`test_viewer_rainbow`・`test_pscube_drive`・`test_pscube_viewer_guards`） |
+| デバッガーでの参照切れ確認（ヒープ計測と別実行） | 済 | `b120a5e` 修正前後で CDP `Debugger` により自動更新直前・B0 直前・B5 直前のスコープを直接確認（旧本文・旧表示・受信/保存本文・要約の参照 0） |
+| 合成データの完走境界比較（PC・Windows・Chromium 151） | 済 | 修正前 340 超〜350 MiB 以下 → 修正後 270 超〜290 MiB 以下（280 MiB 付近境界、340/350 MiB 全完走、上限なし 861.8→538.8 MiB）。全完走回で B0〜B5 全一致・保存 78,860 件を確認 |
+| 全体ゲート（`check_before_build.sh`）・PC 試験全体 | 未実施 | 閲覧ページ（Dart/JS）のみの変更かつ公開・push 対象外のため未実行。公開・push 前に実施する |
+| 実データ・実 Google・実 iPhone（Safari）・配布反映 | 未確認・未実施 | 実データ・実 Google・対象サイトへ未接続。Web 公開（`database-viewer`）・GAS 貼り替え・Android APK・GitHub push はいずれも未実施（ローカルコミットまで） |
