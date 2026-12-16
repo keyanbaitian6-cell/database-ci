@@ -163,26 +163,8 @@ function setSharedEventsNotice(message) {
   if (sharedEventsNotice && typeof console !== 'undefined' && typeof console.warn === 'function') {
     console.warn(sharedEventsNotice);
   }
-  if (typeof document === 'undefined' || !document.body) return;
-  const existing = document.querySelector('[data-role="pscube-shared-events-notice"]');
-  if (!sharedEventsNotice) {
-    existing?.remove();
-    return;
-  }
-  const bar = existing || document.createElement('div');
-  bar.setAttribute('data-role', 'pscube-shared-events-notice');
-  bar.setAttribute('role', 'status');
-  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffecb5;padding:8px 12px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;';
-  bar.textContent = '';
-  const span = document.createElement('span');
-  span.textContent = sharedEventsNotice;
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.textContent = '閉じる';
-  close.style.cssText = 'border:1px solid #664d03;background:#fff;color:#664d03;border-radius:4px;padding:2px 8px;font-size:12px;flex:none;';
-  close.onclick = () => bar.remove();
-  bar.append(span, close);
-  if (!existing) document.body.append(bar);
+  // 画面には帯を出さない（2026-12-17 利用者「帯は出さない」。画面の上に重ねた帯が「戻る」などのボタンを
+  // ふさいだため）。知らせは端末の記録（localStorage・console）と sharedEventsNotice() に残すだけ。
 }
 
 // 共有ファイル（{format: 'database-events', events}）のイベントを端末に足す。変わらなければ null。

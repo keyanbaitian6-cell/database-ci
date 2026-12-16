@@ -204,6 +204,8 @@ try {
   await page.getByText('保存時刻 08:30:00（日本時間）',{exact:true}).waitFor();
   await page.getByText(/確定前のサイトセブン記録が1台分/).waitFor();
   assert.ok(driveRequests.some(url=>new URL(url).searchParams.get('file')==='pscube-validation'));
+  // 共有イベントの知らせは画面に帯として重ねない（2026-12-17、帯が「戻る」をふさいだ）。
+  assert.equal(await page.locator('[data-role="pscube-shared-events-notice"]').count(),0,'shared-events notice must not overlay the screen');
   await page.getByRole('button',{name:/^Back$|^戻る$/}).click();
   assert.equal((await readStored('database-pscube-viewer','state','data')).date_events[0].name,null,'Drive update preserves removal');
   await page.evaluate(async incoming=>{
