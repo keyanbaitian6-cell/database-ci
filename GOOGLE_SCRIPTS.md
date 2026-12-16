@@ -22,9 +22,8 @@
 
 ## ブラウザの用意（Claude in Chrome の場合）
 
-- Chromeには2つのプロフィールがある。起動時の画面の**左「Chrome1」（フォルダ `Default`）に Claude in Chrome が入っている**。右の「dev」（`Profile 1`）には入っていない。
-- Chromeを起動し直すと、最後に使った「dev」で開いて拡張機能につながらないことがある。そのときは `Start-Process chrome -ArgumentList '--profile-directory=Default'` で開き直す。
-- スクリプトは2つ目のGoogleアカウント（dev）にある。左のプロフィールでも **`https://script.google.com/u/1/home`** を開けば、上の4つのプロジェクトが並ぶ（`/home` だけだと1つ目のアカウントの別のプロジェクトしか出ない）。
+- **貼り替えには、起動時のプロフィール選択の画面で真ん中の「dev」（フォルダ `Profile 1`）を使う**（2026-12-17 利用者「今後もスクリプト張替えの際はdevを開いてね」）。AIが開くときは `Start-Process chrome -ArgumentList '--profile-directory="Profile 1"'`。12/17 はこれで Claude in Chrome につながった（`Default` の「Chrome1」で開いたときはつながらなかった。12/13 までの記録では逆に「Chrome1」側でつないでいた）。
+- スクリプトは2つ目のGoogleアカウント（dev imakuru）にある。**`https://script.google.com/u/1/home`** を開けば、上の4つのプロジェクトが並ぶ（`/home` だけだと1つ目のアカウントの別のプロジェクトしか出ない）。
 - パスワードの入力やログインはAIはしない。ログインが求められたら利用者に頼む。
 - Claude in Chrome が使えない環境のAIは、手順を利用者に渡すだけにする。
 
