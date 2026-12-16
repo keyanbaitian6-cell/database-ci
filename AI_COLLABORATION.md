@@ -2405,3 +2405,27 @@
 - 依頼：利用者がメルヘン用 Apps Script の実行一覧の画面写真を見せた（文は無し）。基準コミット `9533484`。
 - 写真の内容（利用者の画面・AIはGoogleに触れていない）：12/17 0:35:47 のエディタからの実行が 189.6秒で完了。ログ「状態：正常に完了（2026-12-16T15:38:56.619Z）・履歴を日別に保存・3日更新」「閲覧用 106358件・49.1MB（日別履歴・合計48MiB制限なし）」「今回の差分出力：6パーツ・1923.2KB」「注意：処理に176秒かかりました（Googleの上限は6分）」。前後の時間主導型（0:08・0:38 など）は 2.7〜8.6秒で完了。
 - 判断：失敗ではない。注意の行は `meruhen_cloud_sync.gs:515` が120秒以上で必ず出す目安の表示。49.1MB は履歴方式なので48MiBの上限の対象外（ログの「合計48MiB制限なし」）。3日分を作り直した手動実行が重かっただけで、直後の自動実行は2.7秒に戻っている。手を入れる必要は今のところ無い。なぜ3日分の更新に176秒かかったかは調べていない（実行の中身はログに出ていない）。自動実行が毎回2分を超えるようになったら、日別保存の処理を調べる。
+
+### 2026-12-17 Claude（Opus 5.5）：Codex の点検22件の確認と、3つの AI への分担
+
+- 依頼：利用者が Codex に点検を頼み（直さない・見つけるだけ）、その報告を Claude が読んで分担する。利用者「分担も決めていいよ」「claudeの方が使用上限遠そうだから割合増やして。codexは濃い目のやつを1つか2つでいいよ。geminiは残りをやる」。
+- 報告：リポジトリの外 `../outputs/codex-review-20261217/報告.md`（基準 `9533484`。22件：高4・中11・低7）。各項目の場所・再現の方法・直し方の案は報告にある。
+- Claude の確かめ（コードを読んだだけ。試験は流していない）：01 は `web/pscube/data.mjs` で、サイトセブン同士が同じ鍵のとき前の記録が `records` に残り、`observed_at` が無いため回転数の比較（`r.games < previous.games`）で新しい確定の記録を古いと判断する。報告どおり。04 は `forward_validation.py` の `run` で、「待ち行列が空」と判断してから `finally` で解除するまでに届いた依頼が、`finally` の `_queued = None` で消える。報告どおり。ほかの20件は未確認（Codex の報告のまま）。
+- **作業中の差分**（12/17 時点、未コミット）：`database_android/web/storage_report.mjs`・`tool/test_viewer_storage_report.mjs`・`tool/test_viewer_drive_hold_browser.mjs`（合計約30行。10・11 の対策らしい）。誰の作業かは未確認。`viewer_drive_script.gs`・`viewer_drive_script_readonly.gs`・`share_viewer/capture_health.mjs` は改行コードの違いだけで中身の差は無い。担当の AI は、触る前に利用者に持ち主を確かめる。
+
+**分担**（同じファイルを2つの AI が同時に触らないように分けた。番号は Codex の報告の ID）
+
+| 担当 | 項目 | 主に触るファイル | 順番・注意 |
+|---|---|---|---|
+| Codex | **A：01・02**（高。サイトセブンの確定値とグラフの統合） | `web/pscube/data.mjs`（577〜625行付近）、`tool/viewer_history_adapters.js`、`tool/build_pscube_cloud_sync.mjs` の生成元から `pscube_cloud_sync.gs` を作り直す、`database/pscube_import.py` | 最初にやる。Google スクリプト（`pscube_cloud_sync.gs`）は利用者の貼り替えが必要 |
+| Codex | **B：05・06・22**（閲覧ページの保存の競合） | `lib/viewer_main.dart`、`web/index.html`、`lib/viewer_data.dart` | A のあと。iPhone での確かめは利用者 |
+| Claude（PC） | 03・04（高）、07・08（サイトセブン取り込みの再開・済み印・進捗） | `database/site777_session.py`、`site777_browser.py`、`forward_validation.py` | 最初にやる。WebView2 で確かめる |
+| Claude（PC） | 09・17（営業日・同じページの判定。PC と Android をそろえる）、18 | `database/browser_import.py`、`lib/web_import_page.dart`、`lib/capture_flow.dart`、`tools/prepare_google_updates.py` | 03・04 のあと |
+| Claude（PC） | 10・11・19（閲覧ページの診断・CI の試験）、13（B2・B4 の読み込み）、15（半角カナ） | `web/storage_report.mjs`、`tool/test_viewer_drive_hold_browser.mjs`、`tool/viewer_parts_client.js`、`web/viewer_parts.mjs`、診断を出す Dart | 10・11 は作業中の差分の持ち主を確かめてから。15 は `viewer_main.dart` も触るので、Codex の B が入ったあと |
+| Gemini（クラウド） | 16（🌈の同じミリ秒内の順番）、14（B5 の低稼働の集計） | `database/core.py`（1781〜1799行）、`share_viewer/data.mjs`、`tool/viewer_drive_script.gs`、`lib/variety_pages_check.dart`、`lib/variety_idle.dart` | 先にやる。`cloud/20261217-<作業名>` ブランチで渡す |
+| Gemini（クラウド） | 12（Google と閲覧ページで、共有イベントを受け付ける条件をそろえる） | `tool/viewer_drive_script.gs`、`web/pscube/data.mjs`（350〜397行）、`web/pscube/viewer_bridge.mjs`、`meruhen_cloud_sync.gs` | `data.mjs` を Codex の A と共有するので、**A が main に入ってから**始める |
+| 見送り | 20（CI の重複。Codex も「今は減らさない」）、21（AGENTS.md の書き直しは利用者の確認が要る） | — | — |
+
+- 共通の決まり：AGENTS.md のとおり、自分の変えたファイルだけをコミットする。試験は弱めない。不具合ごとに再発を捕まえる試験を足す。対象サイトに接続しない。`outcomes`・`decisions` を開かない。Google スクリプトを変えたら、利用者の貼り替えが要ることを報告に書く（貼り替えは利用者が頼んだときだけ）。表示が変わるときは、閲覧ページ・共有カレンダーの公開が要るかを書く。
+- Gemini の分は `cloud/…` ブランチで渡し、PC の Claude が取り込んで全体ゲート・送信・公開をする（AGENTS.md の手順）。Codex は手元で作業する。全体ゲートで ALL PASSED になってから `tools/push_ci.py` で送る。
+- 次の手順：Claude は 03・04 から始める（完了の条件を利用者に見せてから）。
