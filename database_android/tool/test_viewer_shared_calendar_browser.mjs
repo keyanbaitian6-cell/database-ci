@@ -124,8 +124,15 @@ async function enterName(name){
     await box.click();await page.keyboard.press('Control+A');await page.keyboard.press('Backspace');
     await page.waitForTimeout(200);
   }
+  // CIの負荷で3回とも打った文字が入らず、保存が押せないまま落ちた（2026-10下旬・2026-12-17 CI run 49842694757）。
+  // それでも違えば入力欄に直接入れる（Flutterは入力欄の input を受け取る）。中身がそろったことを確かめてから押す。
+  if((await box.inputValue().catch(()=>''))!==name){
+    await box.fill(name);
+    for(let i=0;i<40&&(await box.inputValue().catch(()=>''))!==name;i++)await page.waitForTimeout(50);
+  }
+  assert.equal(await box.inputValue(),name,'イベント名が入力欄に入った');
   const save=page.getByRole('button',{name:'保存',exact:true});
-  for(let i=0;i<20&&await save.isDisabled();i++)await page.waitForTimeout(100);
+  for(let i=0;i<50&&await save.isDisabled();i++)await page.waitForTimeout(100);
   await save.click();
 }
 
