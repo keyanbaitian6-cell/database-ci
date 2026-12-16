@@ -2450,3 +2450,35 @@
 | iPhone 実機 | 未確認 | 実機・実 Google には触れていない |
 - **送信と CI（12/17）**：`4fdfe48` を `database-ci` へ送った。CI [49842694757](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/49842694757) は、`pc`（ubuntu・windows）が成功、`full` が**失敗**。落ちたのは `test_viewer_shared_calendar_browser` で、P’s CUBE のカレンダーのイベント名を3回打っても入らず、「保存」が30秒押せないままだった。10月下旬にも同じ落ち方があり（`ai_collaboration/2026-10-16_31.md`、単独では合格）、負荷で文字入力を取りこぼす試験側の不安定さで、今回の変更とは関係ない画面。→ 3回打っても違うときは入力欄に直接入れ（`fill`）、中身がそろったことを確かめてから押すようにした（`test_viewer_shared_calendar_browser.mjs` だけ）。ゲートの閲覧ページで3回とも合格。打つ処理を止めた一時的な写しでも合格し、直接入れる経路が効くことを確かめた（写しは消した）。閲覧ページは変わらないので再公開しない。
 - **CI（12/17）**：`e3133b8` を `database-ci` へ送った。この送信には、同じ作業コピーにあった別のAIのコミット `189fe8f`・`5938cad` も含まれる。CI [49846275918](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/49846275918) は `full`・`pc`（ubuntu・windows）ともに**成功**。12/15 の CI の失敗は、これで解消した。
+
+### 2026-12-17 深夜 Claude（Opus 5.5）：点検の 03・04・07・08・09・13・17・18 を直した（分担の Claude の分）
+
+- 依頼：利用者「03・04から始めて」「終わったらどんどんclaudeの分進めちゃってね。スクリプトの張り替えあるときはやっていいからね」。点検は `../outputs/codex-review-20261217/報告.md`、分担はこのファイルの「3つの AI への分担」の節。基準 `9cea20f`。
+- **コミット**：`189fe8f`（03・04）、`5938cad`（07・08・09・13・17・18）。どちらも、もう1つの Claude の会話の送信（`e3133b8`）に入って `database-ci` へ送られ、CI [49846275918](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/49846275918) は全部成功（その会話の記録のとおり）。
+- **03（`database/site777_session.py`・`site777_browser.py`）**：再開の予定をロックの中で取り出したあと、ロックの外で `configure(True)` を呼んでいたので、その間に止めるボタンが押されると古い予定で ON に戻っていた。→ 予定を取り出したときの `_epoch`（`configure` が毎回進める）を `configure(..., _resume_epoch=)` に渡し、進んでいたら何も変えずに `None` を返す。ON にしたあと URL を読む前にも照らし、窓の見張りは読み込み直しの直前に `_resume_reload_ok()` で確かめる。待ち3分・5回・アクセス量は変えていない。
+- **04（`database/forward_validation.py`）**：`run` が「控えが空」と判断してから実行中を解除するまでに届いた依頼が、`finally` で控えごと消えていた。→ 実行中かの判定・控えの登録・最後の空の判定と解除を、すべて `_state_lock` の中で行う。9時を過ぎた控えは知らせを返してからもう一度控えを見る（`break` → `continue`）。例外のときは今までどおり控えを捨てて解除する。
+- **07・08（`site777_session.py`）**：同じ窓で23:30より前に済みにした機種を `_done_unfinished` に覚え、その日が確定したあとに同じ日を開始・再開したら済みから外して取り直す（カードに「23:30より前に済みにしたn機種は、確定した数値で取り直します」）。確定の表で確定前の台を置き換えた数（`updated`）を進捗に数え（`_own_saves`、続けて再開した回数が戻る）、状態の文に「確定の数値に更新n台」と出す。確定前どうしの取り直し・推定差枚だけの補完は数えない。`pscube_import.py` は Codex が作業中なので触っていない。
+- **09（`database/browser_import.py` の `today_iso`、`lib/web_import_page.dart` の `todayIso`）**：メルヘンの営業日を日本時間で数える。省いたときは日本時間の今、時差の付いた値は日本時間に直す。時差の無い値は今までどおり日本時間の時計の値として扱う（既存の試験・呼び出しの意味を変えない）。利用者の PC・スマホは日本時間なので、今の動きは変わらない（UTC の端末のときだけ変わる）。
+- **17（`browser_import.py` の `same_page_url`、`lib/capture_flow.dart` の `meruhenSamePageUrl`）**：区切りを表す符号（%26・%3D・%23・%3F・%25）は戻さずに比べる（大文字・小文字はそろえる）。日本語の機種名の%の形の違い・末尾の空白・#以降の日付は今までどおり。PC と Android で同じ規則・同じ例の試験。
+- **18（`tools/prepare_google_updates.py`）**：書くバイト列と照合用の SHA-256 を同じにした（`write_text` は Windows で CRLF にしていた）。
+- **13（`tool/viewer_parts_client.js` → `web/viewer_parts.mjs`・`share_viewer/viewer_parts.mjs`）**：日別キャッシュの `stream(key, from)` が開始日より前の日の本文を読まないようにした。from を省くと全日を読み、欠けた日の検出・最後の見出しの照合は今までどおり。生成物は `build_viewer_parts.mjs` の `partsClient()` だけで作った（.gs は Codex が作業中なので作り直していない。`viewer_parts_client.js` は .gs に入らないので、Google スクリプトの貼り替えは要らない）。
+- 10・11 は、もう1つの Claude の会話が `77afc50` で直して公開済み（その会話の記録）。19 も同じ試験の待ち方の直しに含まれる。15（半角カナ）は Codex の B（`viewer_main.dart`）が main に入ってから行う。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 03：止めたあと古い予定で ON に戻らない | 済 | `test_a_stop_that_cuts_into_a_due_resume_keeps_capture_off`（ON にする前・URL を読むとき・読み込み直しの前の3つの場面）。直す前のコードでは「ON に戻る」で落ちる |
+| 03：実 WebView2 で止まる・再開・読み込み直し1回 | 済（偽のサイト） | `tests/smoke_site777_session.py --failed-load` → `{"ok": true, "failed_load_stopped": true, "resumed_once": true, "table_requests": 2, "records": 32}`。実サイトには接続していない |
+| 04：解除の間際に届いた依頼を流す | 済 | `test_completion_arriving_as_the_run_hands_back_is_not_lost`。直す前のコードでは2回目が流れず落ちる。`test_forward_validation` 40件合格 |
+| 07・08 | 済 | `test_same_window_restarted_after_2330_retakes_machines_done_before_2330_and_counts_the_update`。直す前のコードでは「完了」になって落ちる |
+| 09 | 済 | PC `test_business_day_is_counted_in_japan_time_whatever_the_offset`（TZ=JST-9・UTC とも合格、直す前は落ちる）。Android `machine_list_test.dart` に UTC の例 |
+| 17 | 済 | PC `test_encoded_delimiters_in_a_value_are_not_the_real_delimiters`（直す前は落ちる）。Android `capture_flow_test.dart` に同じ例 |
+| 18 | 済 | `database/tests/test_prepare_google_updates.py`（Windows で直す前は SHA-256 が一致せず落ちる） |
+| 13 | 済 | `test_viewer_calendar_check_browser.mjs` に「from より前の欠けた日で照合を止めない」を足した（全体ゲートで合格） |
+| 全体ゲート | 済（ALL PASSED） | `5938cad` の別フォルダ（`C:/w/fix0304`、作業中のほかの AI の差分を含まない）で `check_before_build.sh`：PC 1,656・UTC 31・Flutter 980・analyze OK・閲覧ページの作成と stage OK・共有ページの stage OK・JS 111 |
+| 送信と CI | 済（ほかの会話の送信に含まれた） | `e3133b8` の送信、CI 49846275918 成功 |
+| 閲覧ページの公開 | 済（下に配信の照合） | `database-viewer` `3f108d5`（source `5938cad`）。中身の差は `viewer_parts.mjs` だけ（ゲートの `viewer` 段と改行を除いて同じ） |
+| 共有カレンダーの公開 | 済（下に配信の照合） | `database-share` `b8a40c1`（版 `1c5f4cc8db43`、source `5938cad`）。中身の差は `viewer_parts.mjs` と版の印だけ（ゲートの `share` 段と同じ） |
+| Google スクリプトの貼り替え | 不要 | 私の変更は .gs に入らない |
+| iPhone 実機 | 未確認 | 実機・実 Google には触れていない |
+- **配信の照合**：Pages の実行は閲覧ページ [49851800647](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/49851800647)・共有カレンダー [49851815270](https://github.com/keyanbaitian6-cell/database-share/actions/runs/49851815270) とも成功。公開URLの `database-viewer/viewer_parts.mjs`・`database-share/viewer_parts.mjs?v=1c5f4cc8db43`・`database-share/sw.js` は HTTP 200 で、ゲートの公開物と SHA-256 が一致（改行を除いて比べた）。
+- **未確認・次の手順**：iPhone で閲覧ページを開き直し、「更新・差枚の取得状況」の B2・B4 が一致のままかを見る（利用者）。Claude の残りは 15（半角カナ。Codex の B のあと）。
