@@ -29,6 +29,16 @@ void main() {
       expect(todayIso(DateTime(2027, 1, 1, 1)), '2026-12-31');
     });
 
+    test('営業日は日本時間で数える（UTCの時刻を渡しても同じ。2026-12-17 点検 09）', () {
+      // 日本時間 9/23 2:59:59・3:00・8:00・12:00 と同じ瞬間を UTC で渡す。
+      expect(todayIso(DateTime.utc(2026, 9, 22, 17, 59, 59)), '2026-09-22');
+      expect(todayIso(DateTime.utc(2026, 9, 22, 18)), '2026-09-23');
+      expect(todayIso(DateTime.utc(2026, 9, 22, 23)), '2026-09-23');
+      expect(todayIso(DateTime.utc(2026, 9, 23, 3)), '2026-09-23');
+      // 引数を省くと日本時間の今（端末の地域設定に左右されない）。
+      expect(todayIso(), todayIso(DateTime.now().toUtc()));
+    });
+
     test('一覧の見出し行は機種として扱わない', () {
       expect(isListHeaderName('機種名 台数 通常順 ピックアップ順'), isTrue);
       expect(isListHeaderName('機種名台数通常順ピックアップ順'), isTrue);

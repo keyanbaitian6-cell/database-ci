@@ -139,6 +139,24 @@ class BridgeAutoCaptureTests(unittest.TestCase):
         self.bridge._spawn.assert_called_once_with('table', self.probe['raw'])
         self.assertNotIn('ページ切り替え待ち', self.bridge.get_auto_capture()['message'])
 
+    def test_encoded_delimiters_in_a_value_are_not_the_real_delimiters(self):
+        # 2026-12-17 Codex の点検 17：%をすべて戻して比べていたので、値の中の「A%26rack_no%3D2」と本物の区切りの
+        # 「A&rack_no=2」を同じページとみなしていた。Android の meruhenSamePageUrl と同じ例。
+        from urllib.parse import quote
+        from browser_import import same_page_url
+        page = 'https://example.jp/standlist_slot?kind_code=21'
+        self.assertFalse(same_page_url(page + '&n=A%26rack_no%3D2', page + '&n=A&rack_no=2'))
+        self.assertFalse(same_page_url(page + '&n=A%23x', page + '&n=A#x'))
+        self.assertFalse(same_page_url(page + '&n=A%3Fx', page + '&n=A?x'))
+        self.assertFalse(same_page_url(page + '&n=100%25', page + '&n=100%'))
+        # 区切りの符号の大文字・小文字は同じ。日本語・末尾の空白・#以降の日付は今までどおり。
+        self.assertTrue(same_page_url(page + '&n=A%26B%3d1', page + '&n=A%26B%3D1'))
+        self.assertTrue(same_page_url(page + '&machine_name=L ｽﾏｽﾛ化物語 KH ',
+                                      page + '&machine_name=' + quote('L ｽﾏｽﾛ化物語 KH ')))
+        self.assertTrue(same_page_url(page + '#database_day=2026-10-01', page + '#database_day=2026-10-01'))
+        self.assertFalse(same_page_url(page + '#database_day=2026-10-01', page + '#database_day=2026-10-02'))
+        self.assertTrue(same_page_url('%E0%A4%A', '%E0%A4%A'))
+
     def test_a_really_different_page_still_waits(self):
         self.probe = dict(self.probe, url=self.url.replace('rack_no=710', 'rack_no=711'))
         self.bridge._auto_tick()

@@ -113,10 +113,19 @@ bool isYouTubeUrl(String? url) => _youTubeUrlPattern.hasMatch(url ?? '');
 ///
 /// 営業日は深夜3時で切り替わる。0時〜3時は前日の日付を返す（例：9/22の27時＝
 /// 9/23 2:59 までは 2026-09-22）。PC版 `today_iso` と同じ規則。
+///
+/// 日本時間で数える（2026-12-17 Codex の点検 09。今までは端末の地域設定の時刻から
+/// 3時間引いていたため、UTCの端末では日本時間の3時〜9時に前日を「今日」としていた）。
+/// [now] を省くと日本時間の今。UTCの [now] は日本時間に直してから数える。
+/// UTCでない [now] は、日本時間の時計の値として扱う（今までの試験と同じ意味。PC版と同じ）。
 String todayIso([DateTime? now]) {
-  final day = (now ?? DateTime.now()).subtract(
-    const Duration(hours: businessDayCutoffHour),
-  );
+  final DateTime jst;
+  if (now == null || now.isUtc) {
+    jst = (now ?? DateTime.now()).toUtc().add(const Duration(hours: 9));
+  } else {
+    jst = now;
+  }
+  final day = jst.subtract(const Duration(hours: businessDayCutoffHour));
   String two(int value) => value.toString().padLeft(2, '0');
   return '${day.year}-${two(day.month)}-${two(day.day)}';
 }

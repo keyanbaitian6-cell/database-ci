@@ -30,6 +30,36 @@ void main() {
     expect(meruhenSamePageUrl('%E0%A4%A', '%E0%A4%A'), isTrue);
   });
 
+  test('メルヘンの同じページ：値の中の符号化した区切り（%26 など）と本物の区切りは別（2026-12-17 点検 17）', () {
+    const page = 'https://example.jp/standlist_slot?kind_code=21';
+    expect(
+      meruhenSamePageUrl('$page&n=A%26rack_no%3D2', '$page&n=A&rack_no=2'),
+      isFalse,
+    );
+    expect(meruhenSamePageUrl('$page&n=A%23x', '$page&n=A#x'), isFalse);
+    expect(meruhenSamePageUrl('$page&n=A%3Fx', '$page&n=A?x'), isFalse);
+    expect(meruhenSamePageUrl('$page&n=100%25', '$page&n=100%'), isFalse);
+    // 区切りの符号の大文字・小文字は同じ。日本語・末尾の空白・#以降の日付は今までどおり。
+    expect(
+      meruhenSamePageUrl('$page&n=A%26B%3d1', '$page&n=A%26B%3D1'),
+      isTrue,
+    );
+    expect(
+      meruhenSamePageUrl(
+        '$page&machine_name=L ｽﾏｽﾛ化物語 KH ',
+        '$page&machine_name=${Uri.encodeComponent('L ｽﾏｽﾛ化物語 KH ')}',
+      ),
+      isTrue,
+    );
+    expect(
+      meruhenSamePageUrl(
+        '$page#database_day=2026-10-01',
+        '$page#database_day=2026-10-01',
+      ),
+      isTrue,
+    );
+  });
+
   test('処理の中から処理を呼んでも、いちばん外が終わるまで処理中のまま', () async {
     var changes = 0;
     final flow = CaptureFlow(onChanged: () => changes++);

@@ -1305,6 +1305,20 @@ class BackupSharingTests(unittest.TestCase):
         self.assertEqual(today_iso(datetime(2026, 10, 1, 1, 0)), '2026-09-30')
         self.assertEqual(today_iso(datetime(2027, 1, 1, 1, 0)), '2026-12-31')
 
+    def test_business_day_is_counted_in_japan_time_whatever_the_offset(self):
+        """2026-12-17 Codex の点検 09：同じ瞬間を日本時間とUTCで渡すと、日本時間の3時〜9時に営業日が分かれていた
+        （端末の地域設定がUTCだと、日本時間の朝に前日を「今日」としていた）。どの書き方でも日本時間で数える。"""
+        from datetime import datetime, timedelta, timezone
+        from browser_import import recent_days, today_iso
+        jst, utc = timezone(timedelta(hours=9)), timezone.utc
+        for wall, expected in (((2026, 9, 23, 2, 59, 59), '2026-09-22'), ((2026, 9, 23, 3, 0), '2026-09-23'),
+                               ((2026, 9, 23, 8, 0), '2026-09-23'), ((2026, 9, 23, 12, 0), '2026-09-23')):
+            at = datetime(*wall, tzinfo=jst)
+            with self.subTest(at=at.isoformat()):
+                self.assertEqual(today_iso(at), expected)
+                self.assertEqual(today_iso(at.astimezone(utc)), expected)
+                self.assertEqual(recent_days(at.astimezone(utc))[0], expected)
+
     def test_machine_list_without_date_is_judged_by_today(self):
         """機種一覧ページには日付が無い。印・進み具合・日付確認で開く機種は「今日」で判定する。
         （以前は保存済みの最新日だったため、今日の分を消すと前日の「済」が出ていた）"""

@@ -379,6 +379,25 @@ const helpers = () => {
   assert.equal(next.status, 'match');
   assert.deepEqual(next.days, ['2026-11-08', '2026-11-09'], 'from より前の日は読まない');
   assert.deepEqual({candidates: next.diag.candidates, focus: next.diag.focus}, {candidates: 3, focus: 1});
+  // 2026-12-17 Codex の点検 13：from より前の日は本文を読まない。今までは全日の本文を読んでから捨てていたので、
+  // 対象外の古い日（11/07）が欠けているだけで、対象の日の照合まで止まっていた。欠けた日を戻して後の場面へ続ける。
+  const dropOld = put => page.evaluate(async ({url, put}) => {
+    const db = await window.__open('database-viewer-parts-v1', 2, ['snapshots', 'history-heads', 'history-days']);
+    const id = url + '|meruhen|2026-11-07';
+    const saved = await new Promise((res, rej) => { const tx = db.transaction('history-days', 'readwrite'), s = tx.objectStore('history-days');
+      const q = s.get(id); q.onsuccess = () => { if (put) s.put(put, id); else s.delete(id); }; tx.oncomplete = () => res(q.result); tx.onerror = () => rej(tx.error); });
+    db.close();
+    return saved;
+  }, {url, put});
+  const old = await dropOld(null);
+  assert.ok(old, '11/07 の日別キャッシュがある前提');
+  const skipped = await page.evaluate(async () => {
+    const days = [];
+    const status = await window.databaseViewer.checkNextDay((day, json) => days.push(day), () => JSON.stringify({status: 'match', store: 'saiwaichou', targets: ['2026-11-09'], candidates: 3, focus: 1, mismatched: 0, examples: []}), '2026-11-08');
+    return {status, days};
+  });
+  assert.deepEqual(skipped, {status: 'match', days: ['2026-11-08', '2026-11-09']}, 'from より前の欠けた日で照合を止めない');
+  await dropOld(old);
   await page.evaluate(() => { const log = window.__diag(); log.nextday_halt = {at: new Date().toISOString()}; localStorage.setItem('database-viewer-diag', JSON.stringify(log)); });
   assert.equal(await page.evaluate(() => window.databaseViewer.checkNextDay(() => {}, () => '{}')), null, 'B4を止めている間はB4だけ動かない');
   assert.notEqual(await page.evaluate(() => window.databaseViewer.checkTrend(() => {}, () => JSON.stringify({status: 'match', racks: 0, entries: 0, mismatched: 0, examples: []}))), null, 'B3は止まらない');

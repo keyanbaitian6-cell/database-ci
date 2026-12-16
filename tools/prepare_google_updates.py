@@ -27,8 +27,11 @@ def prepare(existing, output):
     output.mkdir(parents=True,exist_ok=False)
     manifest={}
     for name,text in prepared.items():
-        (output/name).write_text(text,encoding='utf-8')
-        manifest[name]={'sha256':hashlib.sha256(text.encode()).hexdigest()}
+        # 書くバイト列とハッシュを同じにする（2026-12-17 Codex の点検 18。write_text は Windows で改行を CRLF に
+        # 変えるので、照合用の SHA-256 が実ファイルと一致しなかった）。
+        data=text.encode('utf-8')
+        (output/name).write_bytes(data)
+        manifest[name]={'sha256':hashlib.sha256(data).hexdigest()}
     (output/'内容照合.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     (output/'更新手順.md').write_text('既存のGoogleプロジェクトへ対応する同名ファイルを貼り付けます。閲覧用2本は既存デプロイを新バージョンへ更新します。URL・スクリプトプロパティ・既存トリガーを維持します。自動統合2本は保存後に既存の同期関数を各1回実行します。新しいプロジェクトやトリガーは作りません。設定を含む更新ファイルは公開リポジトリへ入れないでください。\n',encoding='utf-8')
     print('既存の設定を維持した更新用4本を作成しました。')

@@ -318,6 +318,11 @@ class Session(Bridge):
         # サイトの一覧での並び（機種コード→(ページ, ページ内の順)）。対象外の機種も含む（10・20機種目からの数え方に使う）。
         self._listed = {}
         self._done = set()
+        # _done のうち、その日がまだ確定していない（23:30より前）ときに済みにした機種（2026-12-17 点検 07）。
+        # 確定したあとに同じ日を開始・再開したら、この分は済みから外して確定した数値で取り直す。
+        self._done_unfinished = set()
+        # 確定前の台を、この窓で確定の台に置き換えた数（2026-12-17 点検 08）。
+        self._updated = 0
         self._index_pages = set()
         self._job = None
         self._added = 0
@@ -772,9 +777,10 @@ class Session(Bridge):
                 self._models.clear()
                 self._listed.clear()
                 self._done.clear()
+                self._done_unfinished.clear()
                 self._index_pages.clear()
                 self._job = None
-                self._added = self._kept = 0
+                self._added = self._kept = self._updated = 0
                 self._unknown = 0
             if day is not None and day != self._day:
                 self._finished_days = []
@@ -802,6 +808,18 @@ class Session(Bridge):
             self._pace.configure(enabled, 15)
             self._epoch += 1
             self._status = '自動取り込みを開始します。' if enabled else '停止しました。'
+            # 同じ窓で、確定前（23:30より前）に済みにした機種がある日を、確定したあとに開始・再開したら、その済みを外して
+            # 確定した数値で取り直す（2026-12-17 Codex の点検 07。済みのまま「完了」になり、確定前の台が残っていた）。
+            # 確定した台を保存済みの機種は、_next の _skip_saved_machines がDBを見て今までどおり飛ばす。
+            reopened = 0
+            if enabled and self._done_unfinished and self._day and self._day < self._unfinished_from():
+                reopened = len(self._done & self._done_unfinished)
+                self._done -= self._done_unfinished
+                self._done_unfinished.clear()
+                if reopened:
+                    self._status += f' 23:30より前に済みにした{reopened}機種は、確定した数値で取り直します。'
+        if reopened:
+            self._log.write('unfinished_marks_reopened', day=self._day, machines=reopened)
         if enabled:
             self._save_run()
         return self.state()
@@ -1177,8 +1195,9 @@ class Session(Bridge):
                 if not self._queue:
                     self._until = None
                 self._done.clear()
+                self._done_unfinished.clear()
                 self._job = None
-                self._added = self._kept = self._unknown = 0
+                self._added = self._kept = self._unknown = self._updated = 0
                 self._status = f'{finished}。次は{self._day}を確かめます。'
 
     def _next(self, index_url=None):
@@ -1202,7 +1221,9 @@ class Session(Bridge):
         if not self._models and index_url:
             return {'action': {'type': 'link', 'url': index_url}}
         with self._state_lock:
-            finished = f'{self._day[5:].replace("-", "/")}（追加{self._added}台・既存{self._kept}台・グラフ不明{self._unknown}台）'
+            updated = f'・確定に更新{self._updated}台' if self._updated else ''
+            finished = (f'{self._day[5:].replace("-", "/")}（追加{self._added}台{updated}・既存{self._kept}台・'
+                        f'グラフ不明{self._unknown}台）')
             self._finished_days.append(finished)
             if self._queue and index_url:
                 # 範囲の次の日へ。表示中のページの「設置機種」のリンク（index_url）から機種一覧を読み直す
@@ -1213,9 +1234,10 @@ class Session(Bridge):
                 self._models.clear()
                 self._listed.clear()
                 self._done.clear()
+                self._done_unfinished.clear()
                 self._index_pages.clear()
                 self._job = None
-                self._added = self._kept = self._unknown = 0
+                self._added = self._kept = self._unknown = self._updated = 0
                 self._status = f'{finished}が完了。次は{self._day}を取り込みます。'
                 return {'action': {'type': 'link', 'url': index_url}}
             automatic = self._enabled
@@ -1232,7 +1254,9 @@ class Session(Bridge):
                 self._status = '範囲の取り込みが完了しました。' + '、'.join(self._finished_days)
             else:
                 md = self._day[5:].replace('-', '/')
-                self._status = f'指定日（{md}）の取り込みが完了しました。追加{self._added}台、既存を保持{self._kept}台、グラフ不明{self._unknown}台。'
+                updated = f'確定の数値に更新{self._updated}台、' if self._updated else ''
+                self._status = (f'指定日（{md}）の取り込みが完了しました。追加{self._added}台、{updated}'
+                                f'既存を保持{self._kept}台、グラフ不明{self._unknown}台。')
             # 残りの日が分からず止まったとき（left）は、続きを選べるよう窓を閉じない。
             if automatic and not left:
                 self._completed = self._status
@@ -1372,7 +1396,7 @@ class Session(Bridge):
             if absent and rows:
                 skipped += f'（データのない{len(absent)}台は取り込まず）'
             if not wanted:
-                self._done.add(model)
+                self._mark_done(model)
                 self._kept += len(rows) - len(low)
                 self._status = (f'{payload["machine"]}：{len(absent)}台すべてデータがないため飛ばしました。' if not rows
                                 else f'{payload["machine"]}：{len(rows) - len(low)}台は既存の記録を保持しました{skipped}。')
@@ -1541,6 +1565,13 @@ class Session(Bridge):
             pass
         return self._now()
 
+    def _mark_done(self, model):
+        """この窓で機種を済みにする。その日がまだ確定していない（23:30より前）なら、確定前の済みとしても覚える
+        （2026-12-17 点検 07。確定したあとに同じ日を開始・再開したら、確定前の済みを外して取り直す）。"""
+        self._done.add(model)
+        if self._day and self._day >= self._unfinished_from():
+            self._done_unfinished.add(model)
+
     def _finish(self, job, epoch, index_url):
         model = job['table']['model_id']
         catalog = read_catalog(self._db_path)
@@ -1561,14 +1592,21 @@ class Session(Bridge):
         # 1回だけ書く（_backup_after_close。メルヘンの backup_after_session と同じ。2026-11-21 利用者「まとめて」）。
         # 1機種ごとに書いていたので、1日約55機種で約55回の全体書き出しになり、取り込みが重かった。
         self._mark_saved()
-        if summary['added'] > 0:
+        # 確定前（23:30より前）に取ってあった台を、確定の台に置き換えた数（2026-12-17 点検 08）。この窓で取った表の台が
+        # 確定なら、ここで「更新」になった台は確定前の台を置き換えたもの（確定済みの台は _occupied で表から外してある）。
+        # 確定前どうしの取り直しや推定差枚だけの補完は数えない。
+        finalized = summary['updated'] if backup['records'] and all(site777_final(r) for r in backup['records']) else 0
+        if summary['added'] > 0 or finalized > 0:
             self._own_saves += 1
-        self._done.add(model)
+        self._mark_done(model)
         self._added += summary['added']
+        self._updated += finalized
         self._kept += summary['kept_local']
         unknown = sum(r['graph'] is None for r in backup['records'])
         self._unknown += unknown
-        self._status = f'{name}：追加{summary["added"]}台、既存を保持{summary["kept_local"]}台、グラフ不明{unknown}台。'
+        updated_text = f'確定の数値に更新{finalized}台、' if finalized else ''
+        self._status = (f'{name}：追加{summary["added"]}台、{updated_text}既存を保持{summary["kept_local"]}台、'
+                        f'グラフ不明{unknown}台。')
         self._job = None
         with self._state_lock:
             self._clear_hidden_wait()

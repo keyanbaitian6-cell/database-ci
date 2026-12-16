@@ -8,11 +8,20 @@ bool isNextMachineUrl(String url) =>
 /// メルヘンの同じページのURLか。ページの location.href とWebViewの報告では、日本語の
 /// 機種名が%の形と元の文字の形に分かれることがあるので、%を戻して比べる（PC版
 /// `same_page_url` と同じ規則）。#以降は取り込む日付を持つので比べる。
+///
+/// ただし、URLの区切りを表す符号（%26＝&、%3D＝=、%23＝#、%3F＝?、%25＝%）は戻さない
+/// （2026-12-17 Codex の点検 17。すべて戻すと、値の中の「A%26rack_no%3D2」と本物の
+/// 区切りの「A&rack_no=2」を同じページとみなしていた）。
 bool meruhenSamePageUrl(Object? first, Object? second) {
   if (first is! String || second is! String) return first == second;
+  final reserved = RegExp(r'%(?:26|3[Dd]|23|3[Ff]|25)');
   String key(String url) {
     try {
-      return Uri.decodeFull(url);
+      return url.splitMapJoin(
+        reserved,
+        onMatch: (match) => match[0]!.toUpperCase(),
+        onNonMatch: Uri.decodeFull,
+      );
     } catch (_) {
       return url;
     }

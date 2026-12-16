@@ -22,7 +22,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic, time as wall_clock
@@ -73,11 +73,25 @@ def same_page_url(a, b):
     """同じページのURLか。pywebview（WebView2）の get_current_url は日本語を元の文字に戻した形
     （例 machine_name=L ｽﾏｽﾛ化物語 KH）、ページの location.href は%に置き換えた形
     （machine_name=L%20%EF%BD%BD…）で返す（2026-10-01 実測）。そのまま比べると、日本語の機種名の
-    全台一覧で「ON・ページ切り替え待ち」から抜けられなかった（利用者の報告）。両方の%を戻して比べる。"""
-    from urllib.parse import unquote
+    全台一覧で「ON・ページ切り替え待ち」から抜けられなかった（利用者の報告）。両方の%を戻して比べる。
+
+    ただし、URLの区切りを表す符号（%26＝&、%3D＝=、%23＝#、%3F＝?、%25＝%）は戻さない（2026-12-17 Codex の点検 17。
+    すべて戻すと、値の中の「A%26rack_no%3D2」と本物の区切りの「A&rack_no=2」を同じページとみなしていた）。
+    Android の meruhenSamePageUrl（capture_flow.dart）と同じ規則。"""
     if not isinstance(a, str) or not isinstance(b, str):
         return a == b
-    return unquote(a, errors='surrogateescape') == unquote(b, errors='surrogateescape')
+    return _page_url_key(a) == _page_url_key(b)
+
+
+_RESERVED_ESCAPE = re.compile(r'(%(?:26|3[Dd]|23|3[Ff]|25))')
+
+
+def _page_url_key(url):
+    """same_page_url で比べる形。区切りの符号は大文字にそろえて残し、ほかの%は戻す。"""
+    from urllib.parse import unquote
+    parts = _RESERVED_ESCAPE.split(url)
+    return ''.join(part.upper() if i % 2 else unquote(part, errors='surrogateescape')
+                   for i, part in enumerate(parts))
 
 
 def page_mismatch(current_url, payload):
@@ -1109,6 +1123,7 @@ def is_list_header(name):
 # 翌日候補の比較・評価の締切（2026-10-25の比較計画と旧focus計画）は、2026-10-28から別に翌日8時
 # （3店舗の最も早い開店時刻）。
 BUSINESS_DAY_CUTOFF_HOUR = 3
+JST = timezone(timedelta(hours=9))
 
 
 def today_iso(now=None):
@@ -1118,8 +1133,15 @@ def today_iso(now=None):
     サイトの日付選択の初期値と同じ「今日」で判定する（以前は保存済みの最新日で判定して
     いたため、今日の分を消すと前日の「済」が表示されて紛らわしかった）。
     利用者の認識に合わせ、深夜0時〜3時はまだ前日（例：9/22の24時〜27時）として扱う。
+
+    日本時間で数える（2026-12-17 Codex の点検 09。今までは端末の地域設定の時刻から3時間引いていたため、
+    UTCの端末では日本時間の3時〜9時に前日を「今日」としていた）。now を省くと日本時間の今。時差の付いた now は
+    日本時間に直してから数える。時差の無い now は、日本時間の時計の値として扱う（今までの試験・呼び出しと同じ意味）。
     """
-    now = now or datetime.now()
+    if now is None:
+        now = datetime.now(JST)
+    elif now.tzinfo is not None:
+        now = now.astimezone(JST)
     return (now - timedelta(hours=BUSINESS_DAY_CUTOFF_HOUR)).date().isoformat()
 
 

@@ -1442,6 +1442,50 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(records2[101]['games'], 8200)
         self.assertEqual(records2[101]['source_captured_at'], '2026-11-06T23:40:00+09:00')
 
+    def test_same_window_restarted_after_2330_retakes_machines_done_before_2330_and_counts_the_update(self):
+        # 2026-12-17 Codex の点検 07・08：同じ窓で23:30より前に機種を済みにし、停止して23:30以降に同じ日を開始し直すと、
+        # 済みの印が残ったまま「完了」になり、確定前の台が残っていた。また確定の台への置き換え（更新）だけでは
+        # 取り込みが進んだと数えず、続けて再開した回数も戻らなかった。
+        current = [datetime.fromisoformat('2026-11-06T23:28:00+09:00')]
+        folder = self.root / 'same-window-2330'
+        folder.mkdir()
+        session = Session(folder, DiagnosticLog(folder), now=lambda: current[0],
+                          store_factory=lambda path: PscubeStore(path, recording=False))
+        epoch = session.configure(True, '2026-11-06', None, None, True)['epoch']
+        for step in (table(), graph(metadata=True), graph(), graph(2)):
+            res = session.capture(json.dumps(step), epoch)
+            self.assertNotIn('error', res, res.get('error'))
+        self.assertIn('123', session._done)
+        session.pause(None, 'user_stop')
+        # 23:40 に同じ窓で同じ日を開始し直す。
+        current[0] = datetime.fromisoformat('2026-11-06T23:40:00+09:00')
+        state = session.configure(True, '2026-11-06')
+        epoch = state['epoch']
+        idx = {'kind': 'index', 'url': url('D0300'), 'page': 1, 'pages': [{'number': 1}], 'index_url': url('D0300'),
+               'machines': [{'name': '試験ジャグラー3', 'model_id': '123', 'url': url('D2300'), 'count': 2}]}
+        res = session.capture(json.dumps(idx), epoch)
+        self.assertNotIn('complete', res, '確定前の済みのまま完了にしない')
+        self.assertEqual(res['action']['url'], source_url(url('D2300'), 'model'))
+        self.assertIn('23:30より前に済みにした1機種は、確定した数値で取り直します', state['status'])
+        session._resume_count = 4
+        payload = table()
+        payload['rows'][0][2] = '2800'
+        for step in (payload, graph(metadata=True), graph(), graph(2)):
+            res = session.capture(json.dumps(step), epoch)
+            self.assertNotIn('error', res, res.get('error'))
+        self.assertEqual(session._resume_count, 0, '確定の台への更新も、取り込みが進んだと数える')
+        self.assertEqual(session._updated, 2)
+        self.assertIn('確定の数値に更新2台', session.state()['status'])
+        store = PscubeStore(folder / 'pscube.sqlite3', recording=False)
+        try:
+            records = {r['rack']: r for r in store.export_payload()['records']}
+        finally:
+            store.close()
+        self.assertEqual(records[101]['games'], 2800)
+        self.assertEqual(records[101]['source_captured_at'], '2026-11-06T23:40:00+09:00')
+        # 確定したあとに済みにした機種は、確定前の済みとして覚えない。
+        self.assertEqual(session._done_unfinished, set())
+
     def test_skipping_machine_saved_by_another_window_does_not_reset_resume_count(self):
         # 別の窓が保存した機種を _skip_saved_machines が「済み」に足しても、
         # この窓が進んだことにはならず _resume_count を0に戻さない（5回上限が効く）。
