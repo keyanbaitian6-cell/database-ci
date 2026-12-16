@@ -176,7 +176,7 @@ def main():
                     if failed_load:
                         # 本番の窓の見張り（site777_browser.run の watch_finished）と同じく、時刻が来たら再開して読み込み直す。
                         again=session._resume_if_due()
-                        if again:site777_browser.reload_page(window,again.replace('https://m.site777.jp',base,1))
+                        if again and session._resume_reload_ok():site777_browser.reload_page(window,again.replace('https://m.site777.jp',base,1))
                     if state['added']==expected_count and not state['enabled']:break
                     if failed_load and state['resume_at']:time.sleep(.15);continue
                     if not state['enabled'] and state['status']!='P-STATIONの20円スロットを開き、取り込む日付を確認してください。':

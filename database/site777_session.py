@@ -348,6 +348,8 @@ class Session(Bridge):
         self._resume_plan = None
         self._resume_count = 0
         self._resume_serial = 0
+        # 自動の再開で読み込み直すページの、再開したときの _epoch（_resume_reload_ok で読み込み直しの直前に照らす）。
+        self._resume_reload_epoch = None
         self._own_saves = 0
         # 窓の最小化でグラフ読み込みを待っている間の状態（PC本体のログ欄へ知らせるため、2026-11-23）。
         self._hidden_since = None
@@ -666,13 +668,30 @@ class Session(Bridge):
             plan, count = self._resume_plan, self._resume_count + 1
             self._resume_at = None
             run = (self._run_start, self._run_until, list(self._finished_days))
+            # 予定を取り出してからONにするまでに利用者が止めた・日付を変えたら（configure が _epoch を進める）、
+            # 古い予定でONに戻さない（2026-12-17 Codex の点検 03。ロックの外で停止が割り込むとONに戻っていた）。
+            planned_epoch = self._epoch
         try:
-            self.configure(True, plan['day'], plan['until'], plan['direction'], plan.get('today_ok', False))
+            state = self.configure(True, plan['day'], plan['until'], plan['direction'], plan.get('today_ok', False),
+                                   _resume_epoch=planned_epoch)
         except ValueError as error:
             self._log.write('auto_resume_failed', reason=plan['reason'], error=clean_reason(error))
             return None
+        if state is None:
+            self._log.write('auto_resume_cancelled', reason=plan['reason'], stage='before_on')
+            return None
+        resumed_epoch = state['epoch']
         with self._state_lock:
-            self._run_start, self._run_until = run[0], run[1]
+            if self._epoch != resumed_epoch or not self._enabled:
+                # ONにした直後に止められた：範囲の復元・読み込み直しはしない。
+                cancelled = True
+            else:
+                cancelled = False
+                self._run_start, self._run_until = run[0], run[1]
+        if cancelled:
+            self._log.write('auto_resume_cancelled', reason=plan['reason'], stage='after_on')
+            return None
+        with self._state_lock:
             if not self._finished_days:
                 self._finished_days = run[2]
         self._save_run()
@@ -682,6 +701,15 @@ class Session(Bridge):
         except Exception:  # noqa: BLE001 - 読めなければ読み込み直さずに続ける
             url = None
         url = url if isinstance(url, str) and url.startswith('https://') else None
+        with self._state_lock:
+            if self._epoch != resumed_epoch or not self._enabled:
+                cancelled = True
+            else:
+                cancelled = False
+                self._resume_reload_epoch = resumed_epoch if url else None
+        if cancelled:
+            self._log.write('auto_resume_cancelled', reason=plan['reason'], stage='before_reload')
+            return None
         with self._state_lock:
             self._resume_count = count
             self._resume_serial += 1
@@ -694,7 +722,14 @@ class Session(Bridge):
         self._log.write('auto_resume', reason=plan['reason'], day=plan['day'], count=count, reload=bool(url))
         return url
 
-    def configure(self, enabled, day=None, until=None, direction=None, today_ok=False):
+    def _resume_reload_ok(self):
+        """自動の再開で読み込み直す直前に、まだその再開のONのままかを確かめる（窓の見張りが呼ぶ）。
+        再開のあとに利用者が止めた・設定し直したら False（古い再開の読み込み直しをしない。2026-12-17 点検 03）。"""
+        with self._state_lock:
+            epoch, self._resume_reload_epoch = self._resume_reload_epoch, None
+            return epoch is not None and self._enabled and self._epoch == epoch
+
+    def configure(self, enabled, day=None, until=None, direction=None, today_ok=False, *, _resume_epoch=None):
         """自動取り込みのON/OFFと取り込む日。until を付けると day〜until の範囲（どちらが先でもよい）を
         古い日から順に取り込む。範囲は掲載日（_days）の中だけ。
         today_ok：今の営業日（営業中になりうる日）を取り込むことを利用者が確かめた（カードの確認、2026-11-08）。
@@ -710,6 +745,9 @@ class Session(Bridge):
         if until is not None and day is None:
             raise ValueError('範囲の始まりの日を選んでください。')
         with self._state_lock:
+            if _resume_epoch is not None and self._epoch != _resume_epoch:
+                # 自動の再開：予定を取り出したあとに利用者が止めた・設定し直した。何も変えずに None を返す。
+                return None
             queue = []
             if until is not None and until != day:
                 first, last = sorted((day, until))

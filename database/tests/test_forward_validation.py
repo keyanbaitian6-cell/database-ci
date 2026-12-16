@@ -368,6 +368,53 @@ class ForwardValidationTests(unittest.TestCase):
         self.assertEqual(calls, ['daily', 'morning'], '9時を過ぎてから終わったときは後続を流さない')
         self.assertIn('0時〜9時', late_reports[0])
 
+    def test_completion_arriving_as_the_run_hands_back_is_not_lost(self):
+        # 2026-12-17 Codex の点検 04：先の実行が「控えは空」と判定してから実行中を解除するまでに次の完了が届くと、
+        # 「終わったあとに続けて保存します」と返したのに、解除のときに控えごと消えて流れなかった。
+        # 解除の直前に別のスレッドから次の完了を届け、それが必ず1回流れて知らせが返ることを確かめる。
+        calls, reports1, reports2, late = [], [], [], []
+        kw = dict(outputs=self.outputs, python=self.python, now=at(5, 0, day=10),
+                  runner=lambda args, **k: (calls.append(args[-1]), Result(0, '保存しました\n'))[1])
+
+        class HookedLock:
+            def __init__(self, on_release):
+                self._lock, self.on_release = threading.Lock(), on_release
+
+            def acquire(self, blocking=True):
+                return self._lock.acquire(blocking)
+
+            def locked(self):
+                return self._lock.locked()
+
+            def release(self):
+                hook, self.on_release = self.on_release, None
+                if hook:
+                    hook()
+                self._lock.release()
+
+        def arrive():
+            worker = threading.Thread(target=lambda: late.append(
+                fv.start('サイトセブン', DONE_SITE777, self.dir, reports2.append, **kw)))
+            worker.start()
+            worker.join(0.3)  # 直した版では A が解除するまで待つので、ここは時間切れで先へ進む
+
+        from unittest import mock
+        with mock.patch.object(fv, "_running", HookedLock(arrive)):
+            self.assertIsNone(fv.start('サイトセブン', DONE_SITE777, self.dir, reports1.append, thread=SyncThread, **kw))
+            for _ in range(250):
+                if len(calls) >= 4 and reports2:
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(calls, ['daily', 'morning', 'daily', 'morning'], '解除の間際に届いた分も1回流れる')
+            self.assertEqual(reports1, ['前向き検証を自動で保存しました'])
+            self.assertEqual(reports2, ['前向き検証を自動で保存しました'])
+            self.assertEqual(late, [None])
+            for _ in range(100):
+                if not fv.is_running():
+                    break
+                threading.Event().wait(0.02)
+            self.assertFalse(fv.is_running(), '控えも実行中も残らない')
+
     def test_state_write_failure_records_to_error_log(self):
         import error_log
         error_log.forget()

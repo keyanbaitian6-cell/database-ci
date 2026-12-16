@@ -383,12 +383,15 @@ def run(plan, data_dir: Path, *, runner=subprocess.run, now=None, _report=None) 
     """手順を画面を出さずに順に動かす。(すべて成功か, 画面に出す短い文)。同時に2つは動かさない。
     動いている間に届いた次の完了の知らせは捨てずに控え、先の実行が終わったあとに締切（9時）内なら1回だけ流す。"""
     global _queued
-    if not _running.acquire(blocking=False):
-        with _state_lock:
+    # 実行中かの判定・控えの登録・最後の「控えが空」の判定と実行中の解除を、すべて _state_lock の中で行う
+    # （2026-12-17 Codex の点検 04。空と判定してから解除するまでに届いた依頼が、解除のときに控えごと消えていた）。
+    with _state_lock:
+        if not _running.acquire(blocking=False):
             _queued = {'plan': plan, 'data_dir': Path(data_dir), 'runner': runner, 'now': now}
             if _report is not None:
                 _queued_reports.append(_report)
-        return False, '前向き検証の保存はすでに動いています（終わったあとに続けて保存します）'
+            return False, '前向き検証の保存はすでに動いています（終わったあとに続けて保存します）'
+    released = False
     try:
         ok, text = _run_once(plan, Path(data_dir), runner=runner, now=now)
         if _report is not None:
@@ -399,23 +402,28 @@ def run(plan, data_dir: Path, *, runner=subprocess.run, now=None, _report=None) 
                 reports = list(_queued_reports)
                 _queued = None
                 _queued_reports.clear()
-            if nxt is None:
-                break
+                if nxt is None:
+                    _running.release()
+                    released = True
+                    break
             next_now = _resolve_now(nxt['now'])
             if not in_window(next_now):
                 late = '0時〜9時の間だけ動かします（その日の分は9時が締切）'
                 for cb in reports:
                     cb(late)
-                break
+                # 締切を過ぎた知らせを返したあとに届いた分も、同じく締切の知らせを返してから解除する。
+                continue
             _, next_text = _run_once(nxt['plan'], nxt['data_dir'], runner=nxt['runner'], now=next_now)
             for cb in reports:
                 cb(next_text)
         return ok, text
     finally:
-        with _state_lock:
-            _queued = None
-            _queued_reports.clear()
-        _running.release()
+        if not released:
+            # 途中で例外になったとき：控えは流さずに捨て、解除する（今までどおり）。
+            with _state_lock:
+                _queued = None
+                _queued_reports.clear()
+                _running.release()
 
 
 def _append_log(data_dir, started, outs):

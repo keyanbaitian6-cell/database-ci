@@ -381,6 +381,57 @@ class SessionTest(unittest.TestCase):
         self.session.configure(False,'2026-11-05')
         self.assertIsNone(self.session.state()['resume_at'])
 
+    def test_a_stop_that_cuts_into_a_due_resume_keeps_capture_off(self):
+        # 2026-12-17 Codex の点検 03：再開の予定を取り出した直後（ONにする前）、ONにした直後、読み込み直しの直前に
+        # 利用者が止めると、古い予定でONに戻る・止めたあとに読み込み直していた。どの時点で止めても OFF のまま。
+        from types import SimpleNamespace
+        here=url('D4300')
+        def stop():self.session.pause(None,'user_stop')
+        # ① 予定を取り出したあと、ONにする前に止める。
+        self.session.pause('止まりました。','not_moved')
+        original=self.session.configure
+        def racing(*args,**kwargs):
+            self.session.configure=original
+            stop()
+            return original(*args,**kwargs)
+        self.session.configure=racing
+        self.assertIsNone(self.due())
+        state=self.session.state()
+        self.assertFalse(state['enabled']);self.assertIsNone(state['resume_at'])
+        self.assertEqual(state['resume_serial'],0);self.assertEqual(self.session._resume_count,0)
+        self.assertEqual(self.log('auto_resume_cancelled')[-1]['stage'],'before_on')
+        # ② ONにした直後（表示中のURLを読むとき）に止める。
+        self.epoch=self.session.configure(True,'2026-11-06')['epoch']
+        self.session.pause('止まりました。','not_moved')
+        def read_url():
+            stop()
+            return here
+        self.session._window=SimpleNamespace(get_current_url=read_url)
+        self.assertIsNone(self.due(),'止めたあとは読み込み直さない')
+        state=self.session.state()
+        self.assertFalse(state['enabled']);self.assertFalse(state['navigating']);self.assertEqual(state['resume_serial'],0)
+        self.assertNotIn('自動で再開しました',state['status'])
+        self.assertEqual(self.log('auto_resume_cancelled')[-1]['stage'],'before_reload')
+        # ③ 再開したあと、窓の見張りが読み込み直す前に止める。
+        self.epoch=self.session.configure(True,'2026-11-06')['epoch']
+        self.session.pause('止まりました。','not_moved')
+        self.session._window=SimpleNamespace(get_current_url=lambda:here)
+        self.assertEqual(self.due(),here)
+        stop()
+        self.assertFalse(self.session._resume_reload_ok(),'止めたあとは読み込み直さない')
+        self.assertFalse(self.session.state()['enabled'])
+        # ふだんの再開は読み込み直してよい（1回だけ）。
+        self.epoch=self.session.configure(True,'2026-11-06')['epoch']
+        self.session.pause('止まりました。','not_moved')
+        self.assertEqual(self.due(),here)
+        self.assertTrue(self.session._resume_reload_ok())
+        self.assertFalse(self.session._resume_reload_ok(),'1回だけ')
+        self.assertTrue(self.session.state()['enabled'])
+
+    def test_the_window_watch_asks_before_reloading_for_a_resume(self):
+        source=(Path(__file__).resolve().parents[1]/'site777_browser.py').read_text(encoding='utf-8')
+        self.assertIn('if url and session._resume_reload_ok():',source)
+
     def test_resuming_gives_up_after_five_in_a_row_without_progress_and_progress_counts_again(self):
         for count in range(1,6):
             self.session.pause('止まりました。','navigation_failed')

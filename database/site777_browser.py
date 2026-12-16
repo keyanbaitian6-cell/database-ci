@@ -464,7 +464,8 @@ def run(data_dir, start_url=START_URL, window_id=None):
             # 読み込み直しも移動の守り（別店舗・ログイン画面など）を通る。
             try:
                 url = session._resume_if_due()
-                if url:
+                # 再開のあとに利用者が止めたら、古い再開の読み込み直しはしない（2026-12-17 点検 03）。
+                if url and session._resume_reload_ok():
                     reload_page(window, url)
             except Exception as error:  # noqa: BLE001 - 再開できなくても見張りは続ける
                 log.write('resume_failed', error=type(error).__name__)
