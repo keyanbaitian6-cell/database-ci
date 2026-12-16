@@ -2572,3 +2572,32 @@
 | 22 共有イベントの競合による未反映を診断に表示 | 済 | `test_viewer_conflict_and_timeout_browser.mjs` の6場面。3回競合しても別タブの本体を保ち、未反映を表示し、残りの共有読み込みを続ける |
 | ビルド前の全体ゲート | 済 | `bash database_android/tool/check_before_build.sh` が **ALL PASSED**。Windows、Python 3.14.6、UTCオフセット +09:00 実測、Node.js 24.22.1、Playwright 1.62.1。PC 1,657件、UTC 31件、Flutter 980件、静的解析、閲覧と共有のステージ、JavaScript 111本。ログは `../outputs/codex-fixes-20261217/gate-node24/` |
 | 配布と実機 | 未実施・未確認 | ソースは `python tools/push_ci.py` で12月後半の `keyanbaitian6-cell/database-ci` の `main` へ A・B と本記録をまとめて送る。Google と閲覧ページの反映、iPhone 実機の確認は上記のとおり |
+
+## 2026-12-17 朝 Gemini の 16・14・12 の取り込み、Codex の A・B との合流、公開・Google スクリプト4本の貼り替え（Claude）
+
+- 依頼：利用者が Gemini の引き継ぎ文を貼った（`cloud/20261217-review-16-14` `ecd0a27`、`cloud/20261217-review-12` `9a74577`）。取り込み・全体ゲート・公開・Google スクリプトの貼り替え（12/17 未明に利用者「スクリプトの張り替えあるときはやっていいからね」）。途中で利用者が Codex の完了報告（A・B、`96c1dcc` 送信済み）を貼った。
+- 取り込み：作業フォルダに Codex の作業中の差分があったため、別フォルダ（worktree `C:/w/gem`、ブランチ `merge/gemini-20261217`）で `d6594e1` に2本を merge。ぶつかりは `AI_COLLABORATION.md`（追記どうし、両方残した）と `test_viewer_drive_script.mjs`（16 と 12 の試験どうし、両方残した）だけ。その後 Codex の `96c1dcc` も merge（ぶつかりは共有記録だけ。`meruhen_cloud_sync.gs`・`pscube_cloud_sync.gs`・`web/pscube/data.mjs` は自動で合わさった。`build_pscube_cloud_sync.mjs --check`・`build_viewer_parts.mjs --check` OK）。
+- **1回目の全体ゲート（Codex 合流前）で `test_pscube_browser` が落ちた**：12 で `web/pscube/viewer_bridge.mjs` に足された通知の帯（`position:fixed;top:0;z-index:99999`）が Flutter の上の「戻る」ボタンに重なり、押せずに30秒で止まった（試験の偽 Drive が共有イベントの呼び出しにも台データを返すため「形式が合わない」の帯が出た）。利用者に聞き、**「帯は出さない」**と決まった（新しい画面要素を利用者の確認なしに足さない決まりにも当たる）。`e708aa2`：帯を作る部分を外し、知らせは localStorage・console・`sharedEventsNotice()` だけに残す。`test_pscube_browser.mjs` に「帯が画面に無い」ことの確認を足した。`test_pscube_data` 20件合格。
+- 2回目の全体ゲート（`6cae1e1`＝Gemini 2本＋帯の直し＋Codex の A・B、`CHECK_BUILD_WORK=/c/w/cbw-gem`）：**ALL PASSED**。PC 1,658・UTC 31・Flutter 981・analyze（infos のみ）・閲覧ページの作成と stage・共有ページの stage（版 `a8862845888b`）・JS 111。そのあと `GOOGLE_SCRIPTS.md` だけのコミット `57fc3de`（利用者「今後もスクリプト張替えの際はdevを開いてね」：貼り替えは Chrome の「dev」〔`Profile 1`〕で行う、に書き換え）。
+- 送信：`py -3 tools/push_ci.py`（日本時間 07:17、`database-ci` `96c1dcc..57fc3de`）。CI 49918994449 は記録時点で実行中。一時ブランチ2本は `imakurudev-eng/database` から削除した。作業フォルダの main も `57fc3de` へ進めた（Codex の作業中の差分は送信済みで、残っていた `viewer_drive_script*.gs` は改行だけの差＝中身は HEAD と同じことを確かめてから戻した。`share_viewer/capture_health.mjs` の改行だけの差は残してある）。
+- 公開：閲覧ページ `database-viewer` `b302148`（`index.html`・`main.dart.js`・`pscube/data.mjs`・`pscube/viewer_bridge.mjs`）、共有カレンダー `database-share` `1496da4`（版 `a8862845888b`、9ファイル）。Pages 49919113620・49919123553 成功。配信中の `pscube/viewer_bridge.mjs`・`pscube/data.mjs`・`data.mjs?v=a8862845888b`・`sw.js` は公開物と SHA-256 一致（改行をそろえて比べた）。
+- **Google スクリプト4本の貼り替え**（Claude in Chrome、`dev` プロフィール、`/u/1/`。どれも貼る前の中身が前回の版と一致＝手での変更なし。設定の行もリポジトリと同じ値だったので、リポジトリの版をそのまま貼った。改行をそろえた SHA-256 先頭12文字）：
+  - 自分用閲覧：前 `0c546c4325a9`（`f2db2c2`）→ 新 `96f580e93569`（`57fc3de`）。既存デプロイを新バージョンで更新、**バージョン35**（7:20）。
+  - 読み取り専用：前 `e31a53c7b017` → 新 `fabdb744fec4`。**バージョン28**（7:22）。
+  - P-STATION自動同期：前 `ae9024083ba2`（`2297611`）→ 新 `880325ad9d6a`（Codex の A と Gemini の 12 を含む）。デプロイ無し（トリガーで動く）、保存のみ。
+  - メルヘン用：前 `3ce35550d748`（`c4bc9ca`）→ 新 `028a90952257`（12 と、間の `2297611` の部品の作り直しを含む）。デプロイ無し、保存のみ。
+  - 4本とも開き直して新しいハッシュのまま残っていることを確かめた。「新しいデプロイ」は使っていない。クリップボードは空にし、タブは閉じた。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 2本の取り込み | 済 | `371589a`・`851e8d4`（ぶつかり2ファイル、両方残した） |
+| ゲートで見つかった帯の問題 | 済（利用者の決定で帯を外した） | `e708aa2`、`test_pscube_browser` に確認を追加 |
+| 全体ゲート | 済 ALL PASSED | PC 1,658・UTC 31・Flutter 981・JS 111（`6cae1e1`） |
+| 送信・一時ブランチの削除 | 済 | `57fc3de`、CI 49918994449（記録時点で実行中） |
+| 閲覧ページ・共有カレンダーの公開 | 済 | `b302148`・`1496da4`、配信のハッシュ一致 |
+| Google スクリプト4本 | 済 | 上のハッシュとバージョン35・28 |
+| PC アプリ | 未（利用者） | `database/core.py`（16）が変わったので `database/start.cmd` で起動し直すと反映 |
+| iPhone 実機・実 Google の動き | 未確認 | 次の同期・更新のあとに見る |
+| APK | 未更新（利用者の指示待ち） | 14 の Dart はAPKにも入るが作っていない |
+
+- 次：CI 49918994449 の結果を確かめる。Claude の 15（半角カナ）は Codex の B が入ったので着手できる。
