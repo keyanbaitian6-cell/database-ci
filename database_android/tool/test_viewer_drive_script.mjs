@@ -330,3 +330,59 @@ test('共有イベントの小数秒6桁比較：同ミリ秒内の削除復活�
     assert.match(d3.post({file: kind, events: [{store: extra.store || 'nagamachiminami', ...(extra.rate ? {rate: extra.rate} : {}), day: '2026-12-14', name: '旧形式'}]}).error, /形式が不正/);
   }
 });
+
+test('共有イベントの受理条件統一：実在日・+09:00時差正規化・店舗コード・削除null・既存不整合の保持と通知（点検12）', () => {
+  // 1) 実在日（2/28・うるう年2/29）と +0900→+09:00 正規化・削除 null は双方通過する。
+  const d = drive();
+  const okPscube = d.post({file: 'pscube-events', events: [
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '通常', updated_at: '2026-02-27T12:00:00+0900'},
+    {store: 'c740601', rate: '20', day: '2024-02-29', name: null, updated_at: '2026-02-27T12:00:00+09:00'},
+  ]});
+  assert.deepEqual([okPscube.ok, okPscube.changed], [true, 2]);
+  const savedPscube = d.get('pscube-events').events;
+  assert.equal(savedPscube.find(e => e.day === '2026-02-28').updated_at, '2026-02-27T12:00:00+09:00', '+0900は+09:00に正規化して保存');
+  assert.equal(savedPscube.find(e => e.day === '2024-02-29').name, null, '削除のnullを保持');
+
+  // 2) 非実在日・非実在日時・時差なし・範囲外時差・不正店舗コード・空文字/欠損nameは拒否。
+  const invalidPscube = [
+    {store: 'c740601', rate: '20', day: '2026-02-30', name: '非実在日', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-29', name: '平年2/29', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '0000-01-01', name: '0000年', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '非実在日時', updated_at: '2026-02-30T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '時差なし', updated_at: '2026-02-27T12:00:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '時差範囲外', updated_at: '2026-02-27T12:00:00+25:00'},
+    {store: 'nagamachiminami', rate: '20', day: '2026-02-28', name: 'P店舗コード不正', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c', rate: '20', day: '2026-02-28', name: '数字なし', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', updated_at: '2026-02-27T12:00:00+09:00'},
+  ];
+  for (const bad of invalidPscube) {
+    assert.match(d.post({file: 'pscube-events', events: [bad]}).error, /形式が不正/, JSON.stringify(bad));
+  }
+  // メルヘン側でも 2026-02-30 や非実在日時・時差範囲外は拒否。
+  for (const bad of [
+    ev('2026-02-30', '非実在日', '2026-02-27T12:00:00+09:00'),
+    ev('2026-02-28', '非実在日時', '2026-02-30T12:00:00+09:00'),
+    ev('2026-02-28', '時差範囲外', '2026-02-27T12:00:00+25:00'),
+  ]) {
+    assert.match(d.post({file: 'events', events: [bad]}).error, /形式が不正/, JSON.stringify(bad));
+  }
+
+  // 3) 保存済みファイルに既存の不整合（例：旧版が通した2月30日）があるとき、黙って消さずに元ファイルを保持して通知する。
+  const file = d.files.find(f => f.name === 'pscube-events-shared.json');
+  const legacyInvalid = JSON.stringify({
+    format: 'database-events', version: 1, kind: 'pscube',
+    events: [
+      {store: 'c740601', rate: '20', day: '2026-02-28', name: '既存正常', updated_at: '2026-02-27T12:00:00+09:00'},
+      {store: 'c740601', rate: '20', day: '2026-02-30', name: '既存不整合', updated_at: '2026-02-27T12:00:00+09:00'},
+    ],
+  });
+  file.text = legacyInvalid;
+  const blocked = d.post({file: 'pscube-events', events: [
+    {store: 'c740601', rate: '20', day: '2026-03-01', name: '新規', updated_at: '2026-02-28T12:00:00+09:00'},
+  ]});
+  assert.match(blocked.error, /保存済み/);
+  assert.match(blocked.error, /1件/);
+  assert.match(blocked.error, /2026-02-30/);
+  assert.equal(file.text, legacyInvalid, '既存の不整合ファイルを黙って上書き・削除しない');
+});

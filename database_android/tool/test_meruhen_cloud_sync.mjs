@@ -1009,3 +1009,30 @@ test('台データ0件の一時DBから書き出した見出しを模擬同期�
     await fs.rm(temp, {recursive: true, force: true});
   }
 });
+
+test('メルヘン同期のイベント検査統一：2月30日・時差なし・欠損nameを弾き、+0900を+09:00へ正規化、既存不整合はログ通知（点検12）', () => {
+  const d = drive({history: true}); d.setup();
+  const base = d.files[0], get = () => plain(d.context.vpGet(base, 'meruhen', {}));
+  d.replace(base, viewer([record(537)])); d.sync();
+  const compact = {store: 'saiwaichou', day: '2026-02-28', name: '短縮時差', updated_at: '2026-02-27T12:00:00+0900'};
+  const removed = {store: 'nagamachiminami', day: '2024-02-29', name: null, updated_at: '2026-02-27T12:00:00+09:00'};
+  const bad = [
+    {store: 'saiwaichou', day: '2026-02-30', name: '非実在日', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'saiwaichou', day: '2026-02-28', name: '時差なし', updated_at: '2026-02-27T12:00:00'},
+    {store: 'saiwaichou', day: '2026-02-28', name: '非実在日時', updated_at: '2026-02-30T12:00:00+09:00'},
+    {store: 'saiwaichou', day: '2026-02-28', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'saiwaichou', day: '2026-02-28', name: '制御\n文字', updated_at: '2026-02-27T12:00:00+09:00'},
+  ];
+  const backupFile = d.add('database-backup-android-20260228-120001.json',
+    backup([record(538)], {date_events: [compact, removed, ...bad]}));
+  const rawBefore = backupFile.text;
+  d.sync();
+  const events = get().date_events;
+  assert.deepEqual(events.map(e => [e.store, e.day, e.name, e.updated_at]).sort(), [
+    ['nagamachiminami', '2024-02-29', null, '2026-02-27T12:00:00+09:00'],
+    ['saiwaichou', '2026-02-28', '短縮時差', '2026-02-27T12:00:00+09:00'],
+  ]);
+  assert.equal(backupFile.text, rawBefore, '元のバックアップファイルは書き換えない');
+  assert.ok(d.logs.some(line => line.includes('5件') && line.includes('2026-02-30')),
+    `不整合を黙って捨てずログで通知する: ${JSON.stringify(d.logs)}`);
+});

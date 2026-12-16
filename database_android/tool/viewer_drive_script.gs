@@ -140,14 +140,24 @@ function doPost(e) {
     const file = latestFile(spec.name);
     let current = [];
     if (file) {
+      let savedError = null;
       try {
         const saved = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
-        current = saved && saved.format === 'database-events' && saved.version === 1 && saved.kind === spec.kind
-          ? validEvents(saved.events, spec.kind === 'pscube', Infinity) : null;
+        if (saved && saved.format === 'database-events' && saved.version === 1 && saved.kind === spec.kind && Array.isArray(saved.events)) {
+          current = validEvents(saved.events, spec.kind === 'pscube', Infinity);
+          if (!current) {
+            const detail = inspectInvalidEvents(saved.events, spec.kind === 'pscube');
+            if (detail.count > 0) {
+              savedError = '保存済みのイベントに形式の合わない項目が' + detail.count + '件あるため、元のファイルを保持して送信を止めました（' + detail.sample + '）。';
+            }
+          }
+        } else {
+          current = null;
+        }
       } catch (_) {
         current = null;
       }
-      if (!current) return respond(JSON.stringify({error: '保存済みのイベントを確認できません。元のファイルを保持して送信を止めました。'}));
+      if (!current) return respond(JSON.stringify({error: savedError || '保存済みのイベントを確認できません。元のファイルを保持して送信を止めました。'}));
     }
     const merged = mergeEvents(current, incoming);
     if (merged.events.length > EVENT_STORED_MAX) return respond(JSON.stringify({error: '共有イベントが保存上限に達しました。元のファイルを保持しています。'}));
@@ -346,20 +356,65 @@ function folderBeside(name) {
   return parents && parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
 }
 
-const EVENT_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/;
+const EVENT_TIME = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):?(\d{2}))$/;
+
+function validEventDay(day) {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith('0000-')) return false;
+  const ms = Date.parse(day + 'T00:00:00Z');
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day;
+}
 
 function parseEventTime(value) {
   if (typeof value !== 'string') return null;
   const m = EVENT_TIME.exec(value);
-  if (!m) return null;
-  const frac = (m[2] || '').slice(0, 6).padEnd(6, '0');
-  const zone = m[3] === 'Z' ? 'Z' : m[3].replace(/^([+-]\d{2}):?(\d{2})$/, '$1:$2');
-  const ms = Date.parse(m[1] + '.' + frac.slice(0, 3) + zone);
-  return Number.isFinite(ms) ? { ms: ms, us: Number(frac.slice(3, 6)) } : null;
+  if (!m || !validEventDay(m[1])) return null;
+  const hh = Number(m[2]), mm = Number(m[3]), ss = Number(m[4]);
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  let zone = 'Z';
+  if (m[6] !== 'Z') {
+    const oh = Number(m[8]), om = Number(m[9]);
+    if (oh > 23 || om > 59) return null;
+    zone = m[7] + m[8] + ':' + m[9];
+  }
+  const frac = (m[5] || '').slice(0, 6).padEnd(6, '0');
+  const head = m[1] + 'T' + m[2] + ':' + m[3] + ':' + m[4];
+  const ms = Date.parse(head + '.' + frac.slice(0, 3) + zone);
+  const normalized = head + (m[5] ? '.' + m[5] : '') + zone;
+  return Number.isFinite(ms) ? { ms: ms, us: Number(frac.slice(3, 6)), normalized: normalized } : null;
 }
 
 function compareEventTime(a, b) {
   return a.ms !== b.ms ? a.ms - b.ms : a.us - b.us;
+}
+
+function normalizeEventItem(e, pscube) {
+  if (!e || typeof e !== 'object') return null;
+  const storePattern = pscube ? /^c\d{1,39}$/ : /^[a-z0-9]{1,40}$/;
+  if (typeof e.store !== 'string' || !storePattern.test(e.store)) return null;
+  if (!validEventDay(e.day)) return null;
+  const parsedAt = parseEventTime(e.updated_at);
+  if (!parsedAt) return null;
+  if (pscube && (typeof e.rate !== 'string' || !/^\d+(\.\d+)?$/.test(e.rate))) return null;
+  const name = e.name === null ? null : typeof e.name === 'string' ? e.name.trim() : undefined;
+  // 文字数は PC（Python の len）と同じく1字ずつ数える（🌈 なども1字。2026-11-22、Codexの点検 #12）。
+  if (name === undefined || (name !== null && (!name || [...name].length > 60 || /[\u0000-\u001f\u007f]/.test(name)))) return null;
+  const event = { store: e.store, day: e.day, name: name, updated_at: parsedAt.normalized };
+  if (pscube) event.rate = e.rate;
+  return event;
+}
+
+function inspectInvalidEvents(events, pscube) {
+  let count = 0, sample = '';
+  for (const e of events) {
+    if (normalizeEventItem(e, pscube)) continue;
+    count++;
+    if (!sample) {
+      sample = e && typeof e === 'object'
+        ? [e.store, e.day, e.updated_at].filter(v => v != null && v !== '').map(String).join(' / ').slice(0, 80) || '項目不正'
+        : '項目不正';
+    }
+  }
+  return { count: count, sample: sample };
 }
 
 // 入力時刻のあるイベントだけを受け付ける（各端末の date_events と同じ形）。1つでも不正なら null。
@@ -367,16 +422,8 @@ function validEvents(events, pscube, max = EVENT_MAX) {
   if (!Array.isArray(events) || events.length > max) return null;
   const result = [];
   for (const e of events) {
-    if (!e || typeof e !== 'object') return null;
-    if (typeof e.store !== 'string' || !/^[a-z0-9]{1,40}$/.test(e.store)) return null;
-    if (typeof e.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(e.day)) return null;
-    if (!parseEventTime(e.updated_at)) return null;
-    if (pscube && (typeof e.rate !== 'string' || !/^\d+(\.\d+)?$/.test(e.rate))) return null;
-    const name = e.name === null ? null : typeof e.name === 'string' ? e.name.trim() : undefined;
-    // 文字数は PC（Python の len）と同じく1字ずつ数える（🌈 なども1字。2026-11-22、Codexの点検 #12）。
-    if (name === undefined || (name !== null && (!name || [...name].length > 60 || /[\u0000-\u001f\u007f]/.test(name)))) return null;
-    const event = { store: e.store, day: e.day, name: name, updated_at: e.updated_at };
-    if (pscube) event.rate = e.rate;
+    const event = normalizeEventItem(e, pscube);
+    if (!event) return null;
     result.push(event);
   }
   return result;

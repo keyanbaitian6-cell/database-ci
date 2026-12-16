@@ -2482,3 +2482,35 @@
 | iPhone 実機 | 未確認 | 実機・実 Google には触れていない |
 - **配信の照合**：Pages の実行は閲覧ページ [49851800647](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/49851800647)・共有カレンダー [49851815270](https://github.com/keyanbaitian6-cell/database-share/actions/runs/49851815270) とも成功。公開URLの `database-viewer/viewer_parts.mjs`・`database-share/viewer_parts.mjs?v=1c5f4cc8db43`・`database-share/sw.js` は HTTP 200 で、ゲートの公開物と SHA-256 が一致（改行を除いて比べた）。
 - **未確認・次の手順**：iPhone で閲覧ページを開き直し、「更新・差枚の取得状況」の B2・B4 が一致のままかを見る（利用者）。Claude の残りは 15（半角カナ。Codex の B のあと）。
+
+### 2026-12-17 Gemini（クラウド）：Codex 点検の 12（Google と閲覧ページで共有イベントの受理条件を統一・既存不整合を黙って消さず通知）
+
+- **依頼**：利用者「12やって」（Codex の点検22件 `../outputs/codex-review-20261217/報告.md` の項目 12）。作業前に正本 `imakurudev-eng/database`（`9533484`）と `keyanbaitian6-cell/database-ci`（`d11d054`）の両 `main` を取得し、新しい `database-ci/main` を基準に独立ワークツリーで実施した。Codex の未コミット差分（`data.mjs` 579〜592行・`meruhen_cloud_sync.gs` 1556行付近）および先の `cloud/20261217-review-16-14`（`viewer_drive_script.gs` 234〜242・321行）とは変更箇所が分離しているため競合しない。担当外ファイル（`site777_*`・`forward_validation.py`・`browser_import.py`・`viewer_main.dart`・`web/index.html`・`storage_report.mjs` 等）は一切未接触。
+- **ブランチ名**：`cloud/20261217-review-12`（`imakurudev-eng/database` へ push。`main` への push・PR 作成なし）
+- **基準コミット**：`d11d054cb38f7b148f6f62ababd19543b4483b77`（`database-ci/main`。正本 `origin/main` `9533484` を包含：左0・右10）
+- **変更ファイル（8ファイル＋本記録）と方針**：
+  - **統一した受理条件（4点）**：
+    1. **実在する日付**：`YYYY-MM-DD` かつ `0000-` 不可、`Date` 往復で実在日を確認（`2026-02-30`・平年 `2026-02-29`・`2026-13-40` を拒否、うるう年 `2024-02-29`・`2026-02-28` は許可）。`updated_at` の日付部・時刻（`00-23`/`00-59`/`00-59`）・時差（`00-23`/`00-59`）も同様に検証。
+    2. **`+09:00` の時差の形**：時差必須（時差なし拒否）。短縮表記 `+0900` は `+09:00` の形に正規化して保持・出力（既存の `test_viewer_drive_script.mjs:326` を維持しつつ Dart 側とも整合）。
+    3. **店舗コード**：P’s CUBE（`pscube-events`・`web/pscube/data.mjs`・`viewer_bridge.mjs`）は `/^c\d{1,39}$/` に統一。メルヘンは `meruhen_cloud_sync.gs` が `MERUHEN_STORES`、`viewer_drive_script.gs` の `events` は既存5,002件上限試験と互換の `/^[a-z0-9]{1,40}$/` を維持。
+    4. **削除の `null`**：共有イベントの削除は明示的な `name === null` のみ（`name` 欠損 `undefined`・空文字・空白のみ・制御文字 `[\u0000-\u001f\u007f]`・60文字超を拒否）。`data.mjs` の `validateData`／`cleanEventName` は既存バックアップ互換（`'' -> null`）を保ちつつ `name` 欠損を拒否。
+  - **既存の不整合を黙って消さず、通知する仕組み**：
+    - `database_android/tool/viewer_drive_script.gs`：保存済み共有ファイルに既存の不整合（例：`2026-02-30`）があるとき、元ファイルを一切書き換えずに保持し、不整合件数と先頭例を含むエラー応答で通知する。
+    - `database_android/tool/meruhen_cloud_sync.gs`：`meruhenValidDateEvent` に `meruhenValidDay`・`meruhenEventTime`（時差必須＋`+09:00` 正規化）・`name === null`・制御文字検査を適用。不整合なイベントを除外するときは元バックアップを保持したまま `console.log` にファイル名・件数・先頭例を通知する。
+    - `database_android/web/pscube/data.mjs`：`pscubeEventTime`・`normalizeEventTime`・`eventScope`・`validateDateEvents` を更新し、共有ファイル用の `partitionSharedDateEvents(raw)` を追加。
+    - `database_android/web/pscube/viewer_bridge.mjs`：`mergeShared` で `partitionSharedDateEvents` を使い、1件の不整合で正常な他イベント一式が取り込めなくなる不具合を解消。既存の不整合は黙って消さずに `console.warn`・`localStorage`・画面上部の閉じるボタン付き通知バナー（`data-role="pscube-shared-events-notice"`）・`bridge.sharedEventsNotice()` で通知し、不整合0件の共有ファイルを読んだら通知を解除する。
+    - `database_android/tool/pscube_cloud_sync.gs`：`node database_android/tool/build_pscube_cloud_sync.mjs` で生成元 `data.mjs` のイベント検証変更を同期（`test_pscube_cloud_sync.mjs:232` 一致維持）。
+  - **再発防止試験**：`database_android/tool/test_viewer_drive_script.mjs`・`database_android/tool/test_meruhen_cloud_sync.mjs`・`database_android/tool/test_pscube_data.mjs` に実在日・`+0900`→`+09:00` 正規化・店舗コード・削除 `null`・既存不整合の保持と通知（および正常イベント一式の取り込み維持）を追加。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| Google スクリプト2本＋生成物整合（`viewer_drive_script.gs`・`meruhen_cloud_sync.gs`・`pscube_cloud_sync.gs`）と閲覧ページ（`data.mjs`・`viewer_bridge.mjs`）の受理条件統一・既存不整合通知 | 済 | `build_daily_learning.mjs --check`・`build_event_candidates.mjs --check`・`build_event_history_share.mjs --check` OK、`node --test` 関連9本（`test_viewer_drive_script`・`test_viewer_drive_script_readonly`・`test_meruhen_cloud_sync`・`test_pscube_data`・`test_pscube_cloud_sync`・`test_site777_import`・`test_viewer_parts`・`test_release_info`・`test_pscube_sync`）**198/198 PASS** |
+| PC 全試験（`selenium` 依存・WebView2 含む）・Flutter 全試験・Playwright 実ブラウザ画面試験・全体ゲート（`check_before_build.sh`） | 未確認 | 変更対象の JS・GAS 単体試験のみ実行。PC 側で `main` 取り込み後に全体ゲートで確認する |
+| Google スクリプト貼り替え・Web 公開・実機（iPhone）確認 | 未実施・未確認 | Google スクリプトは自分で貼り替えていない。Web 公開・APK 更新なし |
+
+- **配布・反映が必要な項目（取り込み後の手順）**：
+  - **Google スクリプト（利用者の貼り替えが必要、`GOOGLE_SCRIPTS.md` 手順。`viewer_drive_script.gs` は既存デプロイを新バージョン更新、同期スクリプトは設定行を引き継いで保存）**：
+    - `database_android/tool/viewer_drive_script.gs`（本ブランチ単体の改行そろえ SHA-256 先頭12文字：`8cc30fb66b5d`。`cloud/20261217-review-16-14` と両方マージしたあとの最終版で貼り替える）
+    - `database_android/tool/meruhen_cloud_sync.gs`（本ブランチ単体：`417aaad5fb1c`。Codex の 01・02 と両方マージしたあとの最終版で貼り替える）
+    - `database_android/tool/pscube_cloud_sync.gs`（本ブランチ単体：`c2608b29e16a`。Codex の 01・02 と両方マージしたあとの最終版で貼り替える）
+  - **閲覧ページ（`database-viewer`）**：`web/pscube/data.mjs`・`web/pscube/viewer_bridge.mjs` を変更したため、取り込み・全体ゲート後に再公開が必要。共有カレンダー・PC アプリ・Android APK は今回未変更。
