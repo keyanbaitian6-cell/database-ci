@@ -174,6 +174,57 @@ test('確定はその日の23:30以降。確定前の台だけ、あとで取っ
   }
 });
 
+function site777HistoryMergers() {
+  const context = vm.createContext({});
+  vm.runInContext(readFileSync(new URL('./pscube_cloud_sync.gs', import.meta.url), 'utf8'), context, {timeout: 5000});
+  context.vhSync = (_folder, _base, _props, adapter) => adapter;
+  const history = context.vhPscube({}, {}, {}, 0);
+  return [
+    ['閲覧', mergeData],
+    ['Google履歴方式のPC入力', (old, fresh) => plain(history.merge({data: old}, fresh, {kind: 'pc'}).data)],
+  ];
+}
+
+function site777Capture(time, patch = {}, machine) {
+  const doc = fixture();
+  doc.records = [doc.records[0]];
+  Object.assign(doc.records[0], {source_captured_at: `2026-11-06T${time}+09:00`}, patch);
+  if (machine) doc.machines[0].machine = doc.records[0].machine = machine;
+  return validateData(doc);
+}
+
+test('01：回転数が減る・同じ・増える場合も確定後の台を優先し、再取込で戻さない', () => {
+  const early = site777Capture('23:29:59');
+  for (const [label, merge] of site777HistoryMergers()) {
+    for (const machine of [undefined, '別の機種表記']) {
+      for (const games of [2800, 3000, 3100]) {
+        const final = site777Capture('23:30:00', {games, source_sha256: 'b'.repeat(64)}, machine);
+        const detail = `${label}・${machine ?? '同じ機種表記'}・${games}G`;
+        const merged = merge(early, final);
+        assert.deepEqual(merged.records, final.records, detail);
+        const later = site777Capture('23:45:00', {games: 4000}, machine);
+        assert.deepEqual(merge(merged, later).records, final.records, detail);
+      }
+    }
+  }
+});
+
+test('02：別画像の旧曲線を移さず、同じ画像の簡略曲線は詳細な点を保持する', () => {
+  const early = site777Capture('23:20:00');
+  const {graph, source_graph: source} = early.records[0];
+  const shortGraph = {...graph, points: [graph.points[0], graph.points.at(-1)]};
+  for (const [label, merge] of site777HistoryMergers()) {
+    for (const image of [source.image_sha256, '9'.repeat(64)]) {
+      const unknown = site777Capture('23:30:00', {graph: null,
+        source_graph: {...source, image_sha256: image, error: 'curve_unknown'}});
+      assert.deepEqual(merge(early, unknown).records, unknown.records, label);
+      const short = site777Capture('23:30:00', {graph: shortGraph, source_graph: {...source, image_sha256: image}});
+      const expected = image === source.image_sha256 ? graph : shortGraph;
+      assert.deepEqual(merge(early, short).records, [{...short.records[0], graph: expected}], label);
+    }
+  }
+});
+
 test('別名のサイトセブン補完(+300)と正規記録(+500)は両順で1台・+500枚に統一し、正規同士の衝突は自動削除しない',()=>{
   // 2026-12-13 点検①：閲覧JS・GAS（pscubeCloudMerge）・共有カレンダー（indexRecords→dayNet）で一貫検証。
   const site=fixture();

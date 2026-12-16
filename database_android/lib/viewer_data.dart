@@ -292,30 +292,36 @@ class ViewerData {
     return {...into, 'date_events': _eventsJson(merged.events)};
   }
 
-  /// 手動読み込みは端末のイベントを引き継ぎ、古い台データを組み立て直さない。
-  ///
   /// PCが閲覧用を店ごとに分けて書き出したうちの1つ（見出し・1店のファイル）は、端末の全履歴の代わりにならない
   /// ので、保存の前に [PartialViewerFile] で止める（2026-11-26 点検①。中身で見分け、旧形式の完全な閲覧用は読む）。
-  static ({String text, ViewerData data}) preparePicked(
-    String incoming,
-    ViewerData? previous, {
-    String? events,
-  }) {
+  static Map<String, dynamic> decodePicked(String incoming) {
     final fresh = _decodeDocument(incoming);
     if (fresh == null) {
       throw const FormatException('databaseのバックアップファイルではありません。');
     }
     final partial = partialViewerFile(fresh);
     if (partial != null) throw PartialViewerFile(partial);
+    return fresh;
+  }
+
+  /// 選んだ台データに端末のイベントを引き継ぐ。競合でやり直すときも、元の選択ファイルに最新イベントを当てる。
+  static ({String text, ViewerData data}) preparePicked(
+    String incoming,
+    ViewerData? previous, {
+    String? events,
+    Map<String, dynamic>? decoded,
+  }) {
+    final fresh = decoded ?? decodePicked(incoming);
     final cachedEvents = _decodeDocument(events);
-    final doc =
-        fresh['format'] == 'pscube-viewer' || previous?.source == 'pscube'
+    final doc = fresh['format'] == 'pscube-viewer'
         ? fresh
         : _withEvents(
             fresh,
-            cachedEvents == null
+            cachedEvents != null
+                ? _events(cachedEvents).values
+                : previous?.source != 'pscube'
                 ? previous?.dateEvents.values ?? const <DateEvent>[]
-                : _events(cachedEvents).values,
+                : const <DateEvent>[],
           );
     return (
       text: identical(doc, fresh) ? incoming : jsonEncode(doc),

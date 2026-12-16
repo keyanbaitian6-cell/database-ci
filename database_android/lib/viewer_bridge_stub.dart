@@ -1,7 +1,8 @@
 /// Web以外で使う、何もしない版（テスト用）。
 Future<String?> pickBackup() async => null;
 
-String? pickedBackupEvents() => null;
+Future<({String? events, String? rev})> loadViewerEventMetadata() async =>
+    (events: null, rev: null);
 
 Future<String?> backupFromUrl(String url) async => null;
 
@@ -27,7 +28,7 @@ Future<String?> loadViewerSummary() async => null;
 
 Future<String?> loadRainbowMarks() async => null;
 
-Future<void> saveRainbowMarks(String text) async {}
+Future<bool> saveRainbowMarksIf(String text, String? expected) async => true;
 
 Future<List<String>> viewerStorageLines() async => const [];
 

@@ -473,6 +473,12 @@ def _merge(old: dict | None, fresh: dict) -> dict:
     if fresh.get('source_site') == 'site777' and old.get('source_site') == 'anaslo':
         return fresh  # サイトセブンはアナスロの補完を置き換える（2026-11-07、import_backup の説明を参照）。
     if site777_supersedes(old, fresh):
+        # 画像とゼロ線が一致する簡略曲線だけ、既存の詳しい点列を保つ。不明の曲線は不明のままにする。
+        old_graph, graph = old.get('graph'), fresh.get('graph')
+        if (old_graph and graph
+                and old['source_graph']['image_sha256'] == fresh['source_graph']['image_sha256']
+                and old_graph['zero_y'] == graph['zero_y'] and len(old_graph['points']) > len(graph['points'])):
+            return {**fresh, 'graph': old_graph}
         return fresh  # 確定前のサイトセブンの台は、あとで取ったサイトセブンの台で置き換える（2026-11-08）。
     if fresh.get('source_site') == 'site777':
         # サイトセブンは既存の出典・数値・グラフを補完で上書きしない。ただし、同じ表・同じグラフ画像から

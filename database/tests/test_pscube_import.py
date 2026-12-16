@@ -38,6 +38,47 @@ class PscubeImportTests(unittest.TestCase):
                 'detail_url': ROOT_URL + f'cgi-bin/nc-v06-001.php?cd_dai={rack}#{day.replace("-", "")}',
                 'graph': {'kind': 'overview', 'zero_y': 10, 'points': [[0, 10], [1, 8]]}}
 
+    def test_site777_final_import_replaces_provisional_rack_with_matching_graph_source(self):
+        fixture = Path(__file__).resolve().parents[2] / 'database_android/test/fixtures/site777_backup.json'
+
+        def capture(time, games, alias, curve):
+            doc = json.loads(fixture.read_text(encoding='utf-8'))
+            row = doc['records'][0]
+            doc['records'] = [row]
+            row.update(games=games, source_captured_at=f'2026-11-06T{time}+09:00')
+            if alias:
+                doc['machines'][0]['machine'] = row['machine'] = '別の機種表記'
+            if curve == 'unknown':
+                row['source_graph'].update(image_sha256='9' * 64, error='curve_unknown')
+                row['graph'] = None
+            elif curve == 'short':
+                points = row['graph']['points']
+                row['graph']['points'] = [points[0], points[-1]]
+            return doc
+
+        backup = Path(self.tmp.name) / 'site777.json'
+
+        def restore(store, doc):
+            backup.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+            store.import_backup(backup)
+            return store.export_payload('backup')['records']
+
+        early = capture('23:29:59', 3000, False, 'full')
+        for alias in (False, True):
+            for games in (2800, 3000, 3100):
+                with self.subTest(alias=alias, games=games):
+                    store = PscubeStore(Path(self.tmp.name) / f'{alias}-{games}.sqlite3')
+                    self.addCleanup(store.close)
+                    restore(store, early)
+                    final = capture('23:30:00', games, alias, 'unknown')
+                    self.assertEqual(restore(store, final), final['records'])
+                    self.assertEqual(restore(store, capture('23:45:00', 4000, alias, 'full')), final['records'])
+
+        restore(self.store, early)
+        short = capture('23:30:00', 3000, False, 'short')
+        expected = {**short['records'][0], 'graph': early['records'][0]['graph']}
+        self.assertEqual(restore(self.store, short), [expected])
+
     def test_capture_window_keeps_page_timers_when_hidden(self):
         # 2026-10-28：見えない窓で時計が抑えられ、全台一覧が6台のまま時間切れになった。起動設定に足す。
         environ = {}

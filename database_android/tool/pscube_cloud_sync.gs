@@ -994,11 +994,20 @@ function mergeData(stored, incoming) {
       }
     } else if (r.source_site === 'site777') {
       const blocked = [...occupants.values()].some(oldRec => oldRec.source_site !== 'anaslo' && !site777Supersedes(oldRec, r));
-      if (!blocked && occupants.size) {
-        for (const oldKey of [...occupants.keys()]) {
-          occupants.delete(oldKey);
+      if (!blocked) {
+        const prior = occupants.get(key);
+        // 画像とゼロ線が一致する簡略曲線だけ、既存の詳しい点列を保つ。不明の曲線は不明のままにする。
+        const keepGraph = prior?.source_site === 'site777' && prior.graph && r.graph &&
+          prior.source_graph.image_sha256 === r.source_graph.image_sha256 &&
+          prior.graph.zero_y === r.graph.zero_y && prior.graph.points.length > r.graph.points.length;
+        for (const oldKey of occupants.keys()) {
           if (oldKey !== key) records.delete(oldKey);
         }
+        occupants.clear();
+        const saved = keepGraph ? {...r, graph: prior.graph} : r;
+        records.set(key, saved);
+        occupants.set(key, saved);
+        continue;
       }
     }
     const previous = records.get(key);
@@ -1840,6 +1849,8 @@ function vhPscube(folder, base, props, startedAt) {
         const previous = new Map(old.data.records.map(r => [recordKey(r), r]));
         fresh = {...fresh, records: fresh.records.map(r => {
           const prior = previous.get(recordKey(r));
+          // サイトセブンの曲線は画像の出典も照合する共通の統合処理に任せる。
+          if (prior?.source_site === 'site777' || r.source_site === 'site777') return r;
           const same = prior && ['bb', 'rb', 'at_art', 'games', 'my'].every(k => prior[k] === r[k]);
           // 新旧ともグラフなしならkindも両方undefinedになる。点列のある原本だけを保護する。
           const previousPoints = prior?.graph?.points;

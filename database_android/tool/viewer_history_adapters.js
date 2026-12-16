@@ -222,6 +222,8 @@ function vhPscube(folder, base, props, startedAt) {
         const previous = new Map(old.data.records.map(r => [recordKey(r), r]));
         fresh = {...fresh, records: fresh.records.map(r => {
           const prior = previous.get(recordKey(r));
+          // サイトセブンの曲線は画像の出典も照合する共通の統合処理に任せる。
+          if (prior?.source_site === 'site777' || r.source_site === 'site777') return r;
           const same = prior && ['bb', 'rb', 'at_art', 'games', 'my'].every(k => prior[k] === r[k]);
           // 新旧ともグラフなしならkindも両方undefinedになる。点列のある原本だけを保護する。
           const previousPoints = prior?.graph?.points;
