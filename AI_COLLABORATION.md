@@ -2429,3 +2429,22 @@
 - 共通の決まり：AGENTS.md のとおり、自分の変えたファイルだけをコミットする。試験は弱めない。不具合ごとに再発を捕まえる試験を足す。対象サイトに接続しない。`outcomes`・`decisions` を開かない。Google スクリプトを変えたら、利用者の貼り替えが要ることを報告に書く（貼り替えは利用者が頼んだときだけ）。表示が変わるときは、閲覧ページ・共有カレンダーの公開が要るかを書く。
 - Gemini の分は `cloud/…` ブランチで渡し、PC の Claude が取り込んで全体ゲート・送信・公開をする（AGENTS.md の手順）。Codex は手元で作業する。全体ゲートで ALL PASSED になってから `tools/push_ci.py` で送る。
 - 次の手順：Claude は 03・04 から始める（完了の条件を利用者に見せてから）。
+
+### 2026-12-17 Claude（Opus 5.5）：CI 49489563426 の失敗（`test_viewer_drive_hold_browser`）の直し・閲覧ページの再公開
+
+- **依頼**：利用者「今直せる？」（12/15 の CI の失敗を受けて）。基準は `9533484`（`database-ci` の main `5fb28c6`、正本の main を含む）。
+- **原因1（試験の待ち方）**：`test_viewer_drive_hold_browser.mjs` の手動更新の場面が「B2（scores）が数えられ、何も動いていない」まで待っていた。今は B2 のあとに B3〜B5 が続くので、B2 と B3 の間のすき間で抜けてしまい、B4（`nextday`）の実行中に `running` を照合して落ちた。`phaseStarted` がロックを取るようになって、区切りの間が少し伸びたことも効いている。→ 最後の B5（`variety`）の回数が増えるまで待つ形にした。2タブの場面も、両タブの B5（2回）まで待つようにした（試験を流して、2回数えられることを確かめた）。
+- **原因2（本体の不具合、`web/storage_report.mjs`）**：上を直して繰り返したところ、3回に1回、2タブの場面で `drive_halt`（6時間止める印）が付いた。`phaseStarted` は「ロックの一覧を取る → 記録を読む」の順に動く。その間に別のタブが新しい区切りを始める（ロックを取って記録を書く）と、その実行は一覧に無く記録にだけあるため、途中で終わったと数えていた。実際の iPhone でも、2タブで開くと自動更新が6時間止まることがありえた。→ 一覧を取り始めた時刻より後に始まった実行は、数えないようにした（Web Locks の無いブラウザーでは今までどおり数える）。単体試験に、この順序を再現する場面を足した。直す前は落ち、直したあとは合格する。
+- **原因3（試験の待ち方）**：直したあとの全体ゲートで、`test_viewer_refresh_lifecycle_browser.mjs:506` が1回落ちた。共有イベントが画面に出た時点で読んだ🌈の保存が、まだ null だった（取り込みはイベント→🌈の順）。→ 🌈の保存がそろうまで待ってから読むようにした。
+- **試験**：`test_viewer_storage_report` 19件合格（新しい1件を含む）。作り直した閲覧ページで `test_viewer_drive_hold_browser` を6回、6回とも合格。全体ゲート（`/c/w/cbw-viewer-20261217`）は、PC 1,649・UTC 31・Flutter 978・analyze OK・閲覧ページと共有ページの stage OK・JS 110/111 で、落ちたのは上の原因3の1件だけ。試験ファイルだけを直し（落ちた項目だけの流し直し）、同じ閲覧ページで4回流して4回とも合格。
+- **コミット**：`77afc50`（`web/storage_report.mjs`・`tool/test_viewer_storage_report.mjs`・`tool/test_viewer_drive_hold_browser.mjs`・`tool/test_viewer_refresh_lifecycle_browser.mjs`）。
+- **閲覧ページの再公開**：`database-viewer` [`c6b91c9`](https://github.com/keyanbaitian6-cell/database-viewer/commit/c6b91c9)（source `77afc50`）。中身の差は `storage_report.mjs` の1ファイルだけ（ゲートの `viewer` 段と `diff -r` で同じ）。Pages [49842333763](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/49842333763) は成功し、公開URLの `storage_report.mjs` は 200 で SHA-256 が一致した。GAS・共有カレンダーは変えていない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| CI の失敗の原因 | 済 | 上の原因1〜3（2と3は直す途中で見つけた） |
+| 2タブで6時間止める誤りの直し | 済 | 単体試験の新しい場面が、直す前は落ち直したあとは合格。画面試験は6回とも合格 |
+| 全体ゲート | 済（1件失敗 → 試験の直し → 4回とも合格） | `/c/w/cbw-viewer-20261217` |
+| 閲覧ページの再公開 | 済 | `c6b91c9`、Pages 成功、配信の SHA-256 一致 |
+| 送信と CI | この下に追記 | `python tools/push_ci.py` |
+| iPhone 実機 | 未確認 | 実機・実 Google には触れていない |
