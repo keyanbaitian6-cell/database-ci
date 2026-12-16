@@ -498,7 +498,11 @@ try {
     await page.getByText('Googleドライブの内容は変わっていません', {exact: false}).first().waitFor({timeout: 30000});
     await waitForDiag(page, d => (d?.phases?.drive?.count ?? 0) >= 2 && !d.running);
     await page.getByText('更新なし時の共有イベント', {exact: false}).first().waitFor({timeout: 15000});
-    const stUnchanged = await readStorage(page);
+    // 共有の取り込みはイベント→🌈の順で、イベントが画面に出た時点では🌈の保存がまだのことがある（2026-12-17、全体ゲートで
+    // 🌈の保存が null のまま読んで落ちた）。🌈の保存がそろうまで待ってから読む。
+    const sharedRack102 = st => { try { return JSON.parse(st.marks).some(m => m.rack === 102 && m.on === true); } catch { return false; } };
+    let stUnchanged = await readStorage(page);
+    for (let i = 0; i < 75 && !sharedRack102(stUnchanged); i++) { await page.waitForTimeout(200); stUnchanged = await readStorage(page); }
     assert.equal(stUnchanged.diag.check ?? null, null, '更新なしではB0〜B5を実行しない');
     assert.equal(stUnchanged.diag.variety ?? null, null, '更新なしではB5を実行しない');
     assert.equal(stUnchanged.bodyId, 'initial-body-id-001', '更新なしの共有イベント反映で本体IDを保つ');

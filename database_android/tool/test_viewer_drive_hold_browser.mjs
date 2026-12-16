@@ -87,7 +87,7 @@ try {
     await page.getByText(NOTICE, {exact: false}).waitFor({timeout: 30000});
     assert.equal(await settle(page, requests), 0, '開き直しても自動更新を呼ばない');
     // 手動の更新はいつでも使える。
-    const scoresBefore = (await diag()).phases.scores?.count ?? 0;
+    const varietyBefore = (await diag()).phases.variety?.count ?? 0;
     await page.getByRole('button', {name: 'Googleドライブの最新を読み込む'}).click();
     await updated(page).waitFor({timeout: 60000});
     assert.ok(requests.some(url => url.includes('check=1')), '手動の更新は通信する');
@@ -96,7 +96,10 @@ try {
     // 照合は B0→B1→B2 の順に1つずつ動き、区切りと区切りの間は running が null になる（2026-11-22、CI run 45030818108 で
     // B0 と B1 の間の null を「終わった」と読み、直後に B1 の calendar が始まって落ちた）。最後の B2（scores）の回数が
     // 増え、かつ何も動いていないところまで待つ（B2 は日別キャッシュが無くても区切りを数える。index.html の dayCheck）。
-    const settled = d => d.running === null && (d.phases.scores?.count ?? 0) > scoresBefore;
+    // 2026-12-17：B2 のあとに B3（trend）・B4（nextday）・B5（variety）が続くので、B2 で待つと B2 と B3 の間の null で抜け、
+    // 直後に始まった B4 を見て落ちた（CI run 49489563426。phaseStarted がロックを取るため区切りの間が少し伸びた）。
+    // 最後の B5（variety）の回数が増え、かつ何も動いていないところまで待つ。
+    const settled = d => d.running === null && (d.phases.variety?.count ?? 0) > varietyBefore;
     for (let i = 0; i < 160 && !settled(await diag()); i++) await page.waitForTimeout(250);
     const done = await diag();
     assert.equal(done.drive_halt, undefined, '手動の更新が最後まで終わったら印を消す');
@@ -191,9 +194,11 @@ try {
     // タブAの応答を返して両方完了させる。
     releaseFirstCheck();
     await updated(pageA).waitFor({timeout: 60000});
-    for (let i = 0; i < 120; i++) {
+    // drive のあとも B0〜B5 が続くので、両タブの最後の B5（variety）が数えられるまで待つ（2026-12-17、上の場面と同じすき間）。
+    for (let i = 0; i < 160; i++) {
       const d = await diagOf(pageA);
-      if (d && d.running === null && (d.phases?.drive?.count ?? 0) >= 2 && Object.keys(d.runs || {}).length === 0) break;
+      if (d && d.running === null && (d.phases?.drive?.count ?? 0) >= 2 && (d.phases?.variety?.count ?? 0) >= 2
+        && Object.keys(d.runs || {}).length === 0) break;
       await pageA.waitForTimeout(200);
     }
     const done = await diagOf(pageA);

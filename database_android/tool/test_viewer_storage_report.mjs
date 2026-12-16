@@ -406,6 +406,25 @@ test('同じ版の2つのタブ：別のタブを開いても進行中の更新�
   assert.equal(locks.count(), 0, '終わった実行のロックは手放す');
 });
 
+test('ロックの一覧を取ったあとに別のタブが始めた更新は、途中に数えない（2026-12-17）', async () => {
+  const storage = memoryStorage(), locks = fakeLocks();
+  const A = {storage, page: 'tab-A', view: 'meruhen'}, B = {storage, page: 'tab-B', view: 'meruhen'};
+  // Bがロックの一覧を取った直後（記録を読む前）に、Aが更新を始める（ロックを取ってから記録を書く）。
+  const lagging = {
+    request: (...args) => locks.as('tab-B').request(...args),
+    async query() {
+      const snapshot = await locks.as('tab-B').query();
+      await phaseStarted('drive', {...A, locks: locks.as('tab-A'), now: at('2026-12-15T00:00:11Z')});
+      return snapshot;
+    },
+  };
+  await phaseStarted('open', {...B, locks: lagging, now: at('2026-12-15T00:00:10Z')});
+  const log = JSON.parse(storage.getItem(DIAG_KEY));
+  assert.equal(log.phases.drive?.unfinished ?? 0, 0, '始まったばかりの別タブの更新を途中に数えない');
+  assert.equal(log.drive_halt, undefined, '自動更新を止めない');
+  assert.deepEqual(Object.values(log.runs).map(r => `${r.page}:${r.phase}`).sort(), ['tab-A:drive', 'tab-B:open']);
+});
+
 test('メルヘン版とP’s CUBE版を両方開く：互いの進行中の更新を途中に数えない（2026-12-15）', async () => {
   const storage = memoryStorage(), locks = fakeLocks();
   const M = {storage, page: 'tab-M', view: 'meruhen'}, P = {storage, page: 'tab-P', view: 'pscube'};
