@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:database_android/models.dart';
+import 'package:database_android/variety_idle.dart';
 import 'package:database_android/variety_pages_check.dart';
 import 'package:database_android/viewer_data.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -246,5 +247,66 @@ void main() {
     expect(mondayOf('2026-12-05'), '2026-11-30');
     expect(mondayOf('2026-11-30'), '2026-11-30');
     expect(minusDays('2026-12-05', 36), '2026-10-30');
+  });
+
+  test('入替・低稼働の最小集計（180日連続・店の欠日・欠台・機種変更・しきい値境界）が全件計算と全日一致（点検14）', () {
+    const store = 'saiwaichou';
+    final byDay = <String, List<Map<String, dynamic>>>{};
+    for (var i = 0; i < 180; i++) {
+      // 店の記録自体が無い日（サイト落ち等）：期間に含まれ、連続は切れない。
+      if (i == 40 || i == 41 || i == 120) continue;
+      final day = shiftedDay(i);
+      final rows = <Map<String, dynamic>>[];
+      Map<String, dynamic> rec(String machine, int rack, int games) => {
+        'store': store,
+        'day': day,
+        'machine': machine,
+        'rack': rack,
+        'games': games,
+        'bb': 1,
+        'rb': 0,
+      };
+      // 1) 180日間ずっと500G未満で最大回転数が途中の日（i==77 で 499G）に出る台。
+      rows.add(rec('長期低稼働A', 801, i == 77 ? 499 : 100 + (i % 7) * 50));
+      // 2) 店の記録がある日に1日だけ欠台（i==90）し、そこで連続が切れる台。
+      if (i != 90) {
+        rows.add(rec('欠台テストB', 802, 200 + (i % 5) * 40));
+      }
+      // 3) 同じ台番号で途中（i>=100）から機種が入れ替わり、別機種と混ざらない台。
+      rows.add(rec(i < 100 ? '入替前C' : '入替後C', 803, 300));
+      // 4) しきい値境界（i==60 でちょうど 500G、i==110 でちょうど 1000G）。
+      final g4 = i == 60
+          ? 500
+          : i == 110
+          ? 1000
+          : 450;
+      rows.add(rec('境界テストD', 804, g4));
+      byDay[day] = rows;
+    }
+    final data = parsedWithMarks(byDay);
+    final result = run(data, byDay, byDay.keys, store);
+    expect(result['mismatched'], 0, reason: '${result['examples']}');
+    expect(result['status'], 'match');
+
+    // 最終日の全件計算結果とも直接照合する（長期連続・欠台リセット・機種変更・境界）。
+    final lastDay = shiftedDay(179);
+    final full500 = idleVarietyRacks(
+      data.records,
+      store,
+      lastDay,
+      minDays: idleDayChoices.first,
+      gamesLimit: 500,
+    );
+    final byRack = {for (final x in full500) x.latest.rack: x};
+    expect(byRack[801]!.spanDays, 180);
+    expect(byRack[801]!.days.length, 177, reason: '店欠日3日を除いた記録件数');
+    expect(byRack[801]!.maxGames, 499);
+    expect(byRack[802]!.from, shiftedDay(91), reason: '欠台の翌日から再開');
+    expect(byRack[803]!.from, shiftedDay(100), reason: '機種変更の日から再開');
+    expect(byRack[804]!.from, shiftedDay(111), reason: '1000Gの翌日から再開');
+    expect(
+      idleTexts(full500),
+      idleSummaryTexts([for (final x in full500) IdleRackSummary.fromRack(x)]),
+    );
   });
 }

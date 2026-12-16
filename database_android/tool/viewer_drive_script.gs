@@ -236,7 +236,9 @@ function postRainbow(marks) {
     let changed = 0;
     for (const m of incoming) {
       const old = marksByKey[markKey(m)];
-      if (old && Date.parse(m.updated_at) < Date.parse(old.updated_at)) continue;
+      const newAt = parseEventTime(m.updated_at);
+      const oldAt = old ? parseEventTime(old.updated_at) : null;
+      if (old && oldAt && (!newAt || compareEventTime(newAt, oldAt) < 0)) continue;
       if (old && old.on === m.on && old.updated_at === m.updated_at) continue;
       marksByKey[markKey(m)] = m;
       changed++;
@@ -318,7 +320,7 @@ function validMarks(marks, max = RAINBOW_MAX) {
     if (typeof m.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(m.day)) return null;
     if (typeof m.rack !== 'number' || !Number.isInteger(m.rack) || m.rack < 1 || m.rack > 99999) return null;
     if (typeof m.on !== 'boolean') return null;
-    if (typeof m.updated_at !== 'string' || !EVENT_TIME.test(m.updated_at) || isNaN(Date.parse(m.updated_at))) return null;
+    if (!parseEventTime(m.updated_at)) return null;
     result.push({ store: m.store, day: m.day, rack: m.rack, on: m.on, updated_at: m.updated_at });
   }
   return result;

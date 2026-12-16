@@ -172,6 +172,43 @@ class RainbowTests(unittest.TestCase):
         self.db.save([dict(row(661), games=3600)])
         self.assertIs(self.payload(661)['rainbow'], True)
 
+    def test_rainbow_submillisecond_order_and_exact_tie_rule(self):
+        """点検16：同じミリ秒内の🌈付け外しは小数6桁で比べ、小数6桁まで同じ時刻なら後から来た方を採用する。"""
+        from core import SHARED_RAINBOW_NAME, _newer_rainbow, pull_shared_rainbow
+        off_new = {'rainbow_at': '2026-11-26T00:00:00.123900Z'}
+        on_old = {'rainbow': True, 'rainbow_at': '2026-11-26T00:00:00.123100Z'}
+        on_old_jst = {'rainbow': True, 'rainbow_at': '2026-11-26T09:00:00.123100+09:00'}
+        # 解除（.123900Z）のあとに古い付与（.123100Z）が届いても解除を保つ。
+        self.assertEqual(_newer_rainbow(off_new, on_old), off_new)
+        # 逆順（古い付与のあとに新しい解除）でも解除になる。
+        self.assertEqual(_newer_rainbow(on_old_jst, {'rainbow': False, 'rainbow_at': '2026-11-26T00:00:00.123900Z'}),
+                         off_new)
+        # 時差表記だけが異なる同一時刻（小数6桁一致）は後から来た方が勝つ。
+        tie_utc_on = {'rainbow': True, 'rainbow_at': '2026-11-26T03:00:00.123456Z'}
+        tie_jst_off = {'rainbow': False, 'rainbow_at': '2026-11-26T12:00:00.123456+09:00'}
+        self.assertEqual(_newer_rainbow(tie_utc_on, tie_jst_off),
+                         {'rainbow_at': '2026-11-26T12:00:00.123456+09:00'})
+        self.assertEqual(_newer_rainbow({'rainbow_at': '2026-11-26T12:00:00.123456+09:00'}, tie_utc_on),
+                         tie_utc_on)
+        # pull_shared_rainbow も同じ規則（同ミリ秒内の古い付与は弾き、小数6桁まで同時刻なら共有側を採用）。
+        folder = self.folder / 'sync_subms'
+        folder.mkdir()
+        write = lambda marks: (folder / SHARED_RAINBOW_NAME).write_text(
+            json.dumps({'format': 'database-rainbow', 'version': 1, 'marks': marks}), encoding='utf-8')
+        mark = lambda on, at: dict(store='nagamachiminami', day='2026-10-10', rack=660, on=on, updated_at=at)
+        self.db.set_rainbow('nagamachiminami', '2026-10-10', 660, False, at='2026-11-26T00:00:00.123900Z')
+        write([mark(True, '2026-11-26T00:00:00.123100Z')])
+        self.assertEqual(pull_shared_rainbow(self.db, folder), 0)
+        self.assertNotIn('rainbow', self.payload(660))
+        write([mark(True, '2026-11-26T09:00:00.123900+09:00')])
+        self.assertEqual(pull_shared_rainbow(self.db, folder), 1)
+        self.assertIs(self.payload(660)['rainbow'], True)
+        self.assertEqual(pull_shared_rainbow(self.db, folder), 0, '同じ時刻・同じ状態は再取り込みしない')
+        # 時差なしの不正時刻は共有印として受け付けない。
+        write([mark(False, '2026-11-26T12:00:00.123999')])
+        self.assertEqual(pull_shared_rainbow(self.db, folder), 0)
+        self.assertIs(self.payload(660)['rainbow'], True)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,8 +15,8 @@ import 'viewer_data.dart';
 /// それぞれが使う記録（2026-12-05 にコードで確かめた範囲）：
 /// - 入替・低稼働（`idleVarietyRacks`）：店の記録のある日を、その日から過去へ、台ごとに回転数が下回る間だけ
 ///   たどる（期間の区切りが無い）。そこで日別キャッシュを古い日から読み、回転数の選択肢ごとに「その日まで
-///   続いている台の記録」だけを持つ（[_runs]）。期間（日数）は並びを絞るだけなので、最短の3日で比べれば
-///   それより長い期間の結果も同じになる。
+///   続いている台の最小集計（先頭日・最新の台・件数・最大回転数）」だけを持つ（[_runs]）。期間（日数）は
+///   並びを絞るだけなので、最短の3日で比べればそれより長い期間の結果も同じになる。
 /// - 🌈の週表（`varietyWeekRacks`、幸町）：機種一覧は店の記録のある最新14日（選んだ日に関係なく全体の最新）、
 ///   台の記録は選んだ日を含む7暦日、点数（`scoreRecord`）はその各日と前30暦日。
 /// - 本日の🌈（`rainbowTodayRows`、幸町）：その日までの店の記録のある最新14日と、その日の記録。
@@ -59,8 +59,8 @@ class VarietyPagesCheck {
   final Map<String, List<String>> _oldSummary = {};
   final Set<String> _seen = {};
 
-  /// 入替・低稼働：回転数の選択肢ごとに、直前の店の記録のある日まで続いている台の記録（古い順）。
-  final Map<int, Map<(String, int), List<SlotRecord>>> _runs = {};
+  /// 入替・低稼働：回転数の選択肢ごとに、直前の店の記録のある日まで続いている台の最小集計（先頭日・最新の台・件数・最大回転数）。
+  final Map<int, Map<(String, int), IdleRackSummary>> _runs = {};
 
   /// 店の記録のある最新14日（数値に異常の無い台がある日だけ。🌈の週表・本日の🌈の機種一覧）。
   final List<List<SlotRecord>> _recent = [];
@@ -120,12 +120,20 @@ class VarietyPagesCheck {
       daySummaryTexts(dayRows, {for (final r in dayRows) r.machine}),
     );
 
-    // 入替・低稼働：回転数の選択肢ごとに、続いている台を1日進める（この日に記録が無い台・回った台は切れる）。
+    // 入替・低稼働：回転数の選択肢ごとに、続いている台の最小集計だけを1日進める（この日に記録が無い台・回った台は切れる）。
     for (final g in idleGamesChoices) {
-      final prev = _runs[g] ?? const <(String, int), List<SlotRecord>>{};
+      final prev = _runs[g] ?? const <(String, int), IdleRackSummary>{};
       _runs[g] = {
         for (final r in dayRows)
-          if (r.games < g) (r.machine, r.rack): [...?prev[(r.machine, r.rack)], r],
+          if (r.games < g)
+            (r.machine, r.rack):
+                prev[(r.machine, r.rack)]?.extend(r) ??
+                IdleRackSummary(
+                  from: r.day,
+                  latest: r,
+                  count: 1,
+                  maxGames: r.games,
+                ),
       };
     }
 
@@ -173,13 +181,12 @@ class VarietyPagesCheck {
         gamesLimit: g,
       );
       final runs = _runs[g]!;
-      final next = <IdleRack>[
+      final next = <IdleRackSummary>[
         for (final r in dayRows)
           if (variety.contains(r.machine))
             if (runs[(r.machine, r.rack)] case final run?)
-              IdleRack(run.reversed.toList()),
-      ].where((x) => x.spanDays >= minDays).toList()
-        ..sort(
+              if (run.spanDays >= minDays) run,
+      ]..sort(
           (a, b) => b.spanDays != a.spanDays
               ? b.spanDays.compareTo(a.spanDays)
               : a.latest.rack.compareTo(b.latest.rack),
@@ -189,7 +196,7 @@ class VarietyPagesCheck {
         day,
         '入替・低稼働（${g}G未満・$minDays日以上）',
         idleTexts(was),
-        idleTexts(next),
+        idleSummaryTexts(next),
       );
     }
   }
@@ -338,10 +345,13 @@ String _record(SlotRecord r) =>
     '${r.day} ${r.machine} ${r.rack}番・${r.games}G・BB${r.bb}・RB${r.rb}'
     '・差${r.netValue ?? '不明'}${r.rainbow ? '・🌈' : ''}';
 
-List<String> idleTexts(List<IdleRack> racks) => [
+List<String> idleTexts(List<IdleRack> racks) =>
+    idleSummaryTexts([for (final x in racks) IdleRackSummary.fromRack(x)]);
+
+List<String> idleSummaryTexts(List<IdleRackSummary> racks) => [
   '${racks.length}台',
   for (final x in racks)
-    '${x.latest.machine} ${x.latest.rack}番・${x.spanDays}日・${x.days.length}件'
+    '${x.latest.machine} ${x.latest.rack}番・${x.spanDays}日・${x.count}件'
         '・${x.from}〜${x.latest.day}・最大${x.maxGames}G',
 ];
 
