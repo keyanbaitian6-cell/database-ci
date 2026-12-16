@@ -2482,3 +2482,4 @@
 | iPhone 実機 | 未確認 | 実機・実 Google には触れていない |
 - **配信の照合**：Pages の実行は閲覧ページ [49851800647](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/49851800647)・共有カレンダー [49851815270](https://github.com/keyanbaitian6-cell/database-share/actions/runs/49851815270) とも成功。公開URLの `database-viewer/viewer_parts.mjs`・`database-share/viewer_parts.mjs?v=1c5f4cc8db43`・`database-share/sw.js` は HTTP 200 で、ゲートの公開物と SHA-256 が一致（改行を除いて比べた）。
 - **未確認・次の手順**：iPhone で閲覧ページを開き直し、「更新・差枚の取得状況」の B2・B4 が一致のままかを見る（利用者）。Claude の残りは 15（半角カナ。Codex の B のあと）。
+- **追記（12/17 朝、利用者の iPhone）**：診断の照合はすべて一致（B0 137日・106,358件、B1 137日・244マス、B2 長町南 11/09・12/16 の2日・712台、B3 幸町 12/16・30台、B4 長町南 11/21・12/16 の2日・候補152台・★13台、途中で終わった0回）。ただし照合の時刻は 12/17 0:44 で、今回の公開（1:52）より前の版の結果。照合は更新で新しいデータが届いたとき（`sync.saved`）だけ走るので、↻ では走り直さない。**新しい版での B2・B4 の確認は、次の取り込み・同期のあとに利用者が見る**（利用者「次の更新のあとに見る」）。
