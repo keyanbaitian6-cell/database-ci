@@ -2601,3 +2601,17 @@
 | APK | 未更新（利用者の指示待ち） | 14 の Dart はAPKにも入るが作っていない |
 
 - 次：CI 49918994449 の結果を確かめる。Claude の 15（半角カナ）は Codex の B が入ったので着手できる。
+
+## 2026-12-17 朝 点検 15（半角カナの機種名が残る診断と読み上げ）の直し（Claude）
+
+- 依頼：分担の Claude の残り 15。Codex の B（`viewer_main.dart`）が入ったので着手した（利用者「はいお願いします」）。
+- 直し（`fb760b8`）：
+  - `database_android/lib/capture_health_ui.dart`：「更新・差枚の取得状況」に出す行をすべて `displayMachineName` に通して表示する（照合の「一致しない」例＝`storage_report.mjs` の4行や、同期の状況に入る保存したままの機種名が、長町南・P-STATION では半角カナで□になるため）。元の文字列・照合・保存は変えない。Android アプリも同じ画面を使う（全角にそろうだけ）。
+  - `database_android/lib/recommendations_view.dart`：4大おすすめの顔文字ボタンの読み上げラベル（`FaceMenuButton.label`）の機種名を `displayMachineName` に通す（見出しは前から変換済み）。
+  - `storage_report.mjs`・`viewer_main.dart` は変えていない（表示の直前の1か所で変換する方が、診断の行が増えても漏れない）。共有カレンダーは端末の字体で出るので対象外（AGENTS.md）。
+- 試験：`capture_health_ui_test.dart` に半角カナ・半角中点入りの診断行が全角で出ること、`recommendations_test.dart` に顔文字ボタンの読み上げが全角になること、を足した。どちらも直す前のコードで落ちることを確かめた（2件失敗）。直したあと3ファイル13件合格、analyze 問題なし。
+- 全体ゲート（`fb760b8`、worktree `C:/w/fix15`）：**ALL PASSED**。PC 1,658・UTC 31・Flutter 983・JS 111。
+- 送信：`py -3 tools/push_ci.py`（日本時間 08:08、`database-ci` へ `fb760b8`）。前の送信 `57fc3de` の CI 49918994449 は3ジョブとも成功。
+- 公開：閲覧ページ `database-viewer` `fddea56`（`main.dart.js` だけ）。Pages 49928486600 成功、配信中の `main.dart.js` は公開物と SHA-256 一致（`f31769de5d9e`）。共有カレンダーは中身が変わらない（ゲートの版の印が改行の違いで `bc17bbf347fc` になっただけ）ので公開し直していない。Google スクリプトは .gs を変えていないので貼り替え不要。APK は未更新（利用者の指示待ち）。
+- 未確認：iPhone 実機での表示（半角カナの例が出るのは照合が「一致しない」ときだけ）。
+- これで Claude の受け持ち（03・04・07・08・09・13・15・17・18、10・11・19 はもう1つの Claude の会話）はすべて済み。
