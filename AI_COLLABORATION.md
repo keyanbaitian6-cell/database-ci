@@ -2552,3 +2552,23 @@
     - `database_android/tool/meruhen_cloud_sync.gs`（本ブランチ単体：`417aaad5fb1c`。Codex の 01・02 と両方マージしたあとの最終版で貼り替える）
     - `database_android/tool/pscube_cloud_sync.gs`（本ブランチ単体：`c2608b29e16a`。Codex の 01・02 と両方マージしたあとの最終版で貼り替える）
   - **閲覧ページ（`database-viewer`）**：`web/pscube/data.mjs`・`web/pscube/viewer_bridge.mjs` を変更したため、取り込み・全体ゲート後に再公開が必要。共有カレンダー・PC アプリ・Android APK は今回未変更。
+
+### 2026-12-17 Codex：サイトセブン確定値の統合と閲覧ページのタブ間保存（点検 01・02・05・06・22）
+
+- 点検報告の基準は `9533484`。修正 A・B は、両リモートの履歴を含む `database-ci` の `d11d054` を基準に、コードを `de0b768` にまとめて隔離作業ツリーで検証した。検証中に送信先へ届いた `d6594e1` の変更は共同作業記録だけだったため、それを基準に載せ直して `6eab451` とした。検証した版との Git 差分がこの記録に限られることを確認した。
+- 01・02 では、閲覧の `web/pscube/data.mjs` が、サイトセブンの確定前の記録を置き換えられるときは回転数の比較より新しい取得を優先する。PC の `pscube_import.py` と同じく、同じ鍵で画像のハッシュとゼロ線が一致し、新旧とも曲線がある場合に詳しい点列を保つ。新しい曲線が不明ならその理由を保持する。正規記録・確定済み記録の優先規則と、同じ表・同じ画像の推定差枚だけを補う規則は継続。Google 履歴方式の PC 入力は `viewer_history_adapters.js` からサイトセブンの曲線を共通処理へ渡す。`build_pscube_cloud_sync.mjs` で `pscube_cloud_sync.gs` を再生成した。生成物の一致を保つためメルヘン用の生成物も更新し、共通ファイル内の P’s CUBE 用関数だけに差がある。
+- 05 では、閲覧の🌈を `rainbow_marks` 用の IndexedDB トランザクションで、直前に読んだ内容と照合して保存する。競合時は最新の印と再統合し、明示的な付け外しは同じ台の直前の操作より新しい時刻で最大3回試す。本体は再保存しない。
+- 06 では、手動ファイル読み込み時に端末のイベント・削除印と `data_rev` を同じ読み取りで取得する。競合時は選んだ台データに最新のイベント・削除印を当て直す。読み取り失敗や3回の競合では保存を見送り、画面に理由を出す。
+- 22 では、共有イベントの保存が3回競合したら、閲覧中のタブの「更新・差枚の取得状況」に未反映と競合回数を表示する。🌈とイベント別候補の取得は続ける。
+- P’s CUBE 用 `pscube_cloud_sync.gs` は、利用者が履歴方式の設定 `PSCUBE_HISTORY_VIEWER = true` を保って貼り替える必要がある。今回の5件を閲覧ページへ反映するには、`stage_viewer.py` を通したメルヘン版・P’s CUBE 版の再公開が必要。Google の貼り替え、閲覧ページの再公開、実 Google・対象サイト・利用者の端末での確認は未実施。
+- 検証経緯。最初の基準 `4fdfe48` のゲートは、別担当の修正が送信先に入った時点で中断した。`e3133b8` に載せ直した直後は、隔離作業ツリーに試験用の初期データがなく、PC と UTC の試験は通ったが Flutter の試験・解析・ビルドが失敗した。`.github/workflows/regression.yml` と同じサンプルを追跡対象外の `database_seed.json` に配置した。Node.js 26・2本並列の全体ゲートでは JavaScript 110/111 本が合格し、`test_viewer_drive_hold_browser` の両タブ完了後に `drive_halt` が残った。この場面は共有イベント・🌈の入力を返さず、該当の製品ファイルと試験は今回の差分に含まれない。同じ閲覧ビルドで Node.js 24 の単独再確認は合格したため、全体ゲートを Node.js 24・標準の直列実行で確認した。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 01 同じ鍵・別の鍵で回転数が減る・同じ・増える確定取得を優先し、正規・確定済みの台を保護 | 済 | PC の `test_pscube_import.py`、閲覧と Google 履歴方式の `test_site777_import.mjs`。3経路で各6条件。既存の正規記録の優先試験も合格 |
+| 02 別画像の旧曲線を引き継がず、同じ画像の簡略曲線と曲線不明を扱う | 済 | `test_site777_import.mjs`、`test_pscube_import.py`。生成物と生成元の一致および Google 履歴方式の回帰試験も合格 |
+| 05 2タブの🌈を保持 | 済 | `test_viewer_rainbow_browser.mjs`。別の台の未送信の印、同じ台の付け直し、共有送信失敗、再読み込み、本体の同一性を確認 |
+| 06 手動読み込み中に別タブで改名・解除したイベントを保持 | 済 | `test_viewer_import_browser.mjs` の2版。選んだ台データが保存され、別タブの改名・削除印が残ることと、イベント読み取り失敗時の本文保護を確認 |
+| 22 共有イベントの競合による未反映を診断に表示 | 済 | `test_viewer_conflict_and_timeout_browser.mjs` の6場面。3回競合しても別タブの本体を保ち、未反映を表示し、残りの共有読み込みを続ける |
+| ビルド前の全体ゲート | 済 | `bash database_android/tool/check_before_build.sh` が **ALL PASSED**。Windows、Python 3.14.6、UTCオフセット +09:00 実測、Node.js 24.22.1、Playwright 1.62.1。PC 1,657件、UTC 31件、Flutter 980件、静的解析、閲覧と共有のステージ、JavaScript 111本。ログは `../outputs/codex-fixes-20261217/gate-node24/` |
+| 配布と実機 | 未実施・未確認 | ソースは `python tools/push_ci.py` で12月後半の `keyanbaitian6-cell/database-ci` の `main` へ A・B と本記録をまとめて送る。Google と閲覧ページの反映、iPhone 実機の確認は上記のとおり |

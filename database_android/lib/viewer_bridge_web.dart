@@ -53,11 +53,14 @@ external JSPromise<JSString?> _setPscubeType(
 /// ファイルを選んで読んだ結果（軽くしたJSON）。選ばなければ null。
 Future<String?> pickBackup() async => (await _pick().toDart)?.toDart;
 
-@JS('databaseViewer.pickedEvents')
-external JSString? _pickedEvents();
+@JS('databaseViewer.readEventMetadata')
+external JSPromise<JSString> _readEventMetadata();
 
-/// 手動読み込み直前の、端末に保存済みのイベントだけ。
-String? pickedBackupEvents() => _pickedEvents()?.toDart;
+/// 端末に保存済みのイベントと、その本文を読んだ時点の版。
+Future<({String? events, String? rev})> loadViewerEventMetadata() async {
+  final text = (await _readEventMetadata().toDart).toDart;
+  return (events: text, rev: (jsonDecode(text) as Map)['rev'] as String?);
+}
 
 /// 同じサイトの中のファイルを読む（手元での確認用）。
 Future<String?> backupFromUrl(String url) async =>
@@ -133,8 +136,8 @@ Future<String?> loadViewerSummary() async {
 @JS('databaseViewer.loadMarks')
 external JSPromise<JSString?> _loadMarks();
 
-@JS('databaseViewer.saveMarks')
-external JSPromise<JSAny?> _saveMarks(JSString text);
+@JS('databaseViewer.saveMarksIf')
+external JSPromise<JSBoolean> _saveMarksIf(JSString text, JSString? expected);
 
 @JS('databaseViewer.storageReport')
 external JSPromise<JSString?> _storageReport();
@@ -309,9 +312,8 @@ Future<String?> checkViewerVariety({
 /// 本体と別に置いた🌈の印（JSONの配列）。無ければ null。
 Future<String?> loadRainbowMarks() async => (await _loadMarks().toDart)?.toDart;
 
-Future<void> saveRainbowMarks(String text) async {
-  await _saveMarks(text.toJS).toDart;
-}
+Future<bool> saveRainbowMarksIf(String text, String? expected) async =>
+    (await _saveMarksIf(text.toJS, expected?.toJS).toDart).toDart;
 
 /// Googleのスクリプト（…/exec）から、Driveの最新を読む。ファイルの書き出し
 /// 時刻が [unlessExportedAt]（表示中の内容の時刻）と同じなら、先頭の1行だけで

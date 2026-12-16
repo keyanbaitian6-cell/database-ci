@@ -193,12 +193,12 @@ class _ViewerHomeState extends State<ViewerHome> {
 
   /// 最後の読み込みの状態（null は未読み込み。保存分だけを出している）。2026-12-05 レビュー⑤'。
   EventCandidatesStatus? _eventCandidatesStatus;
+  int? _sharedEventsSaveConflicts;
 
   /// 本体と別に置いた🌈の印（端末の 'rainbow_marks'、2026-10-29）。起動時に読み、付け外し・共有の
   /// 取り込みで更新する。表示する内容には [_show] で必ず当てる（本体に前から入っている印とは
-  /// 付け外しした時刻の新しい方）。読めなかったら [_deviceMarksError] に残し、上書きしない。
+  /// 付け外しした時刻の新しい方）。
   Map<String, RainbowMark> _deviceMarks = const {};
-  Object? _deviceMarksError;
   final _suffixPick = ValueNotifier<RackSuffixPick?>(null);
 
   Future<String> _fetchShared(String url, String file) =>
@@ -675,6 +675,7 @@ class _ViewerHomeState extends State<ViewerHome> {
       final rev = loadedViewerDataRev();
       final text = ViewerData.withSharedEvents(stored, shared);
       if (text == null) {
+        _sharedEventsSaveConflicts = null;
         if (attempt > 0) {
           _bodyId = keepId;
           if (mounted) setState(() => _show(ViewerData.parse(stored)));
@@ -688,11 +689,13 @@ class _ViewerHomeState extends State<ViewerHome> {
         expectRev: rev,
       );
       if (!saved.conflict) {
+        _sharedEventsSaveConflicts = null;
         _bodyId = saved.id;
         if (mounted) setState(() => _show(ViewerData.parse(text)));
         return;
       }
     }
+    _sharedEventsSaveConflicts = maxAttempts;
   }
 
   /// 共有カレンダー（EVENT_CALENDAR.md）：ほかの端末で入れたイベントを取り込む。共有ファイルが
@@ -731,6 +734,8 @@ class _ViewerHomeState extends State<ViewerHome> {
         if (currentEvents != null &&
             ViewerData.sharedEventsChange(currentEvents, shared)) {
           await _applyMeruhenSharedEvents(shared);
+        } else {
+          _sharedEventsSaveConflicts = null;
         }
       } on Object catch (error) {
         if (_isSharedTimeout(error)) {
@@ -750,7 +755,7 @@ class _ViewerHomeState extends State<ViewerHome> {
           await fetchSharedEvents(url, 'rainbow'),
         );
         if (shared != null && shared.isNotEmpty) {
-          await _addDeviceMarks(shared.values);
+          await _addDeviceMarks((_) => shared.values);
         }
       } on Object catch (error) {
         if (_isSharedTimeout(error)) {
@@ -769,44 +774,43 @@ class _ViewerHomeState extends State<ViewerHome> {
     }
   }
 
-  /// 端末の 'rainbow_marks' を読んで [_deviceMarks] にする。読めなければ前の値のまま
-  /// [_deviceMarksError] に残す（壊れた印を空で上書きしない）。
+  /// 起動時に印を読む。読み取りに失敗しても本体は表示できるようにする。
   Future<void> _readDeviceMarks() async {
     try {
       _deviceMarks = rainbowMarksFromText(await loadRainbowMarks());
-      _deviceMarksError = null;
-    } on Object catch (error) {
-      _deviceMarksError = error;
+    } on Object {
+      // 保存時は改めて読み、壊れていればその時点でエラーを返す。
     }
   }
 
   /// 印を足して端末に保存し、表示へ当てる。本体（数十MB）は読み書きしない。全部の印を返す。
-  /// ほかのタブが書いた印も落とさないよう、書く直前に読み直して合わせる。
+  /// 別タブが先に書いた場合は、最新の印に操作を当て直す。
   Future<Map<String, RainbowMark>> _addDeviceMarks(
-    Iterable<RainbowMark> incoming,
+    Iterable<RainbowMark> Function(Map<String, RainbowMark>) changes,
   ) async {
-    await _readDeviceMarks();
-    if (_deviceMarksError case final error?) {
-      throw StateError('端末の$rainbowMarkの印を読めませんでした：$error');
+    const maxAttempts = 3;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      final stored = await loadRainbowMarks();
+      final current = mergeRainbowMarks(
+        _data?.rainbowMarks ?? const {},
+        rainbowMarksFromText(stored).values,
+      ).marks;
+      final marks = mergeRainbowMarks(current, changes(current)).marks;
+      final text = rainbowMarksText(marks);
+      if (text == stored && text == rainbowMarksText(_deviceMarks)) {
+        return marks;
+      }
+      if (text != stored && !await saveRainbowMarksIf(text, stored)) continue;
+      _deviceMarks = marks;
+      final shown = _data;
+      if (shown != null && mounted) {
+        setState(() => _show(shown.withRainbowMarks(marks), rainbowOnly: true));
+      }
+      return marks;
     }
-    final data = _data;
-    final current = mergeRainbowMarks(
-      data?.rainbowMarks ?? const {},
-      _deviceMarks.values,
-    ).marks;
-    final merged = mergeRainbowMarks(current, incoming);
-    if (merged.changed == 0 && _deviceMarks.length == current.length) {
-      return current;
-    }
-    await saveRainbowMarks(rainbowMarksText(merged.marks));
-    _deviceMarks = merged.marks;
-    final shown = _data;
-    if (shown != null && mounted) {
-      setState(
-        () => _show(shown.withRainbowMarks(merged.marks), rainbowOnly: true),
-      );
-    }
-    return merged.marks;
+    throw StateError(
+      'ほかの画面で同時に保存されたため、$rainbowMarkの印を保存できませんでした。もう一度操作してください。',
+    );
   }
 
   /// 台の画面の🌈のボタン（RAINBOW.md「iPhoneから付ける」）：端末に保存してすぐ表示に入れ、
@@ -816,13 +820,9 @@ class _ViewerHomeState extends State<ViewerHome> {
     if (data == null || data.source == 'pscube') return null;
     // 印は本体（数十MB）と別の 'rainbow_marks' に書く。本体は読み書きしない（2026-10-29。それまでは
     // 付け外しのたびに本体をまるごと読み書きし、iPhoneで🌈を付けると落ちた）。
-    final current = mergeRainbowMarks(
-      data.rainbowMarks,
-      _deviceMarks.values,
-    ).marks;
-    final marks = await _addDeviceMarks([
-      nextRainbowMark(current, record, on, DateTime.now()),
-    ]);
+    final marks = await _addDeviceMarks(
+      (current) => [nextRainbowMark(current, record, on, DateTime.now())],
+    );
     final next = _data;
     final done = on
         ? '${record.rack}番台に$rainbowMarkを付けました。'
@@ -998,18 +998,9 @@ class _ViewerHomeState extends State<ViewerHome> {
     try {
       final picked = await pickBackup();
       if (picked != null && mounted) {
-        // 古い台データを組み立て直さず、端末の最新イベントだけを引き継ぐ。
-        final prepared = ViewerData.preparePicked(
-          picked,
-          _data,
-          events: pickedBackupEvents(),
-        );
-        final data = prepared.data;
-        final id = await saveViewerData(
-          prepared.text,
-          meruhen: data.source != 'pscube',
-        );
-        _bodyId = data.source == 'pscube' ? null : id;
+        final saved = await _savePickedBackup(picked);
+        final data = saved.data;
+        _bodyId = saved.id;
         if (!mounted) return;
         _show(data);
         if (mounted) {
@@ -1023,6 +1014,34 @@ class _ViewerHomeState extends State<ViewerHome> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<({String? id, ViewerData data})> _savePickedBackup(
+    String picked,
+  ) async {
+    final doc = ViewerData.decodePicked(picked);
+    if (doc['format'] == 'pscube-viewer') {
+      final prepared = ViewerData.preparePicked(picked, null, decoded: doc);
+      await saveViewerData(prepared.text);
+      return (id: null, data: prepared.data);
+    }
+    const maxAttempts = 3;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      // 古い台データは読み直さず、先に保存されたイベントと削除印だけを引き継ぐ。
+      final snapshot = await loadViewerEventMetadata();
+      final prepared = ViewerData.preparePicked(
+        picked,
+        null,
+        events: snapshot.events,
+        decoded: doc,
+      );
+      final saved = await saveViewerDataIf(
+        prepared.text,
+        expectRev: snapshot.rev,
+      );
+      if (!saved.conflict) return (id: saved.id, data: prepared.data);
+    }
+    throw StateError('ほかの画面で同時に保存されたため、バックアップを保存できませんでした。もう一度読み込んでください。');
   }
 
   Future<void> _exportPscube() async {
@@ -1696,6 +1715,9 @@ class _ViewerHomeState extends State<ViewerHome> {
                     _eventCandidates,
                     _eventCandidatesStatus,
                   ),
+                  if (data.source != 'pscube' &&
+                      _sharedEventsSaveConflicts != null)
+                    '共有イベント：別のタブと$_sharedEventsSaveConflicts回保存が競合し、反映できませんでした。',
                   ...storage,
                 ],
               );

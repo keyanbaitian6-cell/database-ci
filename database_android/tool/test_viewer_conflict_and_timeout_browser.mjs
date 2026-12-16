@@ -209,7 +209,7 @@ const browser = await chromium.launch({
 
 try {
   // 1. 項目1：共有イベント保存の競合（旧形式 data_rev なし＋別タブが新台＆新本体IDを先書き）
-  {
+  for (const forcedConflicts of [1, 3]) {
     const context = await browser.newContext({viewport: {width: 393, height: 852}});
     const page = await context.newPage();
     const errors = [];
@@ -228,8 +228,10 @@ try {
       loaded_at: NEW_EXPORT,
     };
 
+    const requested = new Set();
     await context.route('https://script.google.com/**', route => {
       const u = new URL(route.request().url());
+      requested.add(u.searchParams.get('file'));
       const headers = {'access-control-allow-origin': '*'};
       const json = body => route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify(body)});
       if (u.searchParams.has('check')) {
@@ -268,17 +270,15 @@ try {
       cachedParts: oldParts,
     });
 
-    // 1回目の saveIf 直前に「別タブ」が2台の新版を保存して競合を起こす。
-    await page.addInitScript(({tabBText}) => {
+    // saveIf 直前に「別タブ」が新版を保存する。1回で収まる場合と、3回とも重なる場合を試す。
+    await page.addInitScript(({tabBText, forcedConflicts}) => {
       window.__conflictTrace = [];
-      let injected = false;
       const hook = () => {
         if (!window.databaseViewer || typeof window.databaseViewer.saveIf !== 'function' || window.databaseViewer.__hooked) return;
         window.databaseViewer.__hooked = true;
         const origSaveIf = window.databaseViewer.saveIf.bind(window.databaseViewer);
         window.databaseViewer.saveIf = async (text, keepId, expectRev) => {
-          if (!injected) {
-            injected = true;
+          if (window.__conflictTrace.length < forcedConflicts) {
             window.__tabBId = await window.databaseViewer.save(tabBText, true);
           }
           const res = await origSaveIf(text, keepId, expectRev);
@@ -290,10 +290,28 @@ try {
         hook();
         if (window.databaseViewer?.__hooked) clearInterval(timer);
       }, 10);
-    }, {tabBText: JSON.stringify(tabBBody)});
+    }, {tabBText: JSON.stringify(tabBBody), forcedConflicts});
 
     await page.goto(`${origin}${prefix}?semantics`);
     await page.waitForSelector('flt-glass-pane', {state: 'attached', timeout: 60000});
+    if (forcedConflicts === 3) {
+      await page.waitForFunction(() => window.__conflictTrace?.length === 3, null, {timeout: 30000});
+      await page.getByRole('button', {name: 'Googleドライブの最新を読み込む', disabled: false}).waitFor();
+      await page.getByRole('button', {name: '更新・差枚の取得状況'}).first().click();
+      await page.getByText(/共有イベント.*3回.*反映できませんでした/).waitFor({timeout: 10000});
+      const trace = await page.evaluate(() => ({writes: window.__conflictTrace, id: window.__tabBId}));
+      const kv = await readKv(page);
+      assert.ok(trace.writes.every(write => write.result.conflict === true));
+      assert.equal(kv.id, trace.id);
+      assert.equal(kv.doc.records.length, 2);
+      assert.deepEqual(kv.doc.date_events, []);
+      assert.equal(kv.diag?.save_fail ?? null, null);
+      assert.ok(requested.has('rainbow') && requested.has('event-candidates'), '22：競合しても残りの共有読み込みを続ける');
+      assert.deepEqual(errors, []);
+      await context.close();
+      console.log('  OK 22. 共有イベントの3回競合を診断に表示');
+      continue;
+    }
     await page.getByText('共有競合イベント', {exact: false}).first().waitFor({timeout: 30000});
     await waitForDiag(page, d => (d?.phases?.drive?.count ?? 0) >= 1 && !d.running);
 
@@ -702,7 +720,7 @@ try {
     console.log('  OK 5. 手動イベント保存（_saveMeruhenEvents）の競合再適用と本体ID維持');
   }
 
-  console.log('PASS: 保存競合・共有タイムアウト・カレンダー索引解放の回帰試験（5シナリオ）');
+  console.log('PASS: 保存競合・共有タイムアウト・カレンダー索引解放の回帰試験（6シナリオ）');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

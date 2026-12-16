@@ -42,6 +42,7 @@ const shared = {rainbow: {format: 'database-rainbow', version: 1, marks: [
 events: {format: 'database-events', version: 1, kind: 'meruhen', events: []}};
 const posts = [];
 let batchSupported=false;
+let failPosts=false;
 
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox']});
 try {
@@ -54,7 +55,8 @@ try {
     const headers = {'access-control-allow-origin': '*'};
     if (request.method() === 'POST') {
       posts.push(JSON.parse(request.postData()));
-      return route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify({ok: true, marks: 1, changed: 1})});
+      const response = failPosts ? {ok: false, error: '合成の送信失敗'} : {ok: true, marks: 1, changed: 1};
+      return route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify(response)});
     }
     const file = url.searchParams.get('file');
     if(file==='diagnostic') return route.fulfill({status:200,contentType:'application/json',headers,body:JSON.stringify({format:'database-release',capabilities:batchSupported?['rainbow-storage-v2']:[]})});
@@ -164,6 +166,58 @@ try {
   assert.deepEqual(batches.map(p=>p.marks.length),[5000,3]);
   assert.equal(new Set(batches.flatMap(p=>p.marks).map(m=>`${m.store}|${m.day}|${m.rack}`)).size,5003);
   assert.equal((await stored()).text,original,'分割送信でも本体を変更しない');
+
+  // 05：タブAが印を読み終えたあと、保存する直前にタブBが別の台の印と同じ台の解除を保存する。
+  const peer = await context.newPage();
+  await peer.goto(origin + '/setup');
+  const peerAt = new Date(Date.now() + 60000).toISOString();
+  await page.exposeFunction('writePeerRainbow', () => peer.evaluate(async updatedAt => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('database-viewer', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const tx = db.transaction('kv', 'readwrite'), store = tx.objectStore('kv');
+      const get = store.get('rainbow_marks');
+      get.onsuccess = () => {
+        const marks = JSON.parse(get.result).filter(m => !(m.day === '2026-10-10' && m.rack === 1085));
+        marks.push(
+          {store:'nagamachiminami',day:'2026-10-10',rack:1085,on:false,updated_at:updatedAt},
+          {store:'nagamachiminami',day:'2026-10-10',rack:1087,on:true,updated_at:updatedAt},
+        );
+        store.put(JSON.stringify(marks), 'rainbow_marks');
+      };
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  }, peerAt));
+  await page.evaluate(() => {
+    const name = typeof window.databaseViewer.saveMarksIf === 'function' ? 'saveMarksIf' : 'saveMarks';
+    const save = window.databaseViewer[name].bind(window.databaseViewer);
+    let injected = false;
+    window.databaseViewer[name] = async (...args) => {
+      if (!injected) { injected = true; await window.writePeerRainbow(); }
+      return save(...args);
+    };
+  });
+  failPosts = true;
+  await page.getByRole('button', {name:'🌈 付ける', exact:true}).click();
+  await page.getByText(/PCへは送れませんでした.*合成の送信失敗/).last().waitFor();
+  for (const reload of [false, true]) {
+    if (reload) await home();
+    const snapshot = await stored();
+    const marks = snapshot.rainbow_marks.filter(m => m.day === '2026-10-10');
+    assert.ok(marks.some(m => m.rack === 1087 && m.on), '05：未送信の別タブの印を維持');
+    const edited = marks.find(m => m.rack === 1085);
+    assert.equal(edited?.on, true, `05：同じ台を付け直す（再読み込み=${reload}）`);
+    assert.ok(Date.parse(edited.updated_at) > Date.parse(peerAt),
+      `05：直前の解除より新しく保存（解除=${peerAt}、付け直し=${edited.updated_at}）`);
+    assert.equal(snapshot.text, original, '05：競合時も本体を再保存しない');
+  }
+  await peer.close();
   assert.deepEqual(errors, []);
   console.log('PASS: viewer rack page 🌈 toggle saves on the device, posts {file: rainbow}, survives reload, pulls other devices\' marks');
   await context.close();
