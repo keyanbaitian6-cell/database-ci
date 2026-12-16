@@ -325,24 +325,59 @@ function meruhenReadBackup(file, size, document = false, allowDeletions = docume
   if (!allowDeletions && record_deletions.length) throw new Error('削除記録の同期には履歴モードを有効にしてください。');
   // Androidで入れたイベント（消した印を含む）も渡す（2026-11-22、Geminiの点検 H-11②。以前は記録だけを返し、
   // 履歴方式の見出しの統合〔mergeHeader の date_events〕に届かなかった）。PC の core._valid_date_event と同じ検査で、
-  // 通らないものは記録と同じく飛ばす。
-  const date_events = Array.isArray(raw.date_events) ? raw.date_events.filter(meruhenValidDateEvent).map(meruhenCleanDateEvent) : [];
+  // 通らないものは黙って捨てずログに通知し、元バックアップファイル自体は保持する（2026-12-17 点検12）。
+  const date_events = [];
+  const invalidEvents = [];
+  if (Array.isArray(raw.date_events)) {
+    for (const e of raw.date_events) {
+      if (meruhenValidDateEvent(e)) date_events.push(meruhenCleanDateEvent(e));
+      else invalidEvents.push(e);
+    }
+    if (invalidEvents.length) {
+      const sample = invalidEvents[0] && typeof invalidEvents[0] === 'object'
+        ? [invalidEvents[0].store, invalidEvents[0].day, invalidEvents[0].updated_at].filter(v => v != null && v !== '').map(String).join(' / ').slice(0, 80) || '項目不正'
+        : '項目不正';
+      const fileName = typeof file.getName === 'function' ? file.getName() : 'バックアップ';
+      console.log('注意：' + fileName + ' のイベントに形式の合わない項目が' + invalidEvents.length + '件あるため取り込まずにスキップしました（元ファイルは保持：' + sample + '）。');
+    }
+  }
   return document ? {records: [...out.values()], record_deletions, date_events, source:raw.source,exported_at:raw.exported_at,
     sync_status:validateSyncStatus(raw.sync_status)} : [...out.values()];
 }
 
-/** PC core._valid_date_event と同じ：店・日付・入力時刻（あれば）・名前（1〜60文字。文字は PC と同じく1字ずつ数える）。
- * 名前の無いもの（消した印）は入力時刻のあるものだけ。 */
+/** イベント入力時刻の検査と時差の正規化（+0900 → +09:00）。実在日・時差必須。不正なら null。 */
+function meruhenEventTime(value) {
+  if (typeof value !== 'string') return null;
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):?(\d{2}))$/.exec(value);
+  if (!m || !meruhenValidDay(m[1])) return null;
+  const hh = Number(m[2]), mm = Number(m[3]), ss = Number(m[4]);
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  let zone = 'Z';
+  if (m[6] !== 'Z') {
+    const oh = Number(m[8]), om = Number(m[9]);
+    if (oh > 23 || om > 59) return null;
+    zone = m[7] + m[8] + ':' + m[9];
+  }
+  const frac = (m[5] || '').slice(0, 6).padEnd(6, '0');
+  const head = m[1] + 'T' + m[2] + ':' + m[3] + ':' + m[4];
+  const ms = Date.parse(head + '.' + frac.slice(0, 3) + zone);
+  return Number.isFinite(ms) ? head + (m[5] ? '.' + m[5] : '') + zone : null;
+}
+
+/** PC core._valid_date_event と同じ：店・実在日・入力時刻（あれば時差付き）・名前（1〜60文字、制御文字なし）。
+ * 名前の無いもの（消した印）は明示的な null かつ入力時刻のあるものだけ。 */
 function meruhenValidDateEvent(e) {
-  if (!e || typeof e !== 'object' || !MERUHEN_STORES.includes(e.store) || typeof e.day !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(e.day) || !Number.isFinite(Date.parse(e.day + 'T00:00:00Z'))) return false;
-  if ('updated_at' in e && meruhenTime(e.updated_at) == null) return false;
-  if (e.name == null) return 'updated_at' in e;
-  return typeof e.name === 'string' && e.name.trim().length > 0 && [...e.name.trim()].length <= 60;
+  if (!e || typeof e !== 'object' || !MERUHEN_STORES.includes(e.store) || !meruhenValidDay(e.day)) return false;
+  if ('updated_at' in e && meruhenEventTime(e.updated_at) == null) return false;
+  if (e.name === null) return 'updated_at' in e;
+  if (typeof e.name !== 'string') return false;
+  const name = e.name.trim();
+  return name.length > 0 && [...name].length <= 60 && !/[\u0000-\u001f\u007f]/.test(name);
 }
 function meruhenCleanDateEvent(e) {
+  const normalizedAt = 'updated_at' in e ? meruhenEventTime(e.updated_at) : null;
   return {store: e.store, day: e.day, name: typeof e.name === 'string' ? e.name.trim() : null,
-    ...('updated_at' in e ? {updated_at: e.updated_at} : {})};
+    ...(normalizedAt != null ? {updated_at: normalizedAt} : {})};
 }
 
 function meruhenReadStore(file) {

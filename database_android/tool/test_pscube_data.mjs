@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readBinaryPlist, readWebArchive } from '../web/pscube/archive.mjs';
-import { emptyData, validateData, mergeData, progress, siteUrl, isExcludedMachine, cleanEventName, dateEventNames } from '../web/pscube/data.mjs';
+import { emptyData, validateData, mergeData, progress, siteUrl, isExcludedMachine, cleanEventName, dateEventNames, partitionSharedDateEvents } from '../web/pscube/data.mjs';
 import {netMedalsOfProbe, applyGraphProbe} from '../web/pscube/graph_probe.mjs';
 import {readPscubeFiles, createPscubeBridge} from '../web/pscube/viewer_bridge.mjs';
 
@@ -330,6 +330,128 @@ test('機種タイプ変更は単一readwrite取引で対象機種だけ更新�
     const afterDriveDelete = JSON.parse(await bridge.load());
     assert.deepEqual(afterDriveDelete.records.map(r => r.rack), [1], 'Drive明示の置換日削除は維持される');
   } finally {
+    globalThis.indexedDB = prevIdb;
+  }
+});
+
+test('共有イベントの受理条件統一と既存不整合の通知：1件の不整合で正常イベント一式を落とさない（点検12）', async () => {
+  // 1) partitionSharedDateEvents：実在日・+0900→+09:00正規化・店舗コード・削除nullの判定。
+  const goodNormal = {store: 'c740601', rate: '20', day: '2026-02-28', name: '周年', updated_at: '2026-02-27T12:00:00+09:00'};
+  const goodCompact = {store: 'c740601', rate: '20', day: '2026-03-01', name: '短縮時差', updated_at: '2026-02-27T12:00:00+0900'};
+  const goodNull = {store: 'c740601', rate: '20', day: '2024-02-29', name: null, updated_at: '2026-02-27T12:00:00Z'};
+  const badItems = [
+    {store: 'c740601', rate: '20', day: '2026-02-30', name: '非実在日', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '非実在日時', updated_at: '2026-02-30T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '時差なし', updated_at: '2026-02-27T12:00:00'},
+    {store: 'nagamachiminami', rate: '20', day: '2026-02-28', name: '店舗不正', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', name: '', updated_at: '2026-02-27T12:00:00+09:00'},
+    {store: 'c740601', rate: '20', day: '2026-02-28', updated_at: '2026-02-27T12:00:00+09:00'},
+  ];
+  const part = partitionSharedDateEvents([goodNormal, goodCompact, goodNull, ...badItems]);
+  assert.equal(part.invalid.length, badItems.length);
+  assert.deepEqual(part.events.map(e => [e.day, e.name, e.updated_at]), [
+    ['2026-02-28', '周年', '2026-02-27T12:00:00+09:00'],
+    ['2026-03-01', '短縮時差', '2026-02-27T12:00:00+09:00'],
+    ['2024-02-29', null, '2026-02-27T12:00:00Z'],
+  ]);
+  // validateData でも +0900 は +09:00 に正規化され、name 欠損・非実在日時は拒否される。
+  const normalizedDoc = validateData({...data(), date_events: [
+    {store: 'c1', rate: '20', day: '2026-02-28', name: '短縮', updated_at: '2026-02-27T12:00:00+0900'},
+  ]});
+  assert.equal(normalizedDoc.date_events[0].updated_at, '2026-02-27T12:00:00+09:00');
+  assert.throws(() => validateData({...data(), date_events: [
+    {store: 'c1', rate: '20', day: '2026-02-28', updated_at: '2026-02-27T12:00:00+09:00'},
+  ]}), /イベント名/);
+  assert.throws(() => validateData({...data(), date_events: [
+    {store: 'c1', rate: '20', day: '2026-02-28', name: '非実在日時', updated_at: '2026-02-30T12:00:00+09:00'},
+  ]}));
+
+  // 2) viewer_bridge.mergeShared：不整合1件が混ざっていても正常分は端末へ取り込まれ、不整合は通知される。
+  const store = new Map();
+  const mockIdb = {
+    open() {
+      const req = {};
+      queueMicrotask(() => {
+        req.result = {
+          createObjectStore() {},
+          close() {},
+          transaction() {
+            let pending = 0, aborted = false;
+            const tx = {
+              error: null,
+              abort() { aborted = true; queueMicrotask(() => tx.onabort?.()); },
+              objectStore() {
+                const finish = () => { pending--; if (pending === 0 && !aborted) queueMicrotask(() => tx.oncomplete?.()); };
+                return {
+                  get(key) {
+                    pending++;
+                    const r = {readyState: 'pending', result: undefined};
+                    queueMicrotask(() => {
+                      if (aborted) return;
+                      r.readyState = 'done';
+                      const v = store.get(key);
+                      r.result = v === undefined ? undefined : structuredClone(v);
+                      r.onsuccess?.();
+                      finish();
+                    });
+                    return r;
+                  },
+                  put(value, key) {
+                    pending++;
+                    queueMicrotask(() => {
+                      if (aborted) return;
+                      store.set(key, structuredClone(value));
+                      finish();
+                    });
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  const prevIdb = globalThis.indexedDB;
+  const prevWarn = console.warn;
+  const warns = [];
+  console.warn = (...args) => warns.push(args.join(' '));
+  globalThis.indexedDB = mockIdb;
+  try {
+    store.set('data', validateData(data()));
+    store.set('meta', {file: 'P’s CUBE'});
+    const bridge = createPscubeBridge();
+    const mixed = JSON.stringify({
+      format: 'database-events', version: 1, kind: 'pscube',
+      events: [
+        {store: 'c1', rate: '20', day: '2026-02-28', name: '正常イベ', updated_at: '2026-02-27T12:00:00+0900'},
+        {store: 'c1', rate: '20', day: '2026-02-30', name: '既存不整合', updated_at: '2026-02-27T12:00:00+09:00'},
+      ],
+    });
+    const mergedText = await bridge.mergeShared(mixed);
+    assert.ok(mergedText, '不整合1件が混ざっていても正常イベントは取り込まれる');
+    const parsed = JSON.parse(mergedText);
+    assert.deepEqual(parsed.date_events, [
+      {store: 'c1', rate: '20', day: '2026-02-28', name: '正常イベ', updated_at: '2026-02-27T12:00:00+09:00'},
+    ]);
+    assert.match(bridge.sharedEventsNotice(), /1件/);
+    assert.match(bridge.sharedEventsNotice(), /2026-02-30/);
+    assert.ok(warns.some(w => w.includes('2026-02-30')), 'console.warn でも通知される');
+
+    // 不整合の無い共有ファイルを読めば通知は解除される。
+    const cleanOnly = JSON.stringify({
+      format: 'database-events', version: 1, kind: 'pscube',
+      events: [
+        {store: 'c1', rate: '20', day: '2026-02-28', name: '正常イベ', updated_at: '2026-02-27T12:00:00+09:00'},
+      ],
+    });
+    assert.equal(await bridge.mergeShared(cleanOnly), null);
+    assert.equal(bridge.sharedEventsNotice(), null);
+  } finally {
+    console.warn = prevWarn;
     globalThis.indexedDB = prevIdb;
   }
 });
