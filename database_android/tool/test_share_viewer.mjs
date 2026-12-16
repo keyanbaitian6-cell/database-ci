@@ -10,7 +10,7 @@ import {
   meruhenRecords, mergeEvents, monthWeeks, pscubeRecords, scriptIdFrom, storeLabel, viewerNameFrom,
   calendarDays, idleVarietyRacks, isHiddenMachine, storeDays,
   lastRainbowDay, lastRainbowText, rackMark, storeHasRainbow,
-  VARIETY_SORTS, applyRainbowMarks, isoTime, markTime, mergeMarks, varietyRainbowRows, varietyRecordRows,
+  VARIETY_SORTS, applyRainbowMarks, isoTime, markTime, mergeMarks, rainbowTodayRows, varietyRainbowRows, varietyRecordRows,
   byLongestGap, daysSinceRainbow, rackDays, rainbowVarietyMax, windowDays,
   lineupDay, suffixReport, isZorome, hasSuffixSummary,
   rackWon, showWinRate, winRateText, daySummaries, calendarDay,
@@ -993,4 +993,45 @@ test('上のバー（最新を読む）は、iPhoneの時計・電波の帯の�
   assert.match(nav, /height: calc\(52px \+ env\(safe-area-inset-top/);
   assert.ok(nav.lastIndexOf('padding-top: env(safe-area-inset-top') > nav.indexOf('padding: 0 max('), 'padding の一括指定より後に書く（先だと打ち消される）');
   assert.match(html, /\.history-navigation \{ position: sticky; top: calc\(48px \+ env\(safe-area-inset-top/);
+});
+
+test('🌈の小数秒6桁比較と同時刻規則：同ミリ秒内の逆順到着で古い付与に戻らない（点検16）', () => {
+  const mk = (on, updated_at, rack = 50, store = 'nagamachiminami', day = '2026-10-10') =>
+    ({store, day, rack, on, updated_at});
+  // .123900Z の解除のあとに .123100Z の古い付与を渡しても解除を保つ。
+  const offThenOldOn = mergeMarks([mk(false, '2026-11-26T00:00:00.123900Z')], [mk(true, '2026-11-26T00:00:00.123100Z')]);
+  assert.deepEqual(offThenOldOn.map(m => [m.on, m.updated_at]), [[false, '2026-11-26T00:00:00.123900Z']]);
+  // 逆順（古い付与→新しい解除）でも解除が勝つ（時差違い含む）。
+  const oldOnThenOff = mergeMarks([mk(true, '2026-11-26T09:00:00.123100+09:00')], [mk(false, '2026-11-26T00:00:00.123900Z')]);
+  assert.deepEqual(oldOnThenOff.map(m => [m.on, m.updated_at]), [[false, '2026-11-26T00:00:00.123900Z']]);
+  // 小数6桁まで真に同一時刻（時差表記違い）は後から来た方が勝つ。
+  const tieOff = mergeMarks([mk(true, '2026-11-26T03:00:00.123456Z')], [mk(false, '2026-11-26T12:00:00.123456+09:00')]);
+  assert.deepEqual(tieOff.map(m => [m.on, m.updated_at]), [[false, '2026-11-26T12:00:00.123456+09:00']]);
+  const tieOn = mergeMarks([mk(false, '2026-11-26T12:00:00.123456+09:00')], [mk(true, '2026-11-26T03:00:00.123456Z')]);
+  assert.deepEqual(tieOn.map(m => [m.on, m.updated_at]), [[true, '2026-11-26T03:00:00.123456Z']]);
+  // applyRainbowMarks：台の rainbowAt（.123900Z）に同ミリ秒の古い付与（.123100Z）を当てても解除のまま。
+  const byDay = indexRecords(meruhenRecords({records: [
+    {store: 'nagamachiminami', day: '2026-10-10', machine: 'ハナハナ', rack: 50, games: 3000, bb: 10, rb: 5,
+      rainbow_at: '2026-11-26T00:00:00.123900Z'},
+  ]}));
+  assert.equal(applyRainbowMarks(byDay, [mk(true, '2026-11-26T00:00:00.123100Z')]), 0);
+  assert.equal(byDay.get('nagamachiminami|2026-10-10')[0].rainbow, false);
+  // 同じミリ秒内の新しい付与（.123950Z）は反映され、同じ印の再適用は 0。
+  assert.equal(applyRainbowMarks(byDay, [mk(true, '2026-11-26T00:00:00.123950Z')]), 1);
+  assert.equal(byDay.get('nagamachiminami|2026-10-10')[0].rainbow, true);
+  assert.equal(applyRainbowMarks(byDay, [mk(true, '2026-11-26T00:00:00.123950Z')]), 0);
+  // 真に同一時刻（時差表記違い）で異なる状態なら後から来た印が勝つ。
+  assert.equal(applyRainbowMarks(byDay, [mk(false, '2026-11-26T09:00:00.123950+09:00')]), 1);
+  assert.equal(byDay.get('nagamachiminami|2026-10-10')[0].rainbow, false);
+  // rainbowTodayRows でも同じ小数6桁比較が効く。
+  const sai = indexRecords(meruhenRecords({records: [
+    {store: 'saiwaichou', day: '2026-10-10', machine: '無職転生', rack: 1201, games: 3000, bb: 10, rb: 5,
+      rainbow_at: '2026-11-26T00:00:00.123900Z'},
+  ]}));
+  const todayOld = rainbowTodayRows(sai, [mk(true, '2026-11-26T00:00:00.123100Z', 1201, 'saiwaichou', '2026-10-10')], 'saiwaichou', '2026-10-10');
+  assert.equal(todayOld.rows[0].marker.rainbow, false);
+  const todayNew = rainbowTodayRows(sai, [mk(true, '2026-11-26T00:00:00.123950Z', 1201, 'saiwaichou', '2026-10-10')], 'saiwaichou', '2026-10-10');
+  assert.equal(todayNew.rows[0].marker.rainbow, true);
+  // 時差なしの時刻は受け付けない。
+  assert.equal(Number.isNaN(isoTime('2026-11-26T12:00:00.123456')), true);
 });

@@ -397,7 +397,7 @@ def _valid_rainbow_mark(mark):
                 and date.fromisoformat(mark.get('day', '')).isoformat() == mark['day']
                 and type(mark.get('rack')) is int and 0 < mark['rack'] < 100000
                 and isinstance(mark.get('on'), bool) and isinstance(mark.get('updated_at'), str)
-                and _timestamp(mark['updated_at']) is not None)
+                and _event_time(mark['updated_at']) is not None)
     except (TypeError, ValueError):
         return False
 
@@ -427,7 +427,9 @@ def pull_shared_rainbow(store, folder):
         rows = [r for r in rows if not is_hidden_machine(mark['store'], r[0])]
         if not rows:
             continue
-        newer = all(not at or _timestamp(mark['updated_at']) > _timestamp(at) for _m, _on, at in rows)
+        mark_at = _event_time(mark['updated_at'])
+        row_ats = [_event_time(at) for _m, _on, at in rows]
+        newer = all(at is None or mark_at >= at for at in row_ats)
         if not newer:
             continue
         if any((on == 1) != mark['on'] for _m, on, _at in rows) or any(at != mark['updated_at'] for *_x, at in rows):
@@ -1069,7 +1071,9 @@ class Store:
                 raise ValueError('未取り込みの🌈の形式が不正です。')
             key = (mark['store'], mark['day'], mark['rack'])
             previous = pending.get(key)
-            if previous and _timestamp(previous['updated_at']) > _timestamp(mark['updated_at']):
+            prev_at = _event_time(previous['updated_at']) if previous else None
+            mark_at = _event_time(mark['updated_at'])
+            if prev_at is not None and mark_at is not None and prev_at > mark_at:
                 continue
             found = self.db.execute('SELECT machine, payload FROM days WHERE store=? AND day=? AND rack=?', key).fetchall()
             # 表示しない機種だけの行は無いものとして扱う（set_rainbow・_save_rows と同じ）。捨てずに控えに残す。
@@ -1123,11 +1127,9 @@ class Store:
                 previous += [json.loads(raw).get('rainbow_at') for _machine, raw in found]
                 stamps = []
                 for value in previous:
-                    try:
-                        if value:
-                            stamps.append(_timestamp(value))
-                    except (TypeError, ValueError):
-                        pass
+                    parsed = _event_time(value)
+                    if parsed is not None:
+                        stamps.append(parsed)
                 latest = max(stamps, default=None)
                 if latest and now <= latest:
                     now = latest + timedelta(milliseconds=1)
@@ -1779,17 +1781,18 @@ RAINBOW_MARK = '🌈'
 
 def _newer_rainbow(local, incoming):
     """保存済みの台 [local] と、保存する台 [incoming] の🌈のうち、付け外しした時刻（rainbow_at）の新しい方の
-    {'rainbow': True?, 'rainbow_at': ...}（どちらにも無ければ空）。時刻の無い🌈（古い記録）は、時刻のある方に負ける。
-    同じ時刻なら保存する方。"""
+    {'rainbow': True?, 'rainbow_at': ...}（どちらにも無ければ空）。イベントと同じ小数6桁（時差つき）の時刻で
+    比較し、時刻の無い🌈（古い記録）は時刻のある方に負ける。小数6桁まで同じ時刻なら保存する方（incoming）。"""
     def state(row):
-        return {k: row[k] for k in ('rainbow', 'rainbow_at') if row.get(k) is not None}
+        out = {}
+        if row.get('rainbow') is True:
+            out['rainbow'] = True
+        if row.get('rainbow_at') is not None:
+            out['rainbow_at'] = row['rainbow_at']
+        return out
 
-    def at(row):
-        try:
-            return _timestamp(row['rainbow_at']) if row.get('rainbow_at') else None
-        except (TypeError, ValueError):
-            return None
-    mine, theirs = at(local), at(incoming)
+    mine = _event_time(local.get('rainbow_at'))
+    theirs = _event_time(incoming.get('rainbow_at'))
     if theirs is None and mine is None:
         return state(incoming) or state(local)
     if theirs is None:

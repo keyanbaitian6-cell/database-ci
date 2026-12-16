@@ -39,6 +39,39 @@ class IdleRack {
   int get spanDays => calendarDays(from, latest.day);
 }
 
+/// B5 の日別照合で、過去日の全配列を複製・保持せずに比較・並び替えに使う最小の値。
+class IdleRackSummary {
+  const IdleRackSummary({
+    required this.from,
+    required this.latest,
+    required this.count,
+    required this.maxGames,
+  });
+
+  factory IdleRackSummary.fromRack(IdleRack rack) => IdleRackSummary(
+    from: rack.from,
+    latest: rack.latest,
+    count: rack.days.length,
+    maxGames: rack.maxGames,
+  );
+
+  final String from;
+  final SlotRecord latest;
+  final int count;
+  final int maxGames;
+
+  /// 続いた期間（カレンダーの日数、最初の日と選んだ日を含む）。
+  int get spanDays => calendarDays(from, latest.day);
+
+  /// 次の1日 [record] を足して連続期間を1日進める。
+  IdleRackSummary extend(SlotRecord record) => IdleRackSummary(
+    from: from,
+    latest: record,
+    count: count + 1,
+    maxGames: record.games > maxGames ? record.games : maxGames,
+  );
+}
+
 /// [from] から [to] までのカレンダーの日数（両端を含む）。
 int calendarDays(String from, String to) =>
     DateTime.parse('${to}T00:00:00Z')

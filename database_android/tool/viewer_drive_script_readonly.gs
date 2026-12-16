@@ -48,7 +48,21 @@ const RAINBOW_FILE = { name: 'database-rainbow-shared.json', beside: 'database-v
 // 1回の要求と保存全体の上限を分ける。古い印・外した印も削らない。
 const RAINBOW_MAX = 5000;
 const RAINBOW_STORED_MAX = 100000;
-const EVENT_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/;
+const EVENT_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/;
+
+function parseEventTime(value) {
+  if (typeof value !== 'string') return null;
+  const m = EVENT_TIME.exec(value);
+  if (!m) return null;
+  const frac = (m[2] || '').slice(0, 6).padEnd(6, '0');
+  const zone = m[3] === 'Z' ? 'Z' : m[3].replace(/^([+-]\d{2}):?(\d{2})$/, '$1:$2');
+  const ms = Date.parse(m[1] + '.' + frac.slice(0, 3) + zone);
+  return Number.isFinite(ms) ? { ms: ms, us: Number(frac.slice(3, 6)) } : null;
+}
+
+function compareEventTime(a, b) {
+  return a.ms !== b.ms ? a.ms - b.ms : a.us - b.us;
+}
 
 function doGet(e) {
   if (e?.parameter?.file === 'diagnostic') return respond(JSON.stringify({format:'database-release', release:SCRIPT_RELEASE, capabilities:['rainbow-storage-v2','recommendation-results','remote-curves']}));
@@ -145,7 +159,9 @@ function postRainbow(marks) {
     let changed = 0;
     for (const m of incoming) {
       const old = marksByKey[markKey(m)];
-      if (old && Date.parse(m.updated_at) < Date.parse(old.updated_at)) continue;
+      const newAt = parseEventTime(m.updated_at);
+      const oldAt = old ? parseEventTime(old.updated_at) : null;
+      if (old && oldAt && (!newAt || compareEventTime(newAt, oldAt) < 0)) continue;
       if (old && old.on === m.on && old.updated_at === m.updated_at) continue;
       marksByKey[markKey(m)] = m;
       changed++;
@@ -179,7 +195,7 @@ function validMarks(marks, max = RAINBOW_MAX) {
     if (typeof m.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(m.day)) return null;
     if (typeof m.rack !== 'number' || !Number.isInteger(m.rack) || m.rack < 1 || m.rack > 99999) return null;
     if (typeof m.on !== 'boolean') return null;
-    if (typeof m.updated_at !== 'string' || !EVENT_TIME.test(m.updated_at) || isNaN(Date.parse(m.updated_at))) return null;
+    if (!parseEventTime(m.updated_at)) return null;
     result.push({ store: m.store, day: m.day, rack: m.rack, on: m.on, updated_at: m.updated_at });
   }
   return result;

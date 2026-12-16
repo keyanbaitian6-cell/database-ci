@@ -2429,3 +2429,39 @@
 - 共通の決まり：AGENTS.md のとおり、自分の変えたファイルだけをコミットする。試験は弱めない。不具合ごとに再発を捕まえる試験を足す。対象サイトに接続しない。`outcomes`・`decisions` を開かない。Google スクリプトを変えたら、利用者の貼り替えが要ることを報告に書く（貼り替えは利用者が頼んだときだけ）。表示が変わるときは、閲覧ページ・共有カレンダーの公開が要るかを書く。
 - Gemini の分は `cloud/…` ブランチで渡し、PC の Claude が取り込んで全体ゲート・送信・公開をする（AGENTS.md の手順）。Codex は手元で作業する。全体ゲートで ALL PASSED になってから `tools/push_ci.py` で送る。
 - 次の手順：Claude は 03・04 から始める（完了の条件を利用者に見せてから）。
+
+### 2026-12-17 Gemini（クラウド）：Codex 点検の 16（🌈の小数6桁時刻比較）・14（B5低稼働集計の軽量化）を修正（12 は Codex の 01・02 取り込み待ち）
+
+- **依頼**：Codex の点検22件（`../outputs/codex-review-20261217/報告.md`）のうちクラウド担当の 16・14・12。作業前に正本 `imakurudev-eng/database`（`9533484`）と `keyanbaitian6-cell/database-ci`（`9cea20f`）の両 `main` を取得し、新しい `database-ci/main` を基準に独立ワークツリーで実施した。
+- **ブランチ名**：`cloud/20261217-review-16-14`（`imakurudev-eng/database` へ push。`main` への push・PR 作成なし）
+- **基準コミット**：`9cea20fa27a874191b87d39f6f49f6686a103942`（`database-ci/main`。正本 `origin/main` `9533484` を包含：左0・右2）
+- **12 の扱い（未着手・待機）**：基準コミット `9cea20f` の `main` には Codex 担当の A（01・02）がまだ入っていないため、分担表および依頼の条件（「main に Codex の 01・02 の修正が入ってから」）に従い、`database_android/web/pscube/data.mjs`・`viewer_bridge.mjs`・`meruhen_cloud_sync.gs` を含む 12 は今回は触らず待機とした。担当外ファイル（`site777_*`・`forward_validation.py`・`browser_import.py`・`viewer_main.dart`・`web/index.html`・`storage_report.mjs` 等）も一切未接触。
+- **変更ファイル（10ファイル＋本記録）と方針**：
+  1. **16（🌈の同じミリ秒内の順番・同時刻規則の統一）**：
+     - 共通規則：イベントと同じく **時差付き ISO 時刻を小数6桁（マイクロ秒）まで比較** し、新しい方を採用する。小数6桁まで完全に同一時刻（時差表記違いを含む）の場合は後から来た方（`incoming`）を採用し、同じ状態（`on`）かつ同じ時刻文字列の再適用は無変更とする。
+     - `database/core.py`：`_valid_rainbow_mark`・`pull_shared_rainbow`・`_merge_pending_rainbow_marks`・`set_rainbow`・`_newer_rainbow` をイベントと共通の `_event_time`（時差必須・小数6桁）へ統一。`_newer_rainbow` の `state(row)` も解除時に `rainbow: False` を残さない正規化にそろえた。
+     - `share_viewer/data.mjs`：`isoTime`・`validMark`・`applyRainbowMarks`・`mergeMarks`・`markTime`・`rainbowTodayRows` でイベントと共通の `parseEventTime`・`compareEventTime`（小数6桁比較）を使うよう修正し、同時刻規則をそろえた。
+     - `database_android/tool/viewer_drive_script.gs`：`postRainbow` と `validMarks` でイベントと共通の `parseEventTime`・`compareEventTime` を使うよう修正。
+     - `database_android/tool/viewer_drive_script_readonly.gs`：`viewer_drive_script.gs` と同じ `EVENT_TIME`・`parseEventTime`・`compareEventTime` を導入し、`postRainbow`・`validMarks` の挙動を完全にそろえた。
+     - 回帰試験：`database/tests/test_rainbow.py`・`database_android/tool/test_share_viewer.mjs`・`database_android/tool/test_viewer_drive_script.mjs`（両 `.gs` 対象）に、`.123900Z` 解除後に `.123100Z` 付与が届いた場合の解除保持・逆順到着・時差表記違いの同一時刻（小数6桁一致）・同内容再送無変更・時差なし拒否を追加。
+  2. **14（B5 の低稼働集計で過去配列の毎日コピーを廃止）**：
+     - `database_android/lib/variety_idle.dart`：比較・並び替えに要る最小の値（先頭日 `from`・最新の台 `latest`・件数 `count`・最大回転数 `maxGames`）だけを持つ `IdleRackSummary`（`fromRack`・`extend`・`spanDays`）を追加。既存の `IdleRack`・`idleVarietyRacks`・画面表示は変更なし。
+     - `database_android/lib/variety_pages_check.dart`：`_runs` の保持型を `List<SlotRecord>` から `IdleRackSummary` へ変更し、`addDay` で配列複製をせず `O(1)` で1日進めるようにした。`_compareIdle` は従来どおり全件計算 `idleVarietyRacks` と `idleTexts` / `idleSummaryTexts` で照合する。
+     - 回帰試験：`database_android/test/variety_pages_check_test.dart` に、180日連続低稼働（途中日の最大回転数499G・店の欠日3日）・欠台リセット・同台番の機種変更・しきい値境界（500G/1000G）を含む全件計算との全日一致試験を追加。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 16：PC（JST・UTC）の🌈小数6桁比較・同時刻規則・関連回帰 | 済 | `TZ=JST-9`（実測 `+09:00`）で `test_rainbow.py` ほか関連10本 **103/103 PASS**、`TZ=UTC`（実測 `+00:00`）で `test_rainbow.py`・`test_event_calendar.py` **41/41 PASS** |
+| 16：共有カレンダー・Google スクリプト2本の小数6桁比較・同時刻規則・生成物整合 | 済 | `build_daily_learning.mjs --check`・`build_event_candidates.mjs --check`・`build_event_history_share.mjs --check` OK、`node --test`（`test_share_viewer`・`test_viewer_drive_script`・`test_viewer_drive_script_readonly`・`test_rainbow_today`・`test_variety_week`・`test_daily_learning`・`test_event_candidates`・`test_event_history_shared`）**115/115 PASS**、`stage_share_viewer.py` OK（20ファイル、版 `e062bcea6edb`） |
+| 14：B5 低稼働の最小集計化・全件計算との一致（108/180日＋180日連続境界） | 済 | `flutter analyze --no-pub --no-fatal-infos` エラー・警告0、`flutter test --no-pub test/variety_pages_check_test.dart test/variety_idle_test.dart test/rainbow_marks_test.dart` **30/30 PASS**（試験用の一時 `assets/database_seed.json` は確認後に削除済み） |
+| PC 全試験（`selenium` 依存・WebView2 含む）・Playwright 実ブラウザ試験・全体ゲート（`check_before_build.sh`） | 未確認 | クラウド担当範囲の関連単体試験のみ実行。PC 側で `main` 取り込み後に全体ゲートで確認する |
+| 12（共有イベントの受理条件統一） | 未着手（待機） | Codex の 01・02 が `main` に入ってから着手する |
+| Google スクリプト貼り替え・Web 公開・実機（iPhone）確認 | 未実施・未確認 | Google スクリプトは自分で貼り替えていない。Web 公開・APK 更新なし |
+
+- **配布・反映が必要な項目（取り込み後の手順）**：
+  - **Google スクリプト（利用者の貼り替えが必要、`GOOGLE_SCRIPTS.md` 手順・既存デプロイ更新）**：
+    - `database_android/tool/viewer_drive_script.gs`（改行そろえ SHA-256 先頭12文字：`42b15911cc93`）
+    - `database_android/tool/viewer_drive_script_readonly.gs`（改行そろえ SHA-256 先頭12文字：`fabdb744fec4`）
+  - **共有カレンダー（`database-share`）**：`share_viewer/data.mjs` を変更したため、`stage_share_viewer.py` による再公開が必要。
+  - **閲覧ページ（`database-viewer`）**：`variety_pages_check.dart`・`variety_idle.dart` を変更したため、取り込み・全体ゲート後に再公開が必要。
+  - **PC アプリ**：`database/core.py` を変更したため、取り込み後に `database/start.cmd` 再起動で反映（EXE 不要）。Android APK は指示待ちで未更新。

@@ -682,26 +682,29 @@ export function idleVarietyRacks(byDay, store, day, {minDays = IDLE_DEFAULT_DAYS
  * 印は {store, day, rack, on, updated_at}。台の記録の rainbowAt（PCで付け外しした時刻）より新しい印だけ表示に使う。
  */
 
-/** ISOの時刻をミリ秒に（小数6桁などは3桁にそろえる：iPhoneのSafariで読めるように）。読めなければ NaN。 */
+/** ISOの時刻をミリ秒に（イベントと同じ parseEventTime を共用）。読めなければ NaN。 */
 export function isoTime(text) {
-  if (typeof text !== 'string') return NaN;
-  return Date.parse(text.replace(/(\.\d{3})\d+/, '$1'));
+  const parsed = parseEventTime(text);
+  return parsed ? parsed.ms : NaN;
 }
 
 /** 印の形を確かめる（メルヘンの店だけ）。 */
 export function validMark(m) {
   return !!m && typeof m === 'object' && Object.hasOwn(MERUHEN_STORES, m.store) && DAY.test(m.day ?? '')
-    && Number.isInteger(m.rack) && m.rack > 0 && typeof m.on === 'boolean' && Number.isFinite(isoTime(m.updated_at));
+    && Number.isInteger(m.rack) && m.rack > 0 && typeof m.on === 'boolean' && parseEventTime(m.updated_at) != null;
 }
 
-/** 印を台に反映する（台の rainbowAt より新しいものだけ）。変えた台の数を返す。 */
+/** 印を台に反映する（小数6桁の時刻比較。新しい方、小数6桁まで同じ時刻なら印を優先し、同内容なら無変更）。変えた台の数を返す。 */
 export function applyRainbowMarks(byDay, marks) {
   let changed = 0;
   for (const m of marks) {
     if (!validMark(m)) continue;
+    const markAt = parseEventTime(m.updated_at);
     for (const r of byDay.get(`${m.store}|${m.day}`) ?? []) {
       if (r.rack !== m.rack) continue;
-      if (r.rainbowAt && !(isoTime(m.updated_at) > isoTime(r.rainbowAt))) continue;
+      const rowAt = r.rainbowAt ? parseEventTime(r.rainbowAt) : null;
+      if (rowAt && compareEventTime(markAt, rowAt) < 0) continue;
+      if (Boolean(r.rainbow) === m.on && r.rainbowAt === m.updated_at) continue;
       r.rainbow = m.on;
       r.rainbowAt = m.updated_at;
       changed++;
@@ -710,15 +713,17 @@ export function applyRainbowMarks(byDay, marks) {
   return changed;
 }
 
-/** 印を [into] に足す（同じ店・日・台は時刻の新しい方）。 */
+/** 印を [into] に足す（同じ店・日・台は小数6桁の時刻の新しい方、同じ時刻なら後から来た方）。 */
 export function mergeMarks(into, incoming) {
-  const map = new Map(into.filter(validMark).map(m => [`${m.store}|${m.day}|${m.rack}`, m]));
-  for (const m of incoming) {
-    if (!validMark(m)) continue;
-    const key = `${m.store}|${m.day}|${m.rack}`;
-    const old = map.get(key);
-    if (old && isoTime(m.updated_at) < isoTime(old.updated_at)) continue;
-    map.set(key, m);
+  const map = new Map();
+  for (const list of [into, incoming]) {
+    for (const m of list) {
+      if (!validMark(m)) continue;
+      const key = `${m.store}|${m.day}|${m.rack}`;
+      const old = map.get(key);
+      if (old && compareEventTime(parseEventTime(m.updated_at), parseEventTime(old.updated_at)) < 0) continue;
+      map.set(key, m);
+    }
   }
   return [...map.values()];
 }
@@ -727,8 +732,8 @@ export function mergeMarks(into, incoming) {
 export function markTime(now, ...previous) {
   let at = now;
   for (const p of previous) {
-    const t = isoTime(p);
-    if (Number.isFinite(t) && at <= t) at = t + 1;
+    const t = parseEventTime(p);
+    if (t && at <= t.ms) at = t.ms + 1;
   }
   return new Date(at).toISOString();
 }
@@ -824,7 +829,8 @@ export function rainbowTodayRows(byDay, marks, store, day) {
     const marker = {store, day, rack: x.rack, machine: actual?.machine ?? x.machine,
       rainbow: actual?.rainbow ?? false, rainbowAt: actual?.rainbowAt ?? null};
     const mark = markMap.get(`${store}|${day}|${x.rack}`);
-    if (mark && (!marker.rainbowAt || isoTime(mark.updated_at) > isoTime(marker.rainbowAt))) {
+    const rowAt = marker.rainbowAt ? parseEventTime(marker.rainbowAt) : null;
+    if (mark && (!rowAt || compareEventTime(parseEventTime(mark.updated_at), rowAt) >= 0)) {
       marker.rainbow = mark.on;
       marker.rainbowAt = mark.updated_at;
     }

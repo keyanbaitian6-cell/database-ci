@@ -330,3 +330,32 @@ test('共有イベントの小数秒6桁比較：同ミリ秒内の削除復活�
     assert.match(d3.post({file: kind, events: [{store: extra.store || 'nagamachiminami', ...(extra.rate ? {rate: extra.rate} : {}), day: '2026-12-14', name: '旧形式'}]}).error, /形式が不正/);
   }
 });
+
+test('共有🌈の小数秒6桁比較と同時刻規則：同ミリ秒内の逆順到着で古い付与に戻らない（両スクリプト、点検16）', async () => {
+  for (const name of ['viewer_drive_script.gs', 'viewer_drive_script_readonly.gs']) {
+    const code = await fs.readFile(new URL('./' + name, import.meta.url), 'utf8');
+    // 解除（.123900Z）が先、古い付与（.123100Z）が後でも解除を保つ。
+    const d1 = drive({}, code);
+    assert.equal(d1.post({file: 'rainbow', marks: [mark(660, false, '2026-11-26T00:00:00.123900Z')]}).changed, 1, name);
+    const stale = d1.post({file: 'rainbow', marks: [mark(660, true, '2026-11-26T00:00:00.123100Z')]});
+    assert.deepEqual([stale.ok, stale.changed], [true, 0], name);
+    assert.equal(d1.get('rainbow').marks[0].on, false, name);
+    // 逆順（古い付与→新しい解除、時差表記違い）でも解除が勝つ。
+    const d2 = drive({}, code);
+    d2.post({file: 'rainbow', marks: [mark(660, true, '2026-11-26T09:00:00.123100+09:00')]});
+    const newer = d2.post({file: 'rainbow', marks: [mark(660, false, '2026-11-26T00:00:00.123900Z')]});
+    assert.deepEqual([newer.ok, newer.changed], [true, 1], name);
+    assert.equal(d2.get('rainbow').marks[0].on, false, name);
+    // 小数6桁まで一致する真の同時刻（時差表記違い）は後から来た方が勝つ。
+    const d3 = drive({}, code);
+    d3.post({file: 'rainbow', marks: [mark(661, true, '2026-11-26T03:00:00.123456Z')]});
+    const sameOff = d3.post({file: 'rainbow', marks: [mark(661, false, '2026-11-26T12:00:00.123456+09:00')]});
+    assert.deepEqual([sameOff.ok, sameOff.changed], [true, 1], name);
+    assert.equal(d3.get('rainbow').marks[0].on, false, name);
+    const sameOn = d3.post({file: 'rainbow', marks: [mark(661, true, '2026-11-26T12:00:00.123456+0900')]});
+    assert.deepEqual([sameOn.ok, sameOn.changed], [true, 1], name);
+    assert.equal(d3.get('rainbow').marks[0].on, true, name);
+    // 同じ内容・同じ時刻文字の再送は無変更。
+    assert.equal(d3.post({file: 'rainbow', marks: [mark(661, true, '2026-11-26T12:00:00.123456+0900')]}).changed, 0, name);
+  }
+});
