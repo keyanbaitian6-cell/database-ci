@@ -243,4 +243,35 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+  testWidgets('顔文字ボタンの読み上げも半角カナの機種名を全角にそろえる（点検15）', (tester) async {
+    const half = ['ﾏｲｼﾞｬｸﾞﾗｰV', 'ｺﾞｰｺﾞｰｼﾞｬｸﾞﾗｰ3', '機種C', '機種D'];
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecommendationsView(
+              records: [
+                for (final name in half)
+                  for (var i = 0; i < 7; i++) row(name, i + 100, net: 3000),
+              ],
+              plans: [
+                {...recommendationDefault, 'machines': half},
+              ],
+              results: const [],
+              onResult: (_) async {},
+              onOpen: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final face = find.byKey(const ValueKey('recommendation-face:0:100:0'));
+    expect(face, findsOneWidget);
+    final label = tester.getSemantics(face).label;
+    expect(label, contains('マイジャグラーV'));
+    expect(label, isNot(matches(RegExp(r'[ｦ-ﾟ]'))));
+    semantics.dispose();
+  });
 }

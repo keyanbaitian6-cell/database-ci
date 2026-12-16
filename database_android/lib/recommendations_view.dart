@@ -204,7 +204,8 @@ class _RecommendationsViewState extends State<RecommendationsView> {
                                                   'recommendation-face:$slot:${row.rack}:$i',
                                                 ),
                                                 label:
-                                                    '${days[i]} $machine ${row.rack}番の顔文字',
+                                                    // 読み上げも表示と同じ全角の名前にする（点検15）。
+                                                    '${days[i]} ${displayMachineName(machine)} ${row.rack}番の顔文字',
                                                 display: face.isEmpty
                                                     ? '—'
                                                     : face,

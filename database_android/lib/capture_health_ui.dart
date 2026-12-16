@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'capture_health.dart';
+import 'list_views.dart' show displayMachineName;
 import 'release_info.dart';
 import 'models.dart';
 
@@ -56,7 +57,11 @@ Future<void> showCaptureHealth(
       title: const Text('更新・差枚の取得状況'),
       content: SizedBox(
         width: 560,
-        child: SingleChildScrollView(child: Text(lines.join('\n\n'))),
+        // 端末の診断（照合の「一致しない」例など）や同期の状況には保存したままの機種名が入り、長町南・P-STATIONは
+        // 半角カナで閲覧ページの字体に無く□になる。表示するときだけ全角にそろえる（点検15。元の文字列・照合は変えない）。
+        child: SingleChildScrollView(
+          child: Text(lines.map(displayMachineName).join('\n\n')),
+        ),
       ),
       actions: [
         TextButton(
