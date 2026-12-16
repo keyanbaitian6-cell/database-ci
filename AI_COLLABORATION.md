@@ -2449,3 +2449,4 @@
 | 送信と CI | この下に追記 | `python tools/push_ci.py` |
 | iPhone 実機 | 未確認 | 実機・実 Google には触れていない |
 - **送信と CI（12/17）**：`4fdfe48` を `database-ci` へ送った。CI [49842694757](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/49842694757) は、`pc`（ubuntu・windows）が成功、`full` が**失敗**。落ちたのは `test_viewer_shared_calendar_browser` で、P’s CUBE のカレンダーのイベント名を3回打っても入らず、「保存」が30秒押せないままだった。10月下旬にも同じ落ち方があり（`ai_collaboration/2026-10-16_31.md`、単独では合格）、負荷で文字入力を取りこぼす試験側の不安定さで、今回の変更とは関係ない画面。→ 3回打っても違うときは入力欄に直接入れ（`fill`）、中身がそろったことを確かめてから押すようにした（`test_viewer_shared_calendar_browser.mjs` だけ）。ゲートの閲覧ページで3回とも合格。打つ処理を止めた一時的な写しでも合格し、直接入れる経路が効くことを確かめた（写しは消した）。閲覧ページは変わらないので再公開しない。
+- **CI（12/17）**：`e3133b8` を `database-ci` へ送った。この送信には、同じ作業コピーにあった別のAIのコミット `189fe8f`・`5938cad` も含まれる。CI [49846275918](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/49846275918) は `full`・`pc`（ubuntu・windows）ともに**成功**。12/15 の CI の失敗は、これで解消した。
