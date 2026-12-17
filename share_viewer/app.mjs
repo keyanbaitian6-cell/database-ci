@@ -13,7 +13,7 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
 import {absentDayText, parseAbsentDays, 
-  MERUHEN_STORES, netEstimateNote, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, indexRecords, lowGamesNote,
+  MERUHEN_STORES, netEstimateNote, netBreakdown, netBreakdownText, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, indexRecords, lowGamesNote,
   meruhenRecords, mergeEvents, monthWeeks, pscubeRecords, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
   IDLE_DAY_CHOICES, IDLE_DEFAULT_DAYS, IDLE_DEFAULT_GAMES, IDLE_GAMES_CHOICES, idleVarietyRacks, storeDays,
   sharedRainbowCanBatch, storedRainbowMarks, sendRainbowBatches, RAINBOW, lastRainbowDay, lastRainbowText, rackMark, storeHasRainbow,
@@ -394,7 +394,8 @@ function render() {
   const weeks = monthWeeks(state.year, state.month);
   // 月間の勝率（2026-10-18 利用者「月ごとに月間の勝率出す」）：その月の日の台数を足して割る。
   const monthRate = periodWinRate(model.byDay, model.summaries, state.store, monthDayList(state.year, state.month));
-  const monthNets = monthDayList(state.year, state.month).flatMap(day => model.byDay.get(`${state.store}|${day}`) ?? []).filter(r => r.net != null);
+  const monthRecords = monthDayList(state.year, state.month).flatMap(day => model.byDay.get(`${state.store}|${day}`) ?? []);
+  const monthNets = monthRecords.filter(r => r.net != null);
   const monthNet = monthNets.length ? monthNets.reduce((sum, r) => sum + r.net, 0) : null;
   const exchange = state.store === 'pscube:c740601:20'
     ? {loan: 50, payout: 58}
@@ -451,6 +452,7 @@ function render() {
       <div class="month-stats" aria-label="月間の集計">
         <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—'}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・${count(monthRate.won)} / ${count(monthRate.judged)}台プラス` : '勝率データなし'}</span></div>
         <div class="month-stat" data-month-net><span class="stat-label">月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}</span><span class="stat-value num ${monthNet == null ? '' : tone(monthNet)}">${monthNet == null ? '—' : signed(monthNet)}<small>${monthNet == null ? '' : '枚'}</small></span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・延べ${count(monthNets.length)}台`}</span></div>
+        ${monthRecords.length ? netBreakdownBox(monthRecords) : ''}
         ${exchange ? `<div class="exchange-summary" data-month-exchange><div class="exchange-head"><span>交換額換算（参考）</span><strong class="exchange-value num">${exchangeAmount}</strong></div><p class="exchange-rate">${exchange.loan}枚貸し・${exchange.payout}枚交換 ／ 1枚${exchange.payout === 50 ? '20' : `約${(1000 / exchange.payout).toFixed(2)}`}円で換算</p><p class="exchange-note">取得できた差枚だけの参考額です。<br>実収支ではありません。</p><details class="exchange-info"><summary>換算について</summary><p>過去月も現在指定の交換条件で換算しています。貸出・交換の枚数はそれぞれ1,000円相当として計算。現金投資時の貸出・交換の差は含みません。現金投資か持ちメダル遊技かによって収支は変わります。${monthNets.some(r => r.estimated) ? '元の差枚に推定値があれば、換算額にもその誤差を含みます。' : ''}差枚が分かる台だけの合計を換算し、差枚データがない月は「—」と表示します。</p></details></div>` : ''}
       </div>
       ${comment ? `<div class="day-comment" data-day-comment><span class="stat-label">ひとこと</span><p>${esc(comment)}</p></div>` : ''}
@@ -498,6 +500,16 @@ function render() {
       <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。＊＝前日までに入力した記録がないイベント。</p>
     </section>`;
   fitMonthStats();
+}
+
+/**
+ * 月間差枚の内訳（2026-12-18、data.mjs netBreakdown）。月間差枚と同じ台を延べで数え、どこまで確かな値かを1行で出す。
+ * 説明は「内訳について」に畳み、取得元ごとの推定の説明（日の画面と同じ netEstimateNote）も添える。
+ */
+function netBreakdownBox(records) {
+  const note = netEstimateNote(records);
+  return `<div class="net-breakdown" data-net-breakdown><p>差枚の内訳（延べ）：${esc(netBreakdownText(netBreakdown(records)))}</p>
+    <details class="net-breakdown-info"><summary>内訳について</summary><p>取得値は取得元にあった差枚です（営業終了後の最終値とは限りません）。推定値はグラフなどから計算した値です。要確認は推定値のうち確かめが必要な値で、推定値の台数に含まれます。差枚なしは、台の記録はあるのに差枚が分からない台で、月間差枚には入っていません。記録のない台・日は数えていません。</p>${note ? `<p>${esc(note)}</p>` : ''}</details></div>`;
 }
 
 // フォント拡大で数値が収まらない場合は、その項目内でも上下に分ける。

@@ -255,6 +255,8 @@ try {
     assert.equal(await page.locator('.anchor[aria-pressed="false"]').first().evaluate(e => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)');
     await page.getByRole('button', {name: 'P-STATION', exact: true}).click();
     assert.match(await page.locator('[data-month-net]').innerText(), /月間差枚\s*\+3,121枚\s*取得分 1日・延べ2台/);
+    // 月間差枚の内訳（2026-12-18）：元の差枚2台だけ。0台の区分は出さない。
+    assert.match(await page.locator('[data-net-breakdown] > p').innerText(), /^差枚の内訳（延べ）：取得値 2台$/);
     assert.match(await page.locator('[data-month-exchange]').innerText(), /交換額換算（参考）\s*約＋5\.4万円/);
     assert.match(await page.locator('[data-month-exchange]').innerText(), /50枚貸し・58枚交換/);
     assert.equal(await pressed.innerText(), 'P-STATION');
@@ -300,6 +302,13 @@ try {
     await page.keyboard.press('Escape');
     await page.waitForSelector('.sheet', {state: 'detached'});
     assert.match(await page.locator('[data-month-net]').innerText(), /月間差枚（推定含む）\s*\+1,417枚\s*取得分 1日・延べ1台/);
+    // 月間差枚の内訳（2026-12-18）：推定の1台は「取得分 延べ1台」と同じ数。差枚の分からない2台は別に数える。
+    const breakdown = page.locator('[data-net-breakdown]');
+    assert.match(await breakdown.locator('> p').innerText(), /^差枚の内訳（延べ）：推定値 1台・差枚なし 2台$/);
+    await breakdown.locator('summary').click();
+    assert.match(await breakdown.innerText(), /月間差枚には入っていません/);
+    assert.match(await breakdown.innerText(), /メルヘンの推定差枚は、グラフと最大持玉から計算しています。/);
+    assert.ok(await breakdown.evaluate(e => e.scrollWidth <= e.clientWidth), '内訳が横にはみ出さない');
 
     // お店のひとこと（2026-11-04）：台データのある最新の日（幸町は2日の1台）について、月の集計の下に1段。
     const comment = page.locator('[data-day-comment]');

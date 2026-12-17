@@ -16,7 +16,7 @@ import {
   rackWon, showWinRate, winRateText, daySummaries, calendarDay,
   monthDayList, periodWinRate, winRateYears, yearWinRates, loadFailureReason, loadFailureText,
   characterBirthdayCellLabel, characterBirthdayLabel, characterBirthdaysOn, parseCharacterBirthdays,
-  lowGames, lowGamesNote, machinePickups,
+  lowGames, lowGamesNote, machinePickups, netBreakdown, netBreakdownText,
 } from '../../share_viewer/data.mjs';
 
 function measurement(heights, withCurve = true) {
@@ -1034,4 +1034,43 @@ test('🌈の小数秒6桁比較と同時刻規則：同ミリ秒内の逆順到
   assert.equal(todayNew.rows[0].marker.rainbow, true);
   // 時差なしの時刻は受け付けない。
   assert.equal(Number.isNaN(isoTime('2026-11-26T12:00:00.123456')), true);
+});
+
+test('月間差枚の内訳：取得値・推定値（要確認は内数）・差枚なしを延べで数え、0の区分は出さない（2026-12-18）', () => {
+  const records = [
+    {net: 120, estimated: false, needsCheck: false},  // 取得値
+    {net: -300, estimated: false, needsCheck: false}, // 取得値
+    {net: 50, estimated: true, needsCheck: false},    // 推定値
+    {net: 0, estimated: true, needsCheck: true},      // 推定値・要確認（0枚も差枚のある台）
+    {net: null, estimated: true, needsCheck: true},   // 差枚なし（印があっても差枚が無ければ要確認に数えない）
+    {net: null, estimated: false, needsCheck: false}, // 差枚なし
+  ];
+  const b = netBreakdown(records);
+  assert.deepEqual(b, {obtained: 2, estimated: 2, review: 1, missing: 2});
+  // 取得値＋推定値は、月間差枚に足す台（差枚のある台）と同じ数。
+  assert.equal(b.obtained + b.estimated, records.filter(r => r.net != null).length);
+  assert.equal(netBreakdownText(b), '取得値 2台・推定値 2台（うち要確認 1台）・差枚なし 2台');
+  assert.equal(netBreakdownText({obtained: 0, estimated: 1234, review: 0, missing: 0}), '推定値 1,234台');
+  assert.equal(netBreakdownText({obtained: 0, estimated: 0, review: 0, missing: 3}), '差枚なし 3台');
+  assert.equal(netBreakdownText({obtained: 0, estimated: 0, review: 0, missing: 0}), '');
+});
+
+test('月間差枚の内訳：P-STATIONの元の差枚・推定（※）・差枚なしを、重複は1台・競合は除いて数える（2026-12-18）', () => {
+  const day = '2026-12-01';
+  const row = (rack, extra = {}) => ({store: 'c740601', rate: '20', day, rack, machine: 'マイジャグラーV', games: 3000, bb: 10, rb: 8, ...extra});
+  const est = (value, sure) => ({source_site: 'site777', net_estimate: {value, sure, method: 'site777-axis-pixels-v2'}});
+  const doc = {format: 'pscube-viewer', records: [
+    row(1, {net_medals: 500}),            // 取得値
+    row(2, est(300, true)),               // 推定値
+    row(3, est(-200, false)),             // 推定値・要確認
+    row(4),                               // 差枚なし
+    row(5, {net_medals: -100}), row(5, {net_medals: -100}),  // 同じ内容の重複は1台
+    row(6, {net_medals: 900}), row(6, {net_medals: 800}),    // 内容が違う競合は集計から外す
+  ]};
+  const byDay = indexRecords(pscubeRecords(doc));
+  const racks = byDay.get(`pscube:c740601:20|${day}`);
+  assert.deepEqual(netBreakdown(racks), {obtained: 2, estimated: 2, review: 1, missing: 1});
+  assert.equal(netBreakdownText(netBreakdown(racks)), '取得値 2台・推定値 2台（うち要確認 1台）・差枚なし 1台');
+  // 内訳の取得値＋推定値は、月間差枚に足す台（差枚のある台）と同じ。
+  assert.equal(racks.filter(r => r.net != null).length, 4);
 });

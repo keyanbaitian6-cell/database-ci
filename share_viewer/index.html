@@ -116,6 +116,12 @@
   .exchange-info summary{cursor:pointer;color:var(--color-apple-blue);font-weight:500}
   .exchange-info p{line-height:1.65;margin:6px 0 0}
   .month-stats .month-stat{padding:0 12px}
+  /* 月間差枚の内訳（2026-12-18）。交換額の欄と同じく、集計の幅いっぱいに出す。 */
+  .net-breakdown{grid-column:1/-1;border-top:1px solid #dde3ec;padding:12px 14px 0;text-align:left;font-size:12.5px;line-height:1.55;color:var(--color-slate)}
+  .net-breakdown > p{margin:0}
+  .net-breakdown-info{margin-top:4px}
+  .net-breakdown-info summary{cursor:pointer;color:var(--color-apple-blue);font-weight:500}
+  .net-breakdown-info p{line-height:1.65;margin:6px 0 0}
 
   /* お店のひとこと（2026-11-04）：月の集計と同じ枠で、文は左寄せ。左端に淡青アクセントで視認性を高める。 */
   .day-comment { max-width:540px; margin:12px auto 0; padding:12px 14px; border:1px solid #d8e2ef; border-left:4px solid #72acf0; border-radius:14px; background:#f8fbff; text-align:left; }
@@ -177,7 +183,7 @@
   .hero .month-stats { grid-template-columns:repeat(auto-fit,minmax(min(100%, 16rem),1fr)); }
   .month-stat { overflow-wrap:anywhere; }
   .stat-value { white-space:normal; overflow-wrap:anywhere; font-size:clamp(24px, 5.6vw, 32px); }
-  .stat-detail, .exchange-rate, .exchange-note, .exchange-info { font-size:13px; }
+  .stat-detail, .exchange-rate, .exchange-note, .exchange-info, .net-breakdown { font-size:13px; }
   .stat-label, .exchange-head { font-size:13.5px; }
   .exchange-head { flex-wrap:wrap; }
   .month-stat + .month-stat { border-left:0; }

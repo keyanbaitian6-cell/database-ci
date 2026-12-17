@@ -224,6 +224,33 @@ export function netEstimateNote(records) {
   return [...sources].map(site => notes[site] ?? notes.unknown).join('') + '推定値は確定値ではありません。※は要確認の値です。';
 }
 
+/**
+ * 月間差枚の内訳（2026-12-18 利用者「はいお願い」。SHARED_CALENDAR_UPDATE_20261110.md「推定値をどれだけ含むか」の案）。
+ * records には月間差枚と同じ台（byDay の、重複を1件にし、競合・ありえない値を外したあと）を渡す。延べ台数で数える。
+ * 取得値＝取得元の差枚（営業終了後の最終値とは限らない）、推定値＝グラフなどから計算した値、
+ * 要確認＝推定値のうち確かめが要るもの（推定値の内数で、別に足さない）、差枚なし＝台の記録はあるが差枚が分からない台
+ * （月間差枚に入らない）。記録の無い台・日は数えない（設置台数などの母数を推測しない）。
+ */
+export function netBreakdown(records) {
+  const result = {obtained: 0, estimated: 0, review: 0, missing: 0};
+  for (const r of records) {
+    if (r.net == null) result.missing++;
+    else if (r.estimated) { result.estimated++; if (r.needsCheck) result.review++; }
+    else result.obtained++;
+  }
+  return result;
+}
+
+/** 内訳の1行（例「取得値 1,200台・推定値 600台（うち要確認 12台）・差枚なし 34台」）。0台の区分は出さない。 */
+export function netBreakdownText({obtained, estimated, review, missing}) {
+  const n = (v) => v.toLocaleString('en-US');
+  return [
+    obtained ? `取得値 ${n(obtained)}台` : '',
+    estimated ? `推定値 ${n(estimated)}台${review ? `（うち要確認 ${n(review)}台）` : ''}` : '',
+    missing ? `差枚なし ${n(missing)}台` : '',
+  ].filter(Boolean).join('・');
+}
+
 /** 交換単価は丸めず、表示だけ丸める。小額は円で符号を保持する。 */
 export function exchangeValue(net, payout) {
   if (net == null || !payout) return '—';
