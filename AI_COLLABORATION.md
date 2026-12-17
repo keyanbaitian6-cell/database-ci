@@ -2686,7 +2686,7 @@
 - 試験：`test/answer_day_check_test.dart` 11件（合成108・180日で全日一致、前31日で切ると変わる日がある、新規予測は前30日で決まり前の日が欠けると変わる、当時の候補、欠け・1台の違い・日別キャッシュに無い日を検出 など）。`tool/test_viewer_storage_report.mjs` 20件、`tool/test_viewer_calendar_check_browser.mjs` に B6 を追加。
 - 途中の経過：答え合わせだけでゲートを始めたあと、新規予測も同じ窓で比べられると分かったので、ゲートを PC の試験の途中で止め（残ったプロセスが無いことを確認）、足してから流し直した。
 - 全体ゲート（`c6baebf`、`CHECK_BUILD_WORK=/c/w/cbw-b6`）：**ALL PASSED**。PC 1,661・UTC・Flutter 994・analyze（infos のみ）・閲覧ページの作成と stage・共有ページの stage・JS 111。
-- 送信：`py -3 tools/push_ci.py`（日本時間 12:57、`database-ci` `16ff780..c6baebf`。`c780edb`〔小さな直し〕・`5be126f`・`c6baebf` の3つ）。CI 49971761077 は記録時点で実行中。
+- 送信：`py -3 tools/push_ci.py`（日本時間 12:57、`database-ci` `16ff780..c6baebf`。`c780edb`〔小さな直し〕・`5be126f`・`c6baebf` の3つ）。CI 49971761077 は3ジョブとも成功。
 - 公開：閲覧ページ `database-viewer` `6056f67`（`index.html`・`main.dart.js`・`storage_report.mjs` の3つ。ゲートの `viewer` 段と改行を無視して比べ、差はこの3つだけ）。Pages 49971734340 成功、配信中の `main.dart.js` は公開物と SHA-256 一致（`e3d804e0f06b`）。共有カレンダーは変えていないので公開し直していない。Google スクリプトは .gs を変えていないので貼り替えない。APK は未更新（利用者の指示待ち）。
 
 | 要件 | 結果 | 証拠 |
@@ -2695,6 +2695,6 @@
 | 診断に行を出す・途中で終わったら B6 だけ止める | 済 | `test_viewer_storage_report.mjs` 20件、`test_viewer_calendar_check_browser.mjs` |
 | 全体ゲート | 済 ALL PASSED | PC 1,661・Flutter 994・JS 111（`c6baebf`） |
 | 閲覧ページの公開 | 済 | `6056f67`、Pages 49971734340、配信のハッシュ一致 |
-| CI | 実行中 | 49971761077 |
+| CI | 済（3ジョブ成功） | 49971761077 |
 | iPhone での一致・照合の時間 | 未確認 | 次の取り込み・同期のあとに利用者の診断で見る |
-- 次：B2〜B6 の画面の切り替えを B7 と一緒に行う（`VIEWER_DAY_STORE.md`「段階B6」の「次」）。
+- 次：B2〜B6 の画面の切り替えを B7 と一緒に行う（`VIEWER_DAY_STORE.md`「段階B6」の「次」）。`AGENTS.md` の段階B の予定の行も今に合わせた（`6c88f61`）。
