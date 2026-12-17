@@ -17,6 +17,7 @@ import 'machine_sections.dart';
 import 'models.dart';
 import 'next_day_check.dart';
 import 'variety_pages_check.dart';
+import 'answer_day_check.dart';
 import 'rainbow_today.dart' show rainbowTodayDay;
 import 'daily_net_page.dart';
 import 'daily_learning_fallback.dart';
@@ -473,6 +474,8 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (sync.saved) await _checkNextDayFromCache();
       // 段階B5：入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを、日別キャッシュ（全日）から作って照合する（表示は変えない）。
       if (sync.saved) await _checkVarietyFromCache();
+      // 段階B6（2026-12-17 決め直し）の1つ目：答え合わせを、日別キャッシュの窓（その日と前61暦日）から出して照合する（表示は変えない）。
+      if (sync.saved) await _checkAnswerFromCache();
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
@@ -576,6 +579,44 @@ class _ViewerHomeState extends State<ViewerHome> {
     final status = await checkViewerVariety(
       onDay: (rowsJson) => check.addDay(jsonDecode(rowsJson) as List),
       finish: () => jsonEncode(check.finish()),
+    );
+    if (status == 'match' || status == 'mismatch') {
+      saveViewerSetting(storeKey, '${(storeAt + 1) % stores.length}');
+      final next = pick.next;
+      if (next != null) saveViewerSetting(key, next);
+    }
+  }
+
+  Future<void> _checkAnswerFromCache() async {
+    final data = _data;
+    if (data == null || data.source == 'pscube') return;
+    // B2・B4と同じく、1回の更新で比べるのは1店の、最新の日と順に回す1日だけ。店は更新のたびに交互にし、
+    // 順に回す日は店ごとに「最後に比べた日」で覚える（answer_day_check.dart）。
+    const storeKey = 'database-viewer-b6-store';
+    final stores = {for (final r in data.records) r.store}.toList()..sort();
+    if (stores.isEmpty) return;
+    final storeAt =
+        (int.tryParse(loadViewerSetting(storeKey) ?? '') ?? 0) % stores.length;
+    final store = stores[storeAt];
+    final key = 'database-viewer-b6-day:$store';
+    final pick = pickScoreDays(
+      {
+        for (final r in data.records)
+          if (r.store == store) r.day,
+      },
+      loadViewerSetting(key),
+      rotating: 1,
+    );
+    final check = AnswerDayCheck(
+      data.records,
+      pick.targets,
+      store: store,
+      saved: data.answerCandidates,
+    );
+    final status = await checkViewerAnswer(
+      onDay: (rowsJson) => check.addDay(jsonDecode(rowsJson) as List),
+      finish: () => jsonEncode(check.finish()),
+      from: check.from,
     );
     if (status == 'match' || status == 'mismatch') {
       saveViewerSetting(storeKey, '${(storeAt + 1) % stores.length}');

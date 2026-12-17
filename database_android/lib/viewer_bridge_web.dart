@@ -289,6 +289,32 @@ Future<String?> checkViewerNextDay({
   }
 }
 
+@JS('databaseViewer.checkAnswer')
+external JSPromise<JSString?> _checkAnswer(
+  JSFunction onDay,
+  JSFunction finish,
+  JSString? from,
+);
+
+/// 段階B6（2026-12-17 決め直し）の1つ目：[checkViewerNextDay] と同じ形で、答え合わせを日別キャッシュの窓（その日と
+/// 前61暦日）から照合し、診断に控える。[from] より前の日は読まない。
+Future<String?> checkViewerAnswer({
+  required void Function(String rowsJson) onDay,
+  required String Function() finish,
+  String? from,
+}) async {
+  try {
+    final result = await _checkAnswer(
+      ((JSString day, JSString rows) => onDay(rows.toDart)).toJS,
+      (() => finish().toJS).toJS,
+      from?.toJS,
+    ).toDart;
+    return result?.toDart;
+  } on Object {
+    return null;
+  }
+}
+
 @JS('databaseViewer.checkVariety')
 external JSPromise<JSString?> _checkVariety(JSFunction onDay, JSFunction finish);
 
