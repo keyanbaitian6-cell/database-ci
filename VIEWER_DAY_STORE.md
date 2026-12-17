@@ -298,3 +298,20 @@ B0に着手する前にコードを読み直したところ、閲覧ページの
 - 2026-12-17 追記（Codex の点検 21）：12/17 0:44 の利用者の iPhone の診断で、照合の「バラエティ・イベントの画面の日別計算と照合」は最後まで終わった15回・途中で終わった0回。B5 の一致の行そのものは写真の外で未確認。
 - 次：B6（候補検証・過去の評価）の照合。そのあと、B2〜B5の画面の切り替えをB7（起動時の全件読み込みをやめる）と一緒に行う。
 - **2026-12-17 昼 追記（Claude）：B6 の対象の見直しが必要**。上の表の B6 の `next_day_backtest.dart`・`focus_validation.dart` は手元の検証ツール（`tool/*.dart`）と試験だけが読み、閲覧ページ（`viewer_main.dart` から import をたどった64ファイル）では使われていない。閲覧ページで全記録を受け取るのに B1〜B5 に入っていない画面は、答え合わせ（`AnswerCheckPage`。B4 の `dayCandidates` と B2 の `scoreRecord` の組み合わせを全日について）・日別差枚（`DailyNetPage`）・店の入れ方（`StorePatternPage`）・探索の予想（`ExploratoryForecastPage`）・候補一覧（`CandidateListPage`）・日次学習（`DailyLearningPage`）。**利用者の決定（12/17 昼）：B6 はこの6画面の照合に決め直す**（利用者「6画面で決め直す」。答え合わせから着手。`AI_COLLABORATION.md` 2026-12-17 昼）。
+
+## 段階B6：答え合わせ・新規予測の日別計算と照合／ほかの4画面の確かめ（2026-12-17 Claude。利用者「6画面で決め直す」）
+
+- **決め直した理由**：もとの B6 の対象（`next_day_backtest.dart`・`focus_validation.dart`）は手元の検証ツールだけが使い、閲覧ページでは動いていない。閲覧ページで全記録を受け取り、B1〜B5 に入っていない画面は6つあった。コードを読んで、それぞれ次のように扱う。
+  | 画面 | 使う記録 | 照合 |
+  |---|---|---|
+  | 答え合わせ（`AnswerCheckPage`・`answerCheckFor`） | 前の日の翌日候補（B4 の窓：前の日と前30暦日、幸町のジャグラー・ハナハナは前60暦日）＋その日の点数（前30暦日） | **新しく作った**（下） |
+  | 新規予測（試験）（`ExploratoryForecastPage`・`exploratoryCandidates`、方式 `blend`） | その日の同じ機種の指数（前30暦日）とその日の点数（前30暦日）。「直近5日の平均点」の方式だけは台の記録を過去へいくらでもたどるが、画面では使っていない | **新しく作った**（答え合わせと同じ窓で一緒に比べる） |
+  | 日別差枚（`DailyNetPage`・`dailyNet`） | その日の記録だけ | B1 で確かめ済み（カレンダーと同じ `dailyNet` を、差枚・台数・要確認・勝ち負けの全項目、全店・全日で比べている） |
+  | 店の入れ方（`StorePatternPage`・`storePatternDay`） | その日の記録だけ | B0 で確かめ済み（日ごとの全記録の中身の指紋を比べている）。ただし同じ日に同じ台番号が2件あると後の記録を使うので、並び順の違いは B0 では見えない（今のデータでは1日1台番号） |
+  | 候補一覧（`CandidateListPage`・`candidateListRows`） | `dayCandidates`（結果タブと同じ excludeNormal）・`candidateIsFocus`・`normalDayCandidates` | B4 で確かめ済み（同じ3つの計算を比べている。新しい計算は無い） |
+  | 日次学習（`DailyLearningPage`） | 記録は P-STATION の台のサイトのリンク（`rackModelCodes`）にだけ使う | メルヘン版では対象の記録が無く、照合は要らない |
+- **作ったもの**：`lib/answer_day_check.dart` の `AnswerDayCheck`。日別キャッシュを古い日から読み、窓（その日と前61暦日、`keepForAnswer`）だけで、答え合わせ（`answerCheckTexts`：候補・採点・当たりの台と点数・表の台と点数・くらべる目安・プラスの数・当時の候補を使ったか）と新規予測（`exploratoryTexts`）を出し、今の計算（本体の同じ窓）と1行ずつ比べる。当時保存した候補（`answerCandidates`）は両方に同じものを渡す。1回の更新で比べるのは、B2・B4 と同じく1店の「最新の日＋順に回す1日」（店は `database-viewer-b6-store` で交互、日は `database-viewer-b6-day:<店>`）。B5 のあとに動く。P’s CUBE版は対象外。
+- 橋渡し：`databaseViewer.checkAnswer(onDay, finish, from)`（`web/index.html`、`dayCheck` 共通、from より前の日は読まない）、`checkViewerAnswer`（`lib/viewer_bridge_web.dart`・stub）。診断：区切り `answer`（`storage_report.mjs` の `recordAnswer`・`answerHold`。途中で終わったら24時間は B6 だけ止める）。行は「答え合わせ・新規予測の日別計算（窓内の比較）：一致（店・日・答え合わせn日・候補n台・新規予測n台）」。
+- 試験：`test/answer_day_check_test.dart`（合成108・180日〔B4 と同じ合成データ〕で、全記録の計算と窓の計算が全日一致・本番と同じ形でも一致・候補と新規予測の空振りなし／前31日で切ると答え合わせが変わる日がある〔前61日まで入れる理由〕／新規予測は前30暦日で決まり、前の日が欠けると変わる／当時の候補／窓の日の欠け・1台の違い・日別キャッシュに無い日を検出／前の日の無い日は両方空／読み始める日）。`tool/test_viewer_storage_report.mjs`（診断の行・B6 だけ止める）、`tool/test_viewer_calendar_check_browser.mjs`（実ビルドで更新のあとに1回動いて一致・from より前を読まない・止めている間・P’s CUBE）。
+- 合格条件：上の試験と全体ゲート ALL PASSED。公開後、利用者の iPhone の診断で「答え合わせ・新規予測の日別計算（窓内の比較）：一致」が続き、「答え合わせ・新規予測の日別計算と照合」の「途中で終わった」が増えないこと。
+- 次：B2〜B6 の画面の切り替えを、B7（起動時の全件読み込みをやめる）と一緒に行う。日別差枚・店の入れ方・候補一覧・日次学習は、B7 で日別の読み込みへ替えるときに、それぞれ B1・B0・B4 の照合済みの計算をそのまま使う。
