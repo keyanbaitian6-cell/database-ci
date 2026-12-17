@@ -2653,4 +2653,5 @@
 - **変えたもの**：`database/port_watch.py`。見張り（取り込み窓が開いている間30秒ごと、不足の記録のあとは5秒ごと）の1回ごとに、3秒間・50ミリ秒ごとに Windows の TCP の一覧（`GetExtendedTcpTable`、IPv4・IPv6、1回約17ミリ秒）を読み、DNS（53番）への TIME_WAIT 以外の接続を（PID・自分のポート）で1本ずつ数えて、`ports.log` の各行に `dns_tcp_top`（[名前, PID, 本数] の上位5）と `dns_tcp_seen`（合計）を足す。読めなかったら `dns_tcp_error` を残し、ほかの数えは続ける。Windows 以外では何もしない。見張りは別の糸なので画面は止まらない。サイトへのアクセスは増えない（自分の PC の一覧を読むだけ）。
 - **試験**（`database/tests/test_capture_diagnostics.py`、+3件）：同じ接続を1本に数え TIME_WAIT・PID 0 を数えない／`snapshot` が持ち主の名前を引き、読めなくても続ける／Windows で自分が開いた待ち受け（IPv4・IPv6）が正しいポート・PID で見える。直す前の版で4件落ち（Windows 以外の空の確かめを含む）、直したあと `test_capture_diagnostics` 34件合格、PC 全試験（`TZ=JST-9`）OK、py_compile 問題なし（pyflakes はこの環境に無く未実行）。
 - **実機**：この PC で40秒・20ミリ秒ごとに数えると、`ChatGPT.exe` の DNS の TCP 接続を3本捕まえた（取り込み中ではない）。
+- **送信**：`34bca41` を `database-ci` へ。CI 49948375712 は3ジョブとも成功。
 - **次**：利用者が PC アプリを `start.cmd` で起動し直したあとの次の取り込みで、`ports.log` の `dns_tcp_top` に WebView2（`msedgewebview2.exe`）が出るかを見る。出たら案1（取り込み窓の WebView2 に Windows の DNS の仕組みを使わせる起動の指定）を、`CAPTURE_APP_DEVELOPMENT.md` を読んでから入れる。出なければ、出たプログラムを利用者に伝える。
