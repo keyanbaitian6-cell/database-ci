@@ -474,7 +474,7 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (sync.saved) await _checkNextDayFromCache();
       // 段階B5：入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを、日別キャッシュ（全日）から作って照合する（表示は変えない）。
       if (sync.saved) await _checkVarietyFromCache();
-      // 段階B6（2026-12-17 決め直し）の1つ目：答え合わせを、日別キャッシュの窓（その日と前61暦日）から出して照合する（表示は変えない）。
+      // 段階B6（2026-12-17 決め直し）：答え合わせと新規予測（試験）を、日別キャッシュの窓（その日と前61暦日）から出して照合する（表示は変えない）。
       if (sync.saved) await _checkAnswerFromCache();
     } finally {
       if (mounted) setState(() => _syncing = false);

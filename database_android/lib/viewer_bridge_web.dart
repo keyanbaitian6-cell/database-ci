@@ -296,7 +296,7 @@ external JSPromise<JSString?> _checkAnswer(
   JSString? from,
 );
 
-/// 段階B6（2026-12-17 決め直し）の1つ目：[checkViewerNextDay] と同じ形で、答え合わせを日別キャッシュの窓（その日と
+/// 段階B6（2026-12-17 決め直し）：[checkViewerNextDay] と同じ形で、答え合わせと新規予測（試験）を日別キャッシュの窓（その日と
 /// 前61暦日）から照合し、診断に控える。[from] より前の日は読まない。
 Future<String?> checkViewerAnswer({
   required void Function(String rowsJson) onDay,

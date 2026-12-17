@@ -196,7 +196,7 @@ const helpers = () => {
   assert.ok(lines5.some(l => /^バラエティ・イベントの画面の日別計算と照合：最後まで終わった1回/.test(l)), lines5.join('\n'));
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b5-store')), '1', '次の更新では幸町');
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b5-day:nagamachiminami')), '2026-11-09');
-  // 段階B6（2026-12-17 決め直し）の1つ目：答え合わせも、日別キャッシュの窓（その日と前61暦日）から出して一致する。
+  // 段階B6（2026-12-17 決め直し）：答え合わせと新規予測も、日別キャッシュの窓（その日と前61暦日）から出して一致する。
   // 初回は長町南の最新の日11/10と、順に回す1日（11/09）。どちらも前の日の記録があるので、答え合わせは2日。
   for (let i = 0; i < 160 && !(log?.answer && !log.running); i++) {
     await page.waitForTimeout(250);
@@ -209,8 +209,8 @@ const helpers = () => {
   assert.equal(log.answer.mismatched, 0);
   assert.equal(log.phases.answer.count, 1); assert.equal(log.phases.answer.unfinished, 0);
   const lines6 = await page.evaluate(async () => JSON.parse(await window.databaseViewer.storageReport()));
-  assert.ok(lines6.some(l => l.startsWith('答え合わせの日別計算（窓内の比較）：一致（長町南・11/09・11/10の2日・答え合わせ2日・候補')), lines6.join('\n'));
-  assert.ok(lines6.some(l => /^答え合わせの日別計算と照合：最後まで終わった1回/.test(l)), lines6.join('\n'));
+  assert.ok(lines6.some(l => l.startsWith('答え合わせ・新規予測の日別計算（窓内の比較）：一致（長町南・11/09・11/10の2日・答え合わせ2日・候補')), lines6.join('\n'));
+  assert.ok(lines6.some(l => /^答え合わせ・新規予測の日別計算と照合：最後まで終わった1回/.test(l)), lines6.join('\n'));
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b6-store')), '1', '次の更新では幸町');
   assert.equal(await page.evaluate(() => localStorage.getItem('database-viewer-b6-day:nagamachiminami')), '2026-11-09');
   await context.close();
@@ -446,4 +446,4 @@ const helpers = () => {
   await context.close();
 }
 await browser.close(); server.close();
-console.log('PASS: 段階B1のカレンダー照合と切り替え・B2・B3の推移照合・B4・B5・B6の答え合わせ（更新のあとに一致・控えの差枚表で表示・目印違いは今の計算・1日ずつ渡す・読むだけ・違いを出す・エラー・キャッシュ無し・止めている間・P’s CUBE）');
+console.log('PASS: 段階B1のカレンダー照合と切り替え・B2・B3の推移照合・B4・B5・B6の答え合わせ・新規予測（更新のあとに一致・控えの差枚表で表示・目印違いは今の計算・1日ずつ渡す・読むだけ・違いを出す・エラー・キャッシュ無し・止めている間・P’s CUBE）');

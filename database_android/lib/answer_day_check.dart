@@ -1,8 +1,10 @@
 import 'answer_check.dart';
+import 'exploratory_candidates.dart';
+import 'exploratory_page.dart' show exploratoryDisplayMethod;
 import 'models.dart';
 import 'viewer_data.dart';
 
-/// 段階B6（VIEWER_DAY_STORE.md、2026-12-17 決め直し）の1つ目：答え合わせ（`AnswerCheckPage`）の1日分
+/// 段階B6（VIEWER_DAY_STORE.md、2026-12-17 決め直し）：答え合わせ（`AnswerCheckPage`）の1日分
 /// （[answerCheckFor]）を、日別キャッシュの窓だけから計算し、今の計算（本体の記録から）と、候補の数・採点できた数・
 /// 当たりの台と点数・表の台と点数・くらべる目安・プラスの数まで比べる。画面は変えない（照合だけ）。
 ///
@@ -14,6 +16,11 @@ import 'viewer_data.dart';
 /// そこで窓は「その日と前61暦日」（前の日の前60日まで）にする（[keepForAnswer]）。全記録で計算しても同じ結果に
 /// なることは、[fullCurrent] を true にした試験で全日について確かめる（`test/answer_day_check_test.dart`）。
 /// 当時保存した候補（[saved]、`ViewerData.answerCandidates`）は記録ではないので、両方の側に同じものを渡す。
+///
+/// 同じ窓で、新規予測（試験）の画面（`ExploratoryForecastPage`、[exploratoryCandidates] を
+/// [exploratoryDisplayMethod] で）の候補も比べる。画面の方式（指数と前日の点数の組み合わせ）は、その日の同じ機種の
+/// 指数（前30暦日）とその日の点数（前30暦日）だけを使い、答え合わせの窓に収まる（「直近5日の平均点」の方式だけは
+/// 台の記録を過去へいくらでもたどるが、画面では使っていない）。
 class AnswerDayCheck {
   AnswerDayCheck(
     this.records,
@@ -55,7 +62,7 @@ class AnswerDayCheck {
   List<SlotRecord> _window = const [];
 
   /// 答え合わせができた日（前の日の記録があった日）の数・比べた候補の数（今の計算の側）・一致しなかった数。
-  int days = 0, candidates = 0, mismatched = 0;
+  int days = 0, candidates = 0, exploratory = 0, mismatched = 0;
   final List<Map<String, String>> examples = [];
 
   /// 窓を作るために最初に読む日（対象のいちばん古い日の61日前）。対象が無ければ null。
@@ -114,12 +121,33 @@ class AnswerDayCheck {
         days++;
         candidates += old.candidates;
       }
-      final n = was.length > next.length ? was.length : next.length;
-      for (var i = 0; i < n; i++) {
-        final x = i < was.length ? was[i] : '無し';
-        final y = i < next.length ? next[i] : '無し';
-        if (x != y) _miss(s, day, '答え合わせ ${i + 1}行目', x, y);
-      }
+      _compare(s, day, '答え合わせ', was, next);
+      final oldRows = [
+        for (final r in current)
+          if (r.store == s && r.day == day) r,
+      ];
+      final newRows = [
+        for (final r in today)
+          if (r.store == s) r,
+      ];
+      final wasEx = exploratoryTexts(oldRows, current);
+      exploratory += wasEx.length;
+      _compare(s, day, '新規予測', wasEx, exploratoryTexts(newRows, _window));
+    }
+  }
+
+  void _compare(
+    String store,
+    String day,
+    String what,
+    List<String> was,
+    List<String> next,
+  ) {
+    final n = was.length > next.length ? was.length : next.length;
+    for (var i = 0; i < n; i++) {
+      final x = i < was.length ? was[i] : '無し';
+      final y = i < next.length ? next[i] : '無し';
+      if (x != y) _miss(store, day, '$what ${i + 1}行目', x, y);
     }
   }
 
@@ -138,6 +166,7 @@ class AnswerDayCheck {
       'targets': (targets.toList()..sort()),
       'answer_days': days,
       'candidates': candidates,
+      'exploratory': exploratory,
       'mismatched': mismatched,
       'examples': examples,
     };
@@ -167,6 +196,21 @@ List<String> answerCheckTexts(AnswerCheckDay? a) {
       '当たり ${h.result.machine} ${h.result.rack}番・${total(h.score.total)}'
           '・指数${h.candidate.index.toStringAsFixed(6)}',
     for (final (r, s) in a.rows) '表 ${r.machine} ${r.rack}番・${total(s.total)}',
+  ];
+}
+
+/// 1店・1日の記録 [dayRows] から、新規予測の画面と同じ [exploratoryCandidates]（[exploratoryDisplayMethod]）で
+/// 出す候補を、比べられる文字の行にする（並び順のまま）。
+List<String> exploratoryTexts(List<SlotRecord> dayRows, List<SlotRecord> all) {
+  String n(double? v) => v == null ? 'なし' : v.toStringAsFixed(6);
+  return [
+    for (final c in exploratoryCandidates(
+      dayRows,
+      all,
+      exploratoryDisplayMethod,
+    ))
+      '${c.record.machine} ${c.record.rack}番・値${n(c.value)}・指数${n(c.index)}'
+          '・前日${n(c.previousScore)}・平均${n(c.recentAverage)}',
   ];
 }
 

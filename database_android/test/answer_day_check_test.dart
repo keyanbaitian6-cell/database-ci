@@ -44,8 +44,41 @@ void main() {
       final a = answerCheckFor(data.records, 'saiwaichou', last)!;
       expect(a.hits, isNotEmpty, reason: '当たり（70点以上）の台がある（$last）');
       expect(a.baseCandidates, greaterThan(a.candidates));
+      // 新規予測（試験）の候補も、全日で比べて空振りしていない。
+      expect(check.exploratory, greaterThan(days * 2));
+      expect(result['exploratory'], check.exploratory);
     });
   }
+
+  test('新規予測の候補は前30暦日の記録で決まり、窓の日が欠けると変わる', () {
+    final byDay = candidateData(80);
+    final data = parsed(byDay);
+    var differs = 0, nonEmpty = 0;
+    for (var i = 60; i < 80; i++) {
+      final d = shiftedDay(i);
+      for (final store in ['nagamachiminami', 'saiwaichou']) {
+        final rows = [
+          for (final r in data.records)
+            if (r.day == d && r.store == store) r,
+        ];
+        final full = exploratoryTexts(rows, data.records);
+        if (full.isNotEmpty) nonEmpty++;
+        final within30 = [
+          for (final r in data.records)
+            if (r.day.compareTo(d) <= 0 && r.day.compareTo(minus(d, 30)) >= 0)
+              r,
+        ];
+        expect('${exploratoryTexts(rows, within30)}', '$full', reason: d);
+        final gap = [
+          for (final r in within30)
+            if (r.day != minus(d, 1)) r,
+        ];
+        if ('${exploratoryTexts(rows, gap)}' != '$full') differs++;
+      }
+    }
+    expect(nonEmpty, greaterThan(10), reason: '候補のある日が多くある');
+    expect(differs, greaterThan(0), reason: '前の日が欠けると新規予測が変わる日がある');
+  });
 
   test('窓を前31日で切ると答え合わせが変わる日がある（前61日まで入れる理由）', () {
     final byDay = candidateData(108);
