@@ -118,13 +118,21 @@ async function device(state) {
   const placeholder = d.page.locator('flt-semantics-placeholder');
   if (await placeholder.count()) await placeholder.evaluate(e => e.click());
   await d.page.getByText(/閲覧用の日別の部品を作り直しているところです/).first().waitFor({timeout: 30000});
-  // 3. 部品がそろった：今までどおり部品で更新し、照合も一致する。
+  // 3. 部品がそろった：今までどおり部品で更新する。段階B7（2026-12-17）：1. の照合が一致したので日別読み込みに
+  // 入っており、新しい日は日別キャッシュと外枠（window_meta）に入る。本体は凍結（書かない）・照合もしない。
   state.remote = second;
   log = await d.open();
   assert.deepEqual(await d.cacheDays(), ['2026-11-09', '2026-11-10', '2026-11-11']);
-  assert.ok(JSON.parse(await d.stored()).records.some(r => r.day === '2026-11-11'), '新しい日が本体に入る');
+  const meta = await d.page.evaluate(() => new Promise((res, rej) => {
+    const q = indexedDB.open('database-viewer', 1);
+    q.onsuccess = () => { const r = q.result.transaction('kv').objectStore('kv').get('window_meta'); r.onsuccess = () => { q.result.close(); res(r.result ?? null); }; r.onerror = () => rej(r.error); };
+    q.onerror = () => rej(q.error);
+  }));
+  assert.ok(meta, '日別読み込みに入っている');
+  assert.deepEqual(JSON.parse(meta).history_days, ['2026-11-09', '2026-11-10', '2026-11-11'], '新しい日が外枠に入る');
+  assert.equal(await d.stored(), body, '本体は書かない');
   assert.ok(!JSON.parse(await d.stored()).records.some(r => r.graph_measurement?.curve), '線入りのファイル全体は入らない');
-  assert.equal(log.check?.status, 'match'); assert.equal(log.phases.check.count, 2);
+  assert.equal(log.phases.check.count, 1, '日別読み込みの間は照合しない');
   assert.deepEqual(d.errors, []);
   await d.context.close();
 }

@@ -2791,6 +2791,24 @@
 - 直す場所の見当：サイトセブンは `site777_session.py`（`graphless_limit`＝機種の未保存台数の半分まで、graph_wait の読み込み直し3回）・`assets/site777_capture.js`・`assets/site777_overlay.js`。メルヘンは `core.graph_done`・`day_fully_graphed`・`browser_import.graph_auto_save_blockers`（グラフがそろうまで日を済にしない）。今のままグラフが全部消えると、サイトセブンは機種ごとに半分を超えたところで止まり、メルヘンは同じ日を取り込み続けるおそれがある。
 - アプリを閉じている・PC が寝ている時刻だと、予約は次に起動したときに動く。
 
+## 2026-12-17 夜 閲覧ページの段階B7（起動時は直近92日だけを段階的に読む）をソースに実装（Claude、未公開）
+
+- 依頼：利用者「お願いします」（段階B の続き）。案を見せたところ「日付ごとに分けて段階的に読み込むとかは可能？」→ AI の説明（段階的に読み、92日で上限。読み足しの途中は値を出さない）に「はい」。対象はメルヘン版だけ。基準は `5af5629`（設計の文書）。
+- 設計と実装の差分・確かめたこと・元に戻す手順は `VIEWER_DAY_STORE.md`「段階B7」の「実装」。要点：開くと日別キャッシュの直近62日→92日→窓より前の小さな索引の順に読み、本体は読まない・書かない（凍結）。全期間を使う5画面と、古い日をカレンダーで開いたときだけ足りない日を読み足す。更新は記録を受け取らず外枠（`window_meta`）だけを保存して窓を読み直す。B0が全日一致したら次に開いたときから日別読み込みになる。
+- 変えたファイル：`database_android/lib/viewer_window.dart`（新規）・`viewer_main.dart`・`viewer_pages.dart`・`shared_widgets.dart`・`event_calendar_page.dart`・`viewer_data.dart`・`viewer_bridge_web.dart`・`viewer_bridge_stub.dart`・`web/index.html`・`web/storage_report.mjs`・`tool/viewer_parts_client.js`・`tool/build_viewer_parts.mjs`（と生成物 `web/viewer_parts.mjs`・`share_viewer/viewer_parts.mjs`）・`tool/measure_viewer_update_peak.mjs`（`WINDOW=1`）。試験：`test/viewer_window_test.dart`・`test/viewer_window_home_test.dart`・`tool/test_viewer_window_browser.mjs`、`tool/test_viewer_parts.mjs` に1件。
+- 途中で見つけて直したこと：①橋渡しの `shape` が `history_first` を見出しの中に入れていて、日別読み込みの更新で「期間内の時刻の無いイベント」が消えなかった（外に出すよう直し、実ビルドの試験に入れた）②108日では窓（92日）が本体とほぼ同じ量で、更新のときに記録を二重に持っていたため、山が下がらなかった（更新では記録を受け取らず窓を1日ずつ読み直す・読み足しは足りない日だけ、に変えた）。
+- APK は未更新（利用者の指示待ち）。閲覧ページは**未公開**：公開は、利用者の iPhone の診断で B5・B6 の一致を見てから（利用者と決めた順番）。公開したら、iPhone の診断で「途中で終わった」が増えないかを見る。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| ①表示する値が今の作りと一致 | 済（合成120・180日） | `viewer_window_test.dart` 8件、`viewer_window_home_test.dart` 2件。365日は未実施（読む範囲は日数によらないため120・180日で代えた） |
+| ②起動直後と更新1回のメモリが下がる | 済（Chromium・合成） | 180日：開くだけ 406→214MiB、更新1回 802→572MiB。108日：263→205、530→321（各1回） |
+| ③全体ゲート ALL PASSED | 済（12/18、3回目） | `C:\w\cbw-b7b`：PC 1,665件・UTC 32件・Flutter 1,004件・analyze（エラー・警告0）・viewer-build・viewer-stage・share-stage・JS 全項目（OK 120行） |
+| ④公開後、iPhone の「途中で終わった」が増えない | 未確認 | 未公開 |
+| ⑤元に戻す手順 | 済 | `VIEWER_DAY_STORE.md`「元に戻す手順」 |
+| 実ビルドで日別読み込みに入る・本体を読まない・更新で外枠だけ書く | 済 | `test_viewer_window_browser.mjs` PASS |
+- **12/17 深夜 中断（利用者「一旦止めてシャットダウンして」）**：全体ゲートは途中で止めた（JSの試験の pscube まで約40項目が通り、失敗は無し。ALL PASSED は未確認）。B7 の変更はすべて**未コミット**（作業コピーにだけある）。VIEWER_DAY_STORE.md の設計 `5af5629` も未送信。次の手順：①Claude が途中で誤って `dart format lib test` をかけ、B7 と関係ない `database_android/lib`・`test` の約49ファイルが整形だけ変わっている。自分の B7 のファイル（上の一覧）以外は `git checkout --` で戻す（中身は整形だけ。他の AI のコミットに混ぜない）②全体ゲートを流し直す ③通ったら B7 のファイルだけをコミットし、`tools/push_ci.py` で1回で送る ④公開は iPhone の診断で B5・B6 の一致を見てから。
+
 ## 2026-12-17 夜〜12/18 共有カレンダーを品質を落とさず良くする方法の洗い出し（Claude、調べただけ。コードは変えていない）
 
 - 依頼：利用者「共有カレンダーについてクオリティを落とさずより良くする方法ないかな？」。基準 `5af5629`（作業コピーには段階B7の未コミットの変更があり、`share_viewer/viewer_parts.mjs` はその版を読んだ。触っていない）。
@@ -2802,3 +2820,5 @@
 - アイコンの無劣化の圧縮：画素は同じで約4%しか減らない（不要）。
 - 提案（利用者の決定待ち）：①月の差枚の内訳（取得値・推定値・要確認、10/31 #4・11/10 で未実装のまま）②段階B7と同じ「新しい日から段階的に読む」を共有カレンダーにも（B7 の公開・iPhone 確認のあと）③アンケートの🌈の要望（件数と「参考・採点外」を添える）。不要：アイコン圧縮、毎回の通信の削減（Google のスクリプトの貼り替えが要るわりに効果が測れていない）。
 - 未確認：iPhone で開いてから出るまでの秒数、共有リンクの初回読み込みで困っている人がいるか。
+- **12/18 再開（利用者「つづきをお願い」）**：整形だけ変わった49ファイルを `git checkout --` で戻した。全体ゲート（`C:\w\cbw-b7`）は3項目で落ちた：①`pc-tests` のエラー2件（`test_app_output_worker`・`test_app_startup` の一時フォルダの片付けで WinError 32。11/27 と同じ負荷のときの現象。単独で流すと 7件 OK。`database/` は変えていない）②`test_viewer_history_guard_browser` ④：**B7 の不具合**。照合（B0）のあとで同じページ・別のタブが本体を書き替えても、書き替えたあとの本体の版で日別読み込みに入っていた（`loadedViewerDataRev()` を入る直前に読んでいたため）。照合を始める前に版を控え、その版のときだけ入るよう直し、試験に「入らない」ことを足した ③`test_viewer_drive_parts_pending_browser`：照合が一致すると日別読み込みに入るので、そのあとの更新は本体でなく外枠に入る（正しい動き）。試験を今の作りに合わせた（外枠に新しい日・本体は書かない・照合しない）。直したあと、この3本と `test_viewer_window_browser` を作り直したビルドで流して PASS。全体ゲートを流し直し中（`C:\w\cbw-b7b`）。
+- 12/18 3回目の全体ゲート（`C:\w\cbw-b7b`）は **ALL PASSED**。B7 のファイルだけをコミットして `tools/push_ci.py` で送った（閲覧ページは未公開のまま）。

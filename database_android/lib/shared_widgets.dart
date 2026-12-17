@@ -15,6 +15,7 @@ import 'scoring.dart';
 import 'setting_estimate.dart';
 import 'setting_estimate_presentation.dart';
 import 'theme.dart';
+import 'viewer_window.dart';
 
 // 結果・記録の表示に使う部品。Android版（main.dart）と、iPhoneで見る
 // ための閲覧ページ（viewer_main.dart）の両方で使う。取り込み・保存には
@@ -454,12 +455,27 @@ class LastRainbow extends StatelessWidget {
   final List<SlotRecord> all;
 
   /// この店に🌈の付いた台が1台でもあるか（無ければ出さない）。
-  static bool shows(SlotRecord record, List<SlotRecord> all) =>
-      all.any((r) => r.store == record.store && r.rainbow);
+  /// 日別読み込み（閲覧ページの段階B7）の間は、[all] が直近の日だけなので、窓より前の日の索引も見る。
+  static bool shows(SlotRecord record, List<SlotRecord> all) {
+    final hooks = viewerWindowHooks;
+    if (hooks == null || hooks.loadedFrom == null) {
+      return all.any((r) => r.store == record.store && r.rainbow);
+    }
+    return windowShowsRainbow(all, hooks.older, record.store);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final last = lastRainbowDay(all, record.store, record.rack, record.day);
+    final hooks = viewerWindowHooks;
+    final last = hooks == null || hooks.loadedFrom == null
+        ? lastRainbowDay(all, record.store, record.rack, record.day)
+        : windowLastRainbowDay(
+            all,
+            hooks.older,
+            record.store,
+            record.rack,
+            record.day,
+          );
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Text(
@@ -973,7 +989,11 @@ class SlumpStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final days = slumpDays(record, all);
+    // 閲覧ページの日別読み込み（段階B7）では、窓より前のグラフのある直近5記録も索引から足す。
+    final hooks = viewerWindowHooks;
+    final days = hooks == null || hooks.loadedFrom == null
+        ? slumpDays(record, all)
+        : windowSlumpDays(record, all, hooks.older);
     if (days.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 12),

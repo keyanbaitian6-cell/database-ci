@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'capture_health_ui.dart';
@@ -46,6 +47,7 @@ import 'pscube_absent_days.dart';
 import 'viewer_bridge.dart';
 import 'viewer_data.dart';
 import 'viewer_pages.dart';
+import 'viewer_window.dart';
 
 /// iPhoneなどで見るための閲覧専用ページ（Web）。
 ///
@@ -113,7 +115,11 @@ class ViewerHome extends StatefulWidget {
     this.now,
     this.openSite,
     this.savePscubeType,
+    this.dayStore = const ViewerDayStore(),
   });
+
+  /// 段階B7：日別読み込みの保存先（試験では差し替える）。
+  final ViewerDayStore dayStore;
 
   /// 読み込み済みの内容で開く場合に指定する（通常はブラウザ内の保存内容を読む）。
   final ViewerData? initialData;
@@ -202,6 +208,28 @@ class _ViewerHomeState extends State<ViewerHome> {
   Map<String, RainbowMark> _deviceMarks = const {};
   final _suffixPick = ValueNotifier<RackSuffixPick?>(null);
 
+  // 段階B7（VIEWER_DAY_STORE.md、2026-12-17）：日別読み込み。[_windowMeta] が null のときは今までどおり本体で表示する。
+  /// 外枠（本体から記録を除いたもの）と、その書き込みの版。
+  String? _windowMeta;
+  String? _windowMetaRev;
+
+  /// 日別キャッシュにある全日（古い順）。
+  List<String> _windowAll = const [];
+
+  /// 読み込んだ最も古い日（null は全日）。
+  String? _windowFrom;
+
+  /// 窓より前の日の索引（数え終えるまで null）。
+  OlderIndex? _older;
+
+  /// 読み足し中の処理（同時に1つ）。
+  Future<bool>? _windowTask;
+
+  /// 窓より前の索引を作る処理（同時に1つ）。
+  Future<void>? _indexTask;
+  var _windowLoading = false;
+  var _hooksInstalled = false;
+
   Future<String> _fetchShared(String url, String file) =>
       (widget.fetchShared ?? fetchSharedEvents)(url, file);
 
@@ -229,6 +257,7 @@ class _ViewerHomeState extends State<ViewerHome> {
   void dispose() {
     if (viewerRainbowEditor == _editRainbow) viewerRainbowEditor = null;
     if (viewerSuffixPick == _suffixPick) viewerSuffixPick = null;
+    if (_hooksInstalled) viewerWindowHooks = null;
     _suffixPick.dispose();
     _query.dispose();
     _scroll.dispose();
@@ -244,6 +273,10 @@ class _ViewerHomeState extends State<ViewerHome> {
     // 後続の更新・照合まで旧本文がフレームに残らないようにする（2026-12-15）。
     await _openInitialBody(loadUrl);
     if (mounted) setState(() => _loading = false);
+    // 日別読み込み：いちばん新しい日の値がそろう分（62日）を出したら、直近92日まで読み足す（その間も画面は使える）。
+    if (_windowMeta != null && _windowAll.isNotEmpty && mounted) {
+      await _ensureFrom(windowStart(_windowAll.last, windowDays));
+    }
     // 前の内容をすぐ出してから、Driveの最新を読みに行く。
     if (_remote != null && loadUrl == null) {
       // 前回の更新が途中で止まっていたら、しばらく自動では更新しない（落ち続けて開けなくなるのを防ぐ）。
@@ -259,6 +292,8 @@ class _ViewerHomeState extends State<ViewerHome> {
         await _refreshFromDrive();
       }
     }
+    // 日別読み込み：窓より前の日の小さな索引（最終🌈など）と、カレンダーの差枚表（控えが無いとき）を裏で作る。
+    if (_windowMeta != null && mounted) await _buildWindowIndex();
   }
 
   /// 起動時に保存済みの本文（または `?load=` のファイル）を読んで表示データを作る段。
@@ -267,6 +302,7 @@ class _ViewerHomeState extends State<ViewerHome> {
     // 保存の診断（web/storage_report.mjs）：端末の内容を開く間にページが終わったら、次に開いたときに数える。
     await markViewerPhase('open', done: false);
     try {
+      if (loadUrl == null && await _openWindow()) return;
       String? text = loadUrl != null
           ? await backupFromUrl(loadUrl)
           : await loadViewerData();
@@ -281,6 +317,284 @@ class _ViewerHomeState extends State<ViewerHome> {
     } finally {
       await markViewerPhase('open', done: true);
     }
+  }
+
+  /// 段階B7：日別読み込みで開く。外枠と日別キャッシュの全日が読め、いちばん新しい日の値がそろう分（62暦日）を
+  /// 読めたら表示して true。日別読み込みでない・読めないときは false（呼び出し側は今までどおり本体を読む）。
+  Future<bool> _openWindow() async {
+    try {
+      final metaJson = await widget.dayStore.meta();
+      if (metaJson == null) return false;
+      final decoded = jsonDecode(metaJson);
+      if (decoded is! Map ||
+          decoded['text'] is! String ||
+          decoded['rev'] is! String) {
+        return false;
+      }
+      final days = await _readWindowDays();
+      if (days == null || days.isEmpty) return false;
+      _windowMeta = decoded['text'] as String;
+      _windowMetaRev = decoded['rev'] as String;
+      _windowAll = days;
+      final from = _clampFrom(windowStart(days.last, windowFirstDays));
+      final data = await _readWindow(from);
+      if (data == null) {
+        _leaveWindow();
+        return false;
+      }
+      _windowFrom = from;
+      _bodyId = null;
+      _show(data);
+      return true;
+    } on Object {
+      _leaveWindow();
+      return false;
+    }
+  }
+
+  Future<List<String>?> _readWindowDays() async {
+    final text = await widget.dayStore.days();
+    if (text == null) return null;
+    final decoded = jsonDecode(text);
+    if (decoded is! List) return null;
+    return [
+      for (final d in decoded)
+        if (d is String && isValidRecordDay(d)) d,
+    ]..sort();
+  }
+
+  /// [from] が全日の最初の日以前なら null（全日）。
+  String? _clampFrom(String? from) =>
+      from == null ||
+          _windowAll.isEmpty ||
+          from.compareTo(_windowAll.first) <= 0
+      ? null
+      : from;
+
+  /// 外枠に、日別キャッシュの [from] 以降の記録を入れた内容。読めなければ null。
+  /// [to] まで（null は最後の日まで）を読み、読んだ記録の後ろに [keep]（表示中の記録。読み足しのとき）を足す。
+  /// 読み足しで表示中の範囲を読み直さないので、同じ日の記録を2組持たない（メモリの山を下げる）。
+  Future<ViewerData?> _readWindow(
+    String? from, {
+    String? to,
+    List<SlotRecord> keep = const [],
+  }) async {
+    final meta = _windowMeta;
+    if (meta == null) return null;
+    final rows = <Object?>[];
+    final result = jsonDecode(
+      await widget.dayStore.read(
+        from,
+        to,
+        (day, json) => rows.addAll(jsonDecode(json) as List),
+      ),
+    );
+    if (result is! Map || result['status'] != 'ok') return null;
+    final doc = Map<String, dynamic>.from(jsonDecode(meta) as Map)
+      ..['records'] = [...rows, ...keep];
+    rows.clear();
+    return ViewerData.fromDocument(doc);
+  }
+
+  /// 日別読み込みをやめる（本体に戻る・読めない）。
+  void _leaveWindow() {
+    _windowMeta = null;
+    _windowMetaRev = null;
+    _windowAll = const [];
+    _windowFrom = null;
+    _older = null;
+    _installWindowHooks();
+  }
+
+  /// 日別読み込みの間だけ、ほかの画面が使う決まり（日付の並び・最終🌈・読み足し）を置く。
+  void _installWindowHooks() {
+    if (_windowMeta == null) {
+      if (_hooksInstalled) viewerWindowHooks = null;
+      _hooksInstalled = false;
+      return;
+    }
+    viewerWindowHooks = ViewerWindowHooks(
+      loadedFrom: _windowFrom,
+      older: _older,
+      ensureFrom: _ensureFrom,
+      current: () => _data,
+    );
+    _hooksInstalled = true;
+  }
+
+  /// 日別読み込みで、[from] 以降（null は全日）の記録をそろえる。そろったら true（本体で表示中はいつも true）。
+  Future<bool> _ensureFrom(String? from) {
+    if (_windowMeta == null) return Future.value(true);
+    final want = _clampFrom(from);
+    final loaded = _windowFrom;
+    if (loaded == null) return Future.value(true);
+    if (want != null && want.compareTo(loaded) >= 0) return Future.value(true);
+    final running = _windowTask;
+    if (running != null) return running.then((_) => _ensureFrom(from));
+    final task = _extendWindow(want);
+    _windowTask = task;
+    return task.whenComplete(() => _windowTask = null);
+  }
+
+  Future<bool> _extendWindow(String? from) async {
+    // 画面を組み立てている途中に呼ばれても、組み立てが終わってから状態を変える。
+    await Future<void>.delayed(Duration.zero);
+    // Googleドライブの更新と重ねない（更新は読んだときの範囲の記録で表示を差し替えるため）。
+    while (_syncing && mounted) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    if (!mounted || _windowMeta == null) return false;
+    setState(() => _windowLoading = true);
+    await markViewerPhase('open', done: false);
+    try {
+      // 表示中の範囲（[loaded] 以降）は読み直さず、足りない古い日だけを読んで、表示中の記録に足す。
+      final loaded = _windowFrom, shown = _data;
+      final data = loaded != null && shown != null
+          ? await _readWindow(
+              from,
+              to: shiftDay(loaded, -1),
+              keep: shown.records,
+            )
+          : await _readWindow(from);
+      if (data == null || !mounted || _windowMeta == null) return false;
+      setState(() {
+        _windowFrom = from;
+        if (_older?.before != from) _older = null;
+        _show(data);
+      });
+      if (from != null && _older == null) unawaited(_buildWindowIndex());
+      return true;
+    } on Object catch (error) {
+      _say('古い日の記録を読み込めませんでした：$error');
+      return false;
+    } finally {
+      await markViewerPhase('open', done: true);
+      if (mounted) setState(() => _windowLoading = false);
+    }
+  }
+
+  /// カレンダーの差枚表の目印（日別読み込み）。記録が変わる（Googleの書き出し・日が増える）と変わる。
+  String? _windowNetStamp(ViewerData data) {
+    final at = data.exportedAtText;
+    if (at == null || at.isEmpty || _windowAll.isEmpty) return null;
+    return 'window|$at|${_windowAll.length}|${_windowAll.last}';
+  }
+
+  /// 日別キャッシュを古い日から1日ずつ読み、窓より前の日の索引と、（控えが無いとき・[tableAlso]）カレンダーの
+  /// 差枚表を作る。記録は持たない。
+  /// 同時に1つだけ（続けて呼ばれたら順に。要らなくなった分は下の判断で何もしない）。[force]：🌈の印が変わったなど。
+  Future<void> _buildWindowIndex({bool tableAlso = false, bool force = false}) {
+    final task = (_indexTask ?? Future<void>.value()).then(
+      (_) => _buildWindowIndexNow(tableAlso: tableAlso, force: force),
+    );
+    _indexTask = task;
+    return task.whenComplete(() {
+      if (identical(_indexTask, task)) _indexTask = null;
+    });
+  }
+
+  Future<void> _buildWindowIndexNow({
+    required bool tableAlso,
+    required bool force,
+  }) async {
+    final data = _data;
+    if (_windowMeta == null || data == null || !mounted) return;
+    final from = _windowFrom;
+    final stamp = _windowNetStamp(data);
+    final needTable =
+        stamp != null &&
+        (tableAlso ||
+            StoredDayNets.decode(loadViewerSetting(dayNetTableKey), stamp) ==
+                null);
+    if (!needTable && (from == null || (!force && _older?.before == from))) {
+      return;
+    }
+    final older = from == null ? null : OlderIndex(from, data.rainbowMarks);
+    final table = needTable ? DayNetTable() : null;
+    try {
+      final result = jsonDecode(
+        await widget.dayStore.read(
+          null,
+          needTable || from == null ? null : shiftDay(from, -1),
+          (day, json) {
+            final rows = jsonDecode(json) as List;
+            table?.addDay(rows);
+            older?.addDay(day, rows);
+          },
+        ),
+      );
+      if (result is! Map || result['status'] != 'ok')
+        throw StateError('$result');
+    } on Object {
+      // 索引を作れないと、台の画面の最終🌈・推移が出せない。全日を読み足して、全記録で出す。
+      if (mounted && _windowMeta != null && from != null) {
+        unawaited(_ensureFrom(null));
+      }
+      return;
+    }
+    if (_windowMeta == null || !mounted) return;
+    if (table != null && stamp != null) {
+      saveViewerSetting(dayNetTableKey, encodeDayNetTable(table, stamp));
+    }
+    setState(() {
+      if (_windowFrom == from) _older = older;
+      _netData = null;
+      _installWindowHooks();
+      viewerDataRevision.value++;
+    });
+  }
+
+  /// 段階B0が全日一致したあと、日別読み込みに入る（次に開いたときから）。本体の版が照合のときと同じときだけ。
+  /// [rev] は照合（B0）を始める前に控えた本体の版。照合のあとで別のタブ・同じページが本体を書き替えていたら
+  /// 版が違うので入らない（照合したのと違う本体のまま日別読み込みに入らない）。
+  Future<void> _enterWindow(String? rev) async {
+    if (rev == null || _data?.source == 'pscube') return;
+    try {
+      await widget.dayStore.enter(rev);
+    } on Object {
+      // 入れなければ、次の更新でまた試す。
+    }
+  }
+
+  /// 日別読み込みの外枠を [change] で変えて保存し、表示のイベントを替える（記録は読み直さない）。変えなければ false。
+  /// 別のタブが先に保存していたら、最新の外枠に当て直す（3回まで）。
+  Future<bool> _saveWindowEvents(String? Function(String meta) change) async {
+    var meta = _windowMeta, rev = _windowMetaRev;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (meta == null || rev == null) break;
+      final text = change(meta);
+      if (text == null || text == meta) {
+        if (attempt > 0) _windowMeta = meta;
+        return false;
+      }
+      final saved = jsonDecode(await widget.dayStore.saveMetaIf(text, rev));
+      if (saved is Map && saved['rev'] is String) {
+        _windowMeta = text;
+        _windowMetaRev = saved['rev'] as String;
+        final shown = _data;
+        if (shown != null && mounted) {
+          setState(() => _show(shown.withDateEventsOf(text)));
+        }
+        return true;
+      }
+      final latest = await widget.dayStore.meta();
+      final decoded = latest == null ? null : jsonDecode(latest);
+      if (decoded is! Map) break;
+      meta = decoded['text'] as String?;
+      rev = decoded['rev'] as String?;
+    }
+    throw StateError(
+      'ほかの画面で同時に保存されたため、イベントを保存できませんでした。ページを開き直してから、もう一度保存してください。',
+    );
+  }
+
+  /// 全期間を使う画面を開く。日別読み込みなら、先に全日を読み足す。
+  Future<void> _openFull(Widget Function(ViewerData data) page) async {
+    if (!await _ensureFrom(null) || !mounted) return;
+    final data = _data;
+    if (data == null) return;
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page(data)));
   }
 
   /// 要約JSON（`{envelope, days, rev}`）から、読み取り時点の書き込みの版を取り出す。
@@ -313,10 +627,15 @@ class _ViewerHomeState extends State<ViewerHome> {
     try {
       final knownExportedAtText = _data?.exportedAtText;
       final knownExportedAt = _data?.exportedAt;
-      String? incoming = await backupFromRemote(
-        url,
-        unlessExportedAt: knownExportedAtText,
-      );
+      final windowed = _windowMeta != null;
+      String? incoming = windowed
+          ? await widget.dayStore.fetch(
+              url,
+              unlessExportedAt: knownExportedAtText,
+              // 記録は受け取らない（日別キャッシュは橋渡しが全日を更新する）。合わせたあとで1日ずつ読み直す。
+              windowFrom: windowNoRecords,
+            )
+          : await backupFromRemote(url, unlessExportedAt: knownExportedAtText);
       if (!mounted) return (saved: false, continueAfter: false);
       _checkedAt = DateTime.now();
       if (incoming == null) {
@@ -329,6 +648,19 @@ class _ViewerHomeState extends State<ViewerHome> {
               ),
             ),
           );
+        }
+      } else if (windowed) {
+        // 段階B7：日別キャッシュは橋渡しが全日を更新済み。外枠だけを今の統合と同じ規則で合わせて保存する（本体は書かない）。
+        final merged = await _mergeWindow(incoming);
+        incoming = null;
+        if (!mounted) return (saved: false, continueAfter: false);
+        final data = merged == null ? null : await _readWindow(_windowFrom);
+        if (!mounted) return (saved: false, continueAfter: false);
+        if (merged != null) {
+          saved = true;
+          if (data == null) throw StateError('日別キャッシュを読めませんでした。');
+          setState(() => _show(data));
+          _say(merged.note ?? 'Googleドライブの最新を読み込みました（直近の日を表示しています）。');
         }
       } else {
         // 前に読み込んだ内容と合わせる（新しい方を使い、Driveに無い古い日は残す）。
@@ -425,9 +757,8 @@ class _ViewerHomeState extends State<ViewerHome> {
         // 共有取得・B0〜B5の前に画面も新しい表示データへ切り替え、ウィジェット木から旧表示データへの参照を切る。
         setState(() => _show(data));
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(message)),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(message)));
         }
       }
     } on StoredBodyUnreadable catch (error) {
@@ -443,6 +774,34 @@ class _ViewerHomeState extends State<ViewerHome> {
     return (saved: saved, continueAfter: true);
   }
 
+  /// 段階B7：Driveの窓の内容 [incoming] と外枠を合わせて保存する。外枠の方が新しいときは null（保存しない）。
+  /// 別のタブが先に外枠を保存していたら、最新の外枠と合わせ直す（3回まで）。
+  Future<({ViewerData data, String? note})?> _mergeWindow(
+    String incoming,
+  ) async {
+    var meta = _windowMeta, rev = _windowMetaRev;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (meta == null || rev == null) break;
+      final merged = ViewerData.prepareWindowMerge(meta, incoming);
+      if (merged == null) return null;
+      final saved = jsonDecode(
+        await widget.dayStore.saveMetaIf(merged.meta, rev),
+      );
+      if (saved is Map && saved['rev'] is String) {
+        _windowMeta = merged.meta;
+        _windowMetaRev = saved['rev'] as String;
+        _windowAll = await _readWindowDays() ?? _windowAll;
+        return (data: merged.data, note: merged.note);
+      }
+      final latest = await widget.dayStore.meta();
+      final decoded = latest == null ? null : jsonDecode(latest);
+      if (decoded is! Map) break;
+      meta = decoded['text'] as String?;
+      rev = decoded['rev'] as String?;
+    }
+    throw StateError('ほかの画面で同時に保存されたため、今回の更新を保存しませんでした。ページを開き直してください。');
+  }
+
   /// Googleのスクリプト経由で、Driveの最新（database-viewer.json）を読む。
   /// 表示中の内容と同じ書き出しなら、先頭の1行だけで読むのをやめ、組み立て直し・
   /// 保存し直し・採点のやり直しもしない（開くたびに同じ中身を丸ごと読み直すと、
@@ -450,7 +809,7 @@ class _ViewerHomeState extends State<ViewerHome> {
   /// 出す。[manual] は利用者が押したとき（変わっていなくても知らせる）。
   Future<void> _refreshFromDrive({bool manual = false}) async {
     final url = _remote;
-    if (url == null || _syncing || _loading) return;
+    if (url == null || _syncing || _loading || _windowLoading) return;
     setState(() {
       _syncing = true;
       _error = null;
@@ -460,9 +819,16 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (!sync.continueAfter) return;
       // 共有カレンダー：Driveの中身が変わっていなくても、ほかの端末で入れたイベントは取り込む。
       await _pullShared(url);
+      // 段階B7：日別読み込みの間は本体を使わないので、B0〜B6の照合はしない。カレンダーの差枚表は日別キャッシュから
+      // 作り直し、窓より前の索引も数え直す（読むだけ）。
+      if (_windowMeta != null) {
+        if (sync.saved) await _buildWindowIndex(tableAlso: true);
+        return;
+      }
       // 段階B0（VIEWER_DAY_STORE.md）：本体を保存し直したら、日別キャッシュと日ごとに同じかを照合して診断に控える。
       // 読むだけで表示は変えない。更新と重ならないよう、更新中の印（_syncing）を外す前に行う。
-      if (sync.saved) await checkViewerDayCache();
+      final checkedRev = sync.saved ? loadedViewerDataRev() : null;
+      final dayCache = sync.saved ? await checkViewerDayCache() : null;
       // 段階B1（VIEWER_DAY_STORE.md）：カレンダーの日ごとの差枚を日別キャッシュから1日ずつ計算し、今の計算と
       // 照合して診断に控える。カレンダーに出す値は今までの計算のまま（読み先はまだ切り替えない）。
       if (sync.saved) await _checkCalendarFromCache();
@@ -476,6 +842,8 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (sync.saved) await _checkVarietyFromCache();
       // 段階B6（2026-12-17 決め直し）：答え合わせと新規予測（試験）を、日別キャッシュの窓（その日と前61暦日）から出して照合する（表示は変えない）。
       if (sync.saved) await _checkAnswerFromCache();
+      // 段階B7：本体と日別キャッシュが全日一致したら、次に開いたときから日別読み込みで開く。
+      if (dayCache == 'match') await _enterWindow(checkedRev);
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
@@ -708,6 +1076,18 @@ class _ViewerHomeState extends State<ViewerHome> {
   /// 共有イベントの反映（メルヘン）：最新の本文と書き込みの版を読み、別のタブが先に保存していれば
   /// 読み直して再適用することで、別タブの新しい本体やイベントを巻き戻さない（2026-12-15）。
   Future<void> _applyMeruhenSharedEvents(String shared) async {
+    if (_windowMeta != null) {
+      // 段階B7：日別読み込みの間は外枠のイベントに足す（本体は書かない）。
+      try {
+        await _saveWindowEvents(
+          (meta) => ViewerData.withSharedEvents(meta, shared),
+        );
+        _sharedEventsSaveConflicts = null;
+      } on StateError {
+        _sharedEventsSaveConflicts = 3;
+      }
+      return;
+    }
     const maxAttempts = 3;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       final stored = await loadViewerData();
@@ -847,6 +1227,10 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (shown != null && mounted) {
         setState(() => _show(shown.withRainbowMarks(marks), rainbowOnly: true));
       }
+      // 日別読み込み：窓より前の日の🌈の印も変わりうるので、索引を数え直す（裏で）。
+      if (_windowMeta != null && _windowFrom != null) {
+        unawaited(_buildWindowIndex(force: true));
+      }
       return marks;
     }
     throw StateError(
@@ -985,6 +1369,7 @@ class _ViewerHomeState extends State<ViewerHome> {
       if (merged.changed > 0) data = data.withRainbowMarks(merged.marks);
     }
     _data = data;
+    _installWindowHooks();
     _netData = null;
     _netLookup = null;
     _dayRecords = const {};
@@ -1042,6 +1427,8 @@ class _ViewerHomeState extends State<ViewerHome> {
         final saved = await _savePickedBackup(picked);
         final data = saved.data;
         _bodyId = saved.id;
+        // 本体を書いたので、日別読み込みはやめた（橋渡しが外枠を消した）。全期間の本体で表示する。
+        if (data.source != 'pscube') _leaveWindow();
         if (!mounted) return;
         _show(data);
         if (mounted) {
@@ -1070,10 +1457,12 @@ class _ViewerHomeState extends State<ViewerHome> {
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       // 古い台データは読み直さず、先に保存されたイベントと削除印だけを引き継ぐ。
       final snapshot = await loadViewerEventMetadata();
+      // 段階B7：日別読み込みの間のイベントは外枠にある（本体のイベントは古い）。
+      final windowMeta = _windowMeta;
       final prepared = ViewerData.preparePicked(
         picked,
         null,
-        events: snapshot.events,
+        events: windowMeta ?? snapshot.events,
         decoded: doc,
       );
       final saved = await saveViewerDataIf(
@@ -1292,6 +1681,7 @@ class _ViewerHomeState extends State<ViewerHome> {
         netFor: _netFor,
         netNote: dailyNetNote(store),
         recordsFor: _recordsFor,
+        prepareDay: (store, day) => _ensureFrom(windowFromFor(day)),
         onOpenRecord: (record) => _openRecord(record, null),
         afterCalendarBuilder: _calendarEventCandidates,
         actions: [
@@ -1327,6 +1717,7 @@ class _ViewerHomeState extends State<ViewerHome> {
         netFor: _netFor,
         netNote: dailyNetNote(store),
         recordsFor: _recordsFor,
+        prepareDay: (store, day) => _ensureFrom(windowFromFor(day)),
         onOpenRecord: (record) => _openRecord(record, null),
         afterCalendarBuilder: _calendarEventCandidates,
         note:
@@ -1365,7 +1756,9 @@ class _ViewerHomeState extends State<ViewerHome> {
         ? null
         : StoredDayNets.decode(
             loadViewerSetting(dayNetTableKey),
-            dayNetStamp(data, _bodyId),
+            _windowMeta != null
+                ? _windowNetStamp(data)
+                : dayNetStamp(data, _bodyId),
           );
     final stored = _storedNets;
     _netLookup = stored != null ? stored.lookup : dailyNetLookup(data.records);
@@ -1403,8 +1796,17 @@ class _ViewerHomeState extends State<ViewerHome> {
     List<String> days,
     String? name,
   ) async {
-    const maxAttempts = 3;
     final at = DateTime.now();
+    if (_windowMeta != null) {
+      // 段階B7：日別読み込みの間は外枠のイベントに書く（本体は書かない）。
+      final changed = await _saveWindowEvents((meta) {
+        final text = ViewerData.setEvents(meta, store, days, name, at);
+        return identical(text, meta) ? null : text;
+      });
+      if (changed) await _pushShared(pscube: false);
+      return;
+    }
+    const maxAttempts = 3;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       final stored = await loadViewerData();
       if (stored == null) throw StateError('先にバックアップを読み込んでください。');
@@ -1492,16 +1894,9 @@ class _ViewerHomeState extends State<ViewerHome> {
     ),
   );
 
-  void _openEventHistory([String location = 'nagamachiminami']) =>
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => EventHistoryPage(
-            store: location,
-            data: _data ?? const ViewerData(records: []),
-            remoteUrl: _remote,
-          ),
-        ),
-      );
+  void _openEventHistory([String location = 'nagamachiminami']) => _openFull(
+    (data) => EventHistoryPage(store: location, data: data, remoteUrl: _remote),
+  );
 
   void _openMachine(String machine) {
     Navigator.of(context).push(
@@ -1542,6 +1937,15 @@ class _ViewerHomeState extends State<ViewerHome> {
       final checked = _checkedAt == null
           ? ''
           : '・${_two(_checkedAt!.hour)}:${_two(_checkedAt!.minute)}に最新か確認';
+      if (_windowMeta != null) {
+        // 段階B7：日別読み込みでは、読み込んだ日の範囲を出す（古い日は開くと読み足す）。
+        final shown = _windowFrom == null
+            ? '全${_windowAll.length}日分'
+            : '直近${_windowAll.where((d) => d.compareTo(_windowFrom!) >= 0).length}日分'
+                  '（全${_windowAll.length}日。古い日はカレンダーから開くと読み込みます）';
+        return 'Googleドライブから自動で読み込み：$from$when$shown$checked'
+            '（グラフは保存した線から描画。線の無い台は概略図）';
+      }
       return 'Googleドライブから自動で読み込み：$from$when${data.records.length}台$older'
           '$checked（グラフは保存した線から描画。線の無い台は概略図）';
     }
@@ -1665,16 +2069,14 @@ class _ViewerHomeState extends State<ViewerHome> {
     String label, {
     String? Function(String day)? eventFor,
   }) => OutlinedButton.icon(
-    onPressed: () => Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => DailyNetPage(
-          records: all,
-          days: _storedDaysFor(store),
-          store: store,
-          day: day,
-          onDayChanged: (changed) => setState(() => _day = changed),
-          eventFor: eventFor,
-        ),
+    onPressed: () => _openFull(
+      (data) => DailyNetPage(
+        records: data.records,
+        days: _storedDaysFor(store),
+        store: store,
+        day: day,
+        onDayChanged: (changed) => setState(() => _day = changed),
+        eventFor: eventFor,
       ),
     ),
     icon: const Icon(Icons.calendar_month_outlined),
@@ -1997,15 +2399,13 @@ class _ViewerHomeState extends State<ViewerHome> {
           const SizedBox(height: 8),
         ],
         OutlinedButton.icon(
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => AnswerCheckPage(
-                records: all,
-                store: store,
-                onOpen: _openRecord,
-                eventFor: (store, day) => data.dateEventFor(store, day)?.name,
-                saved: data.answerCandidates,
-              ),
+          onPressed: () => _openFull(
+            (data) => AnswerCheckPage(
+              records: data.records,
+              store: store,
+              onOpen: _openRecord,
+              eventFor: (store, day) => data.dateEventFor(store, day)?.name,
+              saved: data.answerCandidates,
             ),
           ),
           icon: const Icon(Icons.fact_check_outlined),
@@ -2035,17 +2435,14 @@ class _ViewerHomeState extends State<ViewerHome> {
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => VarietyIdlePage(
-                  records: all,
-                  store: store,
-                  day: day,
-                  onOpen: (record) => _openRecord(record, null),
-                  onDayChanged: (changed) => setState(() => _day = changed),
-                  eventFor: (changed) =>
-                      data.dateEventFor(store, changed)?.name,
-                ),
+            onPressed: () => _openFull(
+              (data) => VarietyIdlePage(
+                records: data.records,
+                store: store,
+                day: day,
+                onOpen: (record) => _openRecord(record, null),
+                onDayChanged: (changed) => setState(() => _day = changed),
+                eventFor: (changed) => data.dateEventFor(store, changed)?.name,
               ),
             ),
             icon: const Icon(Icons.hourglass_empty),
@@ -2058,14 +2455,12 @@ class _ViewerHomeState extends State<ViewerHome> {
           const SizedBox(height: 8),
           OutlinedButton.icon(
             key: const ValueKey('open-store-pattern'),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => StorePatternPage(
-                  data: data,
-                  store: store,
-                  day: day,
-                  onDayChanged: (changed) => setState(() => _day = changed),
-                ),
+            onPressed: () => _openFull(
+              (data) => StorePatternPage(
+                data: data,
+                store: store,
+                day: day,
+                onDayChanged: (changed) => setState(() => _day = changed),
               ),
             ),
             icon: const Icon(Icons.insights_outlined),

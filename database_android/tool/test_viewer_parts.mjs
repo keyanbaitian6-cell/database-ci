@@ -317,3 +317,25 @@ test('読みかけの保存先が使えなくても、今までどおり最初�
   const doc = await fetchViewerParts('https://a.test/exec', 'meruhen', f.get({check: '1'}).parts, f.read, {...storage(), pending: broken});
   assert.equal(doc.records.length, 2);
 });
+
+test('段階B7：from を渡すと記録はその日以降だけ返し、部品は全日を確かめて保存し、記録のある最も古い日を添える（2026-12-17）', async () => {
+  const f = fixture(), cache = storage(), url = 'https://a.test/exec';
+  const days = ['2026-10-01', '2026-10-02', '2026-10-03'];
+  f.publish(days.map(d => row(d)));
+  const windowed = await fetchViewerParts(url, 'meruhen', f.get({check: '1'}).parts, f.read, cache, {from: '2026-10-02'});
+  assert.deepEqual(windowed.records.map(r => r.day), ['2026-10-02', '2026-10-03']);
+  assert.deepEqual(windowed.history_days, days);
+  assert.equal(windowed.history_first, '2026-10-01');
+  // 日別キャッシュには全日が入る（from より前の日も）。from を渡さなければ全日の記録が返る。
+  const full = await fetchViewerParts(url, 'meruhen', f.get({check: '1'}).parts, f.read, cache);
+  assert.deepEqual(full.records.map(r => r.day), days);
+  assert.equal(full.history_first, undefined);
+  // 記録を受け取らない（どの日よりも後の from）：返す記録は無いが、変わった古い日の部品は取り直して保存する。
+  f.publish([row('2026-10-01', 1, 300), row('2026-10-02'), row('2026-10-03'), row('2026-10-04')]);
+  const none = await fetchViewerParts(url, 'meruhen', f.get({check: '1'}).parts, f.read, cache, {from: '9999-12-31'});
+  assert.deepEqual(none.records, []);
+  assert.deepEqual(none.history_days, [...days, '2026-10-04']);
+  assert.equal(none.history_first, '2026-10-01');
+  const after = await fetchViewerParts(url, 'meruhen', f.get({check: '1'}).parts, () => { throw new Error('取り直さない'); }, cache);
+  assert.deepEqual(after.records.map(r => [r.day, r.games]), [['2026-10-01', 300], ['2026-10-02', 100], ['2026-10-03', 100], ['2026-10-04', 100]]);
+});

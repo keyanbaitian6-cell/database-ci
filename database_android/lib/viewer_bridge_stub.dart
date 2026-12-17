@@ -74,7 +74,23 @@ Future<String?> checkViewerAnswer({
 Future<String?> backupFromRemote(
   String url, {
   String? unlessExportedAt,
+  String? windowFrom,
 }) async => null;
+
+Future<String?> loadWindowMeta() async => null;
+
+Future<String> saveWindowMetaIf(String text, String rev) async =>
+    '{"conflict":true}';
+
+Future<String?> enterViewerWindow(String bodyRev) async => null;
+
+Future<String?> viewerWindowDays() async => null;
+
+Future<String> readViewerDayRange({
+  String? from,
+  String? to,
+  required void Function(String day, String rowsJson) onDay,
+}) async => '{"status":"unavailable"}';
 
 String? loadRemoteUrl() => null;
 

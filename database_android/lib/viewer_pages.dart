@@ -8,12 +8,17 @@ import 'rack_suffix.dart';
 import 'shared_widgets.dart';
 import 'theme.dart';
 import 'viewer_data.dart';
+import 'viewer_window.dart';
 
-/// 店舗の記録日（新しい順）。機種・台に記録がない日も選べる。
-List<String> viewerDays(List<SlotRecord> records, String store) => {
-  for (final r in records)
-    if (r.store == store) r.day,
-}.toList()..sort((a, b) => b.compareTo(a));
+/// 店舗の記録日（新しい順）。機種・台に記録がない日も選べる。日別読み込み（段階B7）の間は、読み込んだ範囲で
+/// 値がそろう日だけ（古い日はカレンダーから開くと読み足す）。
+List<String> viewerDays(List<SlotRecord> records, String store) {
+  final days = {
+    for (final r in records)
+      if (r.store == store) r.day,
+  }.toList()..sort((a, b) => b.compareTo(a));
+  return viewerWindowHooks?.coveredDays(days) ?? days;
+}
 
 /// スクロール中も操作できる、閲覧画面共通の日付切り替え。
 class ViewerDateBar extends StatelessWidget implements PreferredSizeWidget {
@@ -375,6 +380,45 @@ class _ViewerRecordPageState extends State<ViewerRecordPage> {
   late ViewerData _data = widget.data;
   SlotRecord? _savingRainbow;
 
+  /// 日別読み込み（段階B7）で、この台の推移・スランプの帯のために全日を読み足している間。
+  bool _loadingHistory = false;
+
+  @override
+  void initState() {
+    super.initState();
+    viewerDataRevision.addListener(_dataChanged);
+  }
+
+  @override
+  void dispose() {
+    viewerDataRevision.removeListener(_dataChanged);
+    super.dispose();
+  }
+
+  /// 日別読み込みで最初の画面が読み足した・更新した内容に替える（本体で表示中は今までどおり）。
+  void _dataChanged() {
+    final next = viewerWindowHooks?.current();
+    if (next != null && mounted) setState(() => _data = next);
+  }
+
+  /// 日別読み込みで、[record] の最終🌈・スランプの帯・推移がまだ出せないか。窓より前の索引を数えている間は待つ
+  /// （索引ができると最初の画面が知らせる）。推移に窓より前の記録が要るときだけ、全日を読み足す（1回だけ）。
+  bool _needsHistory(SlotRecord record, List<SlotRecord> all) {
+    final hooks = viewerWindowHooks;
+    if (hooks == null || hooks.loadedFrom == null) return false;
+    if (!olderReady(hooks.loadedFrom, hooks.older)) return true;
+    if (windowCoversRack(record, all, hooks.loadedFrom, hooks.older)) {
+      return false;
+    }
+    if (!_loadingHistory) {
+      _loadingHistory = true;
+      hooks.ensureFrom(null).whenComplete(() {
+        if (mounted) setState(() => _loadingHistory = false);
+      });
+    }
+    return true;
+  }
+
   Future<void> _setRainbow(SlotRecord record, bool on) async {
     final editor = viewerRainbowEditor;
     if (editor == null || _savingRainbow != null) return;
@@ -397,8 +441,13 @@ class _ViewerRecordPageState extends State<ViewerRecordPage> {
     }
   }
 
-  void _changeDay(String? day) {
+  Future<void> _changeDay(String? day) async {
     if (day == null || day == _day) return;
+    // 日別読み込みで、まだ値のそろわない古い日（この台の最新の記録が古い日など）は、読み足してから移る。
+    final hooks = viewerWindowHooks;
+    if (hooks != null && !windowCovers(hooks.loadedFrom, day)) {
+      if (!await hooks.ensureFrom(windowFromFor(day)) || !mounted) return;
+    }
     setState(() => _day = day);
     widget.onDayChanged?.call(day);
   }
@@ -635,11 +684,13 @@ class _ViewerRecordPageState extends State<ViewerRecordPage> {
         ),
       );
     }
+    // 推移・最終🌈・スランプの帯は、窓の記録だけで足りないときは読み足すまで出さない（途中の値を出さない）。
+    final waiting = _needsHistory(record, data.records);
     return SavedGraphPage(
       key: ValueKey(record.key),
       record: record,
       score: data.displayScore(record),
-      allRecords: data.records,
+      allRecords: waiting ? null : data.records,
       dateNavigation: bar,
       scrollTopButton: true,
       rainbowStatus: savingStatus,

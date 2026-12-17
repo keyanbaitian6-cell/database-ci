@@ -9,7 +9,11 @@ external JSPromise<JSString?> _pick();
 external JSPromise<JSString?> _fromUrl(JSString url);
 
 @JS('databaseViewer.fromRemote')
-external JSPromise<JSString?> _fromRemote(JSString url, JSString? known);
+external JSPromise<JSString?> _fromRemote(
+  JSString url,
+  JSString? known,
+  JSString? windowFrom,
+);
 
 @JS('databaseViewer.getRemote')
 external JSString? _getRemote();
@@ -316,7 +320,10 @@ Future<String?> checkViewerAnswer({
 }
 
 @JS('databaseViewer.checkVariety')
-external JSPromise<JSString?> _checkVariety(JSFunction onDay, JSFunction finish);
+external JSPromise<JSString?> _checkVariety(
+  JSFunction onDay,
+  JSFunction finish,
+);
 
 /// 段階B5：[checkViewerTrend] と同じ形で、入替・低稼働／🌈の週表／本日の🌈／イベント週表の集計／4大おすすめを
 /// 日別キャッシュ（全日。入替・低稼働とイベント週表の集計は期間を区切らない）から照合し、診断に控える。
@@ -347,8 +354,57 @@ Future<bool> saveRainbowMarksIf(String text, String? expected) async =>
 Future<String?> backupFromRemote(
   String url, {
   String? unlessExportedAt,
-}) async =>
-    (await _fromRemote(url.toJS, unlessExportedAt?.toJS).toDart)?.toDart;
+  String? windowFrom,
+}) async => (await _fromRemote(
+  url.toJS,
+  unlessExportedAt?.toJS,
+  windowFrom?.toJS,
+).toDart)?.toDart;
+
+@JS('databaseViewer.windowMeta')
+external JSPromise<JSString?> _windowMeta();
+
+@JS('databaseViewer.saveWindowMetaIf')
+external JSPromise<JSString> _saveWindowMetaIf(JSString text, JSString rev);
+
+@JS('databaseViewer.enterWindow')
+external JSPromise<JSString?> _enterWindow(JSString bodyRev);
+
+@JS('databaseViewer.windowDays')
+external JSPromise<JSString?> _windowDays();
+
+@JS('databaseViewer.readDays')
+external JSPromise<JSString> _readDays(
+  JSString? from,
+  JSString? to,
+  JSFunction onDay,
+);
+
+/// 段階B7：日別読み込みの外枠と版（JSON `{text, rev}`）。日別読み込みでなければ null。
+Future<String?> loadWindowMeta() async => (await _windowMeta().toDart)?.toDart;
+
+/// 段階B7：外枠を版 [rev] が同じときだけ保存する。JSON `{rev}` か `{conflict: true}`。
+Future<String> saveWindowMetaIf(String text, String rev) async =>
+    (await _saveWindowMetaIf(text.toJS, rev.toJS).toDart).toDart;
+
+/// 段階B7：本体の版が [bodyRev] のとき、日別読み込みに入る。入ったら外枠の版、入らなければ null。
+Future<String?> enterViewerWindow(String bodyRev) async =>
+    (await _enterWindow(bodyRev.toJS).toDart)?.toDart;
+
+/// 段階B7：日別キャッシュの全日（JSON の配列）。無ければ null。
+Future<String?> viewerWindowDays() async =>
+    (await _windowDays().toDart)?.toDart;
+
+/// 段階B7：日別キャッシュの [from]〜[to] を古い日から1日ずつ [onDay] に渡す。結果のJSON（`{status, days, records}`）。
+Future<String> readViewerDayRange({
+  String? from,
+  String? to,
+  required void Function(String day, String rowsJson) onDay,
+}) async => (await _readDays(
+  from?.toJS,
+  to?.toJS,
+  ((JSString day, JSString rows) => onDay(day.toDart, rows.toDart)).toJS,
+).toDart).toDart;
 
 /// 自動読み込みに使うスクリプトのURL（この端末に覚える）。
 String? loadRemoteUrl() => _getRemote()?.toDart;

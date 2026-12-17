@@ -6,6 +6,8 @@
 //     毎回、新しいブラウザ・同じ保存内容の写しで始める）
 //   ・CDP（Runtime.getHeapUsage）を約10msごとに読んだ、JSヒープの使用量・確保量の最大
 // 場面：unchanged（Googleの更新の目印が前回と同じ＝開くだけ）／changed1（新しい書き出しが1日分だけ来た更新1回）。
+// WINDOW=1（段階B7、2026-12-17）：端末を日別読み込みの状態（外枠 window_meta を控えた状態）にして測る。本体は読まない
+// ので、更新が終わってから FALLBACK_MS（既定8秒。索引づくりを含めるなら15秒ほど）待って終わりとする。
 // 限界：同期処理の最中の山はCDPの10ms読みでは取り逃す（プロセス使用量のピークで補う）。Windows版Chromiumであり、
 // iPhoneのSafari（JavaScriptCore）ではない。絶対値でなく、同じ条件での前後の比較に使う。
 import assert from 'node:assert/strict';
@@ -36,7 +38,7 @@ await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 
 // ---- 合成データ（ページの中で作る。大きな文字列を通信で渡さない） ----
 const OLD_EXPORT = '2026-11-17T23:50:00+09:00', NEW_EXPORT = '2026-11-18T00:20:00+09:00';
-const seed = async ({url, days, perDay, oldExport, newExport}) => {
+const seed = async ({url, days, perDay, oldExport, newExport, window: windowed}) => {
   let state = 12345;
   const rand = () => (state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
   const machines = ['ジャグラー', 'ハナハナ', 'ニューパルサー', 'ミスタージャグラー', 'ゴーゴージャグラー', 'アイムジャグラー', 'ファンキージャグラー', 'ハナビ', 'ディスクアップ', 'バーサス'];
@@ -79,7 +81,12 @@ const seed = async ({url, days, perDay, oldExport, newExport}) => {
     q.onsuccess = () => resolve(q.result); q.onerror = () => reject(q.error);
   });
   const done = tx => new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error); });
-  const kv = await open('database-viewer', 1, ['kv']); let tx = kv.transaction('kv', 'readwrite'); tx.objectStore('kv').put(body, 'data'); await done(tx); kv.close();
+  const kv = await open('database-viewer', 1, ['kv']); let tx = kv.transaction('kv', 'readwrite'); tx.objectStore('kv').put(body, 'data');
+  if (windowed) {
+    const meta = {header: header(oldExport), records: [], candidates: [], date_events: [], history_days: dayList, file: 'Googleドライブ（自動）', loaded_at: oldExport};
+    tx.objectStore('kv').put('measure-body', 'data_rev'); tx.objectStore('kv').put(JSON.stringify(meta), 'window_meta'); tx.objectStore('kv').put('measure-meta', 'window_meta_rev');
+  }
+  await done(tx); kv.close();
   const key = url + '|meruhen', cache = await open('database-viewer-parts-v1', 2, ['snapshots', 'history-heads', 'history-days']);
   tx = cache.transaction(['history-heads', 'history-days'], 'readwrite');
   for (const p of parts) tx.objectStore('history-days').put({parts: {[p.hash]: texts[p.hash]}}, key + '|' + p.day);
@@ -96,7 +103,7 @@ let fixture;
 {
   const context = await launch(profileFor('template')), page = await context.newPage();
   await page.goto(origin + '/setup');
-  fixture = await page.evaluate(seed, {url: SCRIPT, days: DAYS, perDay: PER_DAY, oldExport: OLD_EXPORT, newExport: NEW_EXPORT});
+  fixture = await page.evaluate(seed, {url: SCRIPT, days: DAYS, perDay: PER_DAY, oldExport: OLD_EXPORT, newExport: NEW_EXPORT, window: !!process.env.WINDOW});
   await context.close();
 }
 console.log(`合成データ：${fixture.records}件・${DAYS}日・本体${fixture.bodyChars}文字（1件あたり約${fixture.avgRecordChars}文字）`);
@@ -167,8 +174,11 @@ async function run(scenario, index) {
   // 保存された本文（更新後）：件数と、変わった日の件数。直す前後で同じになることを確かめるために残す。
   const stored = await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => { const q = indexedDB.open('database-viewer', 1); q.onsuccess = () => resolve(q.result); q.onerror = () => reject(q.error); });
-    const text = await new Promise((resolve, reject) => { const r = db.transaction('kv').objectStore('kv').get('data'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const get = key => new Promise((resolve, reject) => { const r = db.transaction('kv').objectStore('kv').get(key); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const text = await get('data'), meta = await get('window_meta');
     db.close();
+    // 日別読み込み：本体は変えないので、外枠の書き出し時刻を見る。
+    if (typeof meta === 'string') return {chars: text.length, window: true, exportedAt: JSON.parse(meta).header?.exported_at ?? null};
     const doc = JSON.parse(text), last = doc.records.reduce((a, r) => r.day > a ? r.day : a, '');
     return {chars: text.length, records: doc.records.length, lastDay: last, lastDayRecords: doc.records.filter(r => r.day === last).length, exportedAt: doc.header?.exported_at ?? null};
   });
@@ -190,7 +200,7 @@ try {
       const row = await run(scenario, i);
       results.push(row);
       if (row.crashed) { console.log(`${scenario} #${i}：ページが落ちた（ヒープ上限 ${process.env.HEAP_LIMIT}MB）`); continue; }
-      console.log(`${scenario} #${i}：${row.elapsedMs}ms、JSヒープ最大${row.heapPeakMiB}MiB（確保${row.heapTotalPeakMiB}MiB、終了後の残り${row.retainedAfterGcMiB}MiB）、描画プロセスのピーク${row.rendererPeakWorkingSetMiB}MiB（コミット${row.rendererPeakCommitMiB}MiB）、通信${row.requests}回、保存${row.stored.records}件${row.unfinished ? '、最後まで終わらず' : ''}`);
+      console.log(`${scenario} #${i}：${row.elapsedMs}ms、JSヒープ最大${row.heapPeakMiB}MiB（確保${row.heapTotalPeakMiB}MiB、終了後の残り${row.retainedAfterGcMiB}MiB）、描画プロセスのピーク${row.rendererPeakWorkingSetMiB}MiB（コミット${row.rendererPeakCommitMiB}MiB）、通信${row.requests}回、保存${row.stored.records ?? "（外枠だけ）"}件${row.unfinished ? '、最後まで終わらず' : ''}`);
     }
   }
 } finally {

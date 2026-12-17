@@ -86,6 +86,10 @@ class ViewerData {
 
   static ViewerData parse(String text) => _parseDocument(jsonDecode(text));
 
+  /// 解析済みの内容 [doc]（段階B7：日別読み込みの外枠に、日別キャッシュの記録を入れたもの）から作る。[parse] と同じ規則。
+  static ViewerData fromDocument(Map<String, dynamic> doc) =>
+      _parseDocument(doc);
+
   /// 端末に保存した🌈の印 [marks]（全部）を当てた内容。端末の内容を読み直した [parse] と同じ表示に
   /// なる（同じ [applyRainbowMarks] の規則。当て済みの印は記録の rainbow_at と同じ時刻なので変わらない）。
   /// 読み直すと、iPhoneでは一時的なメモリが足りず落ちた（2026-10-29）。
@@ -105,6 +109,29 @@ class ViewerData {
     curveParts: curveParts,
     answerCandidates: answerCandidates,
   );
+
+  /// 段階B7（日別読み込み）：イベントだけを [doc]（外枠のJSON）のものに替えた内容。記録は読み直さない。
+  /// [parse] で読み直したときと同じイベントになる（同じ [_events] の規則）。
+  ViewerData withDateEventsOf(String doc) {
+    final decoded = _decodeDocument(doc);
+    if (decoded == null) return this;
+    return ViewerData(
+      records: records,
+      rainbowMarks: rainbowMarks,
+      dateEvents: _events(decoded),
+      eventNames: eventNames,
+      file: file,
+      exportedAt: exportedAt,
+      exportedAtText: exportedAtText,
+      source: source,
+      loadedAt: loadedAt,
+      skipped: skipped,
+      keptOlder: keptOlder,
+      syncStatus: syncStatus,
+      curveParts: curveParts,
+      answerCandidates: answerCandidates,
+    );
+  }
 
   static ViewerData _parseDocument(Object? decoded) {
     if (decoded is! Map || decoded['records'] is! List) {
@@ -274,6 +301,12 @@ class ViewerData {
     bool timedOnly = false,
   }) {
     String? first;
+    // 段階B7：日別読み込みの更新では、記録は窓の日だけなので、記録のある最も古い日（history_first）も見る。
+    // 全日の記録を持つ内容では、その最も古い日と同じ（変わらない）。
+    if (into['history_first'] case final String day
+        when isValidRecordDay(day)) {
+      first = day;
+    }
     if (into['records'] case final List records) {
       for (final item in records) {
         final day = item is Map ? item['day'] : null;
@@ -612,6 +645,32 @@ class ViewerData {
       }
     }
     return (document: doc, note: result.note);
+  }
+
+  /// 段階B7（日別読み込み）：端末の外枠 [meta]（本体から記録を除いたもの）と、Driveから読んだ窓の内容 [incoming]
+  /// （記録は窓の日だけ、history_days は全日）を、[prepareMergeFromSummary] と同じ規則で合わせる。[meta] は
+  /// 記録の日を持たないので、古い日を足すことはない（日別キャッシュが全日を持つ）。外枠の方が新しい書き出しのとき
+  /// （置き換えない）・読めないときは null（呼び出し側は保存せず、表示もそのまま）。
+  static ({String meta, String? note, ViewerData data})? prepareWindowMerge(
+    String meta,
+    String incoming,
+  ) {
+    final old = _decodeDocument(meta);
+    final fresh = _decodeDocument(incoming);
+    if (old == null || fresh == null) return null;
+    if (fresh['format'] == 'pscube-viewer' ||
+        old['format'] == 'pscube-viewer') {
+      return null;
+    }
+    old['records'] = const <Object?>[];
+    final merged = _mergeDecoded(old, fresh);
+    final doc = merged.document;
+    if (identical(doc, old)) return null;
+    return (
+      meta: jsonEncode({...doc, 'records': const <Object?>[]}),
+      note: merged.note,
+      data: _parseDocument(doc),
+    );
   }
 
   /// 端末の旧本文の要約 [summary]（`{envelope, days}`。[envelope] は旧本文の記録の中身だけを null に置き換えた

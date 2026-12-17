@@ -74,6 +74,7 @@ class EventCalendarPage extends StatefulWidget {
     this.netFor,
     this.netNote,
     this.recordsFor,
+    this.prepareDay,
     this.onOpenRecord,
     this.loadBirthdays = loadCharacterBirthdays,
     this.afterCalendarBuilder,
@@ -100,6 +101,9 @@ class EventCalendarPage extends StatefulWidget {
   /// その店・その日の台の記録。あれば日付を押すと、その日のTOP10・強かった機種5選
   /// （[CalendarDayPage]、2026-10-09）を開く。記録の無い日は今までどおりイベント名の入力。
   final List<SlotRecord> Function(String store, String day)? recordsFor;
+
+  /// [recordsFor] の前に、その日の記録をそろえる（閲覧ページの日別読み込み）。そろわなければ false（開かない）。
+  final Future<bool> Function(String store, String day)? prepareDay;
 
   /// まとめの台を押したとき（台の詳細）。
   final void Function(SlotRecord record)? onOpenRecord;
@@ -180,6 +184,11 @@ class _EventCalendarPageState extends State<EventCalendarPage> {
       if (name == null || !mounted) return;
       await _save(days, name.isEmpty ? null : name);
       return;
+    }
+    // 閲覧ページの日別読み込み（段階B7）：まだ読んでいない古い日は、開く前に読み足す。
+    if (widget.prepareDay case final prepare?) {
+      final store = _store;
+      if (!await prepare(store, day) || !mounted || store != _store) return;
     }
     final records = widget.recordsFor?.call(_store, day) ?? const [];
     if (records.isNotEmpty) {

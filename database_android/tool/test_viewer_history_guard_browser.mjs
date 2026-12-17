@@ -296,6 +296,8 @@ const pair = (day, n, s) => [rec('nagamachiminami', day, 100, n), rec('saiwaicho
   assert.ok(before && after && before !== after, '照合の途中で本体（と目印）が替わった');
   assert.equal(table.stamp, before + '|' + NEW_EXPORT + '|9', '表は照合を始めたときの本体の目印で控える');
   assert.equal(await idb(page, 'data_id'), after);
+  // 段階B7（2026-12-17）：照合（B0）のあとで本体が替わったので、日別読み込みには入らない（照合したのと違う本体のまま入らない）。
+  assert.equal(await idb(page, 'window_meta') ?? null, null, '照合のあとで替わった本体では日別読み込みに入らない');
   // 再起動後（通信なし）：端末の本体は替わった方。表（長町南 11/10 は +400）ではなく、今の計算（+440）で出す。
   online = false;
   await reopen(page);
