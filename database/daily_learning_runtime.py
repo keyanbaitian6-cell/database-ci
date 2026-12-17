@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from datetime import datetime, date, timedelta
+from datetime import datetime, date
 import hashlib
 import json
 import os
@@ -22,8 +22,8 @@ import daily_learning_archive
 import daily_learning_blind
 import daily_learning_blind_ahead
 import daily_learning_fixed
-from daily_learning import (JST, VERSION, RULE_VERSION, MATURITY, PERIOD, STORE_COUNT, STORE_MODEL, VARIETY_MODEL, History,
-                            BLEND_STORES, BLEND_VERSION, Journal, LateError, blend_weights, candidate_rates, comparison, digest,
+from daily_learning import (JST, VERSION, RULE_VERSION, MATURITY, STORE_COUNT, STORE_MODEL, VARIETY_MODEL, History,
+                            BLEND_STORES, Journal, LateError, blend_weights, candidate_rates, comparison,
                             encoded, identity, jst, outcome, outcome_source, period_days,
                             prediction_target, rank_blend, rank_by, rank_pool, rollback_needed, shift, store_day, train, valid)
 from daily_learning_names import learning_machine

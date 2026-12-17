@@ -211,7 +211,7 @@ def archive_links_markdown(archive_dir: Path, extra_names: set[str] | None = Non
         names |= extra_names
     monthly = sorted(n for n in names if re.match(r'^20\d{2}-\d{2}(?:-\d{2}_\d{2})?\.md$', n))
     lines = [
-        f'- 過去の記録一覧（全見出しの検索用目次：[ai_collaboration/INDEX.md](ai_collaboration/INDEX.md)）：',
+        '- 過去の記録一覧（全見出しの検索用目次：[ai_collaboration/INDEX.md](ai_collaboration/INDEX.md)）：',
     ]
     for name in monthly:
         lines.append(f'  - [{name[:-3]}](ai_collaboration/{name})')

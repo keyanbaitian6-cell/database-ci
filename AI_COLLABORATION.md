@@ -22,9 +22,8 @@
 - **12/7 夜の直し（Claude、末尾「2026-12-07 夜 Claude（Opus 5.5）：洗い出しの1〜9の直し」）**：PCアプリを `database/start.cmd` で起動し直すまで効かない。起動し直したあとの朝に、一括取り込みが前の営業日で開くこと・`errors.log` に日付の不一致が出ないことを見る。Google の閲覧用スクリプト2本は貼り替え済み（利用者の報告）。閲覧ページ・共有カレンダーの 12/6 に「データが無い台」の行が出るかは未確認。
 - **Googleスクリプトの貼り替え**（12/8）：手順は `GOOGLE_SCRIPTS.md`（どのAIでも同じ手順。Claude in Chrome は Chrome の「dev」プロフィール〔12/17 利用者の指定〕、Apps Script は `/u/1/`）。`AGENTS.md` にも節を足した。
 - **担当1（Codex）**：`AGENTS.md` の予定2行（DeepSearch の前向き検証 2027-04-08以降・分割ツールの運用）は利用者の確認待ち。
-- **担当8（段階B）**：B0〜B5 は公開済み。12/17 0:44 の iPhone の診断で B0〜B4 一致（B5 の一致の行は未確認）。次は B6 の照合。期限は 2027-01-05ごろ。
+- **担当8（段階B）**：B0〜B5 は公開済み。12/17 0:44 の iPhone の診断で B0〜B4 一致（B5 の一致の行は未確認）。次は B6 だが、**予定表の B6 の対象（`next_day_backtest.dart`・`focus_validation.dart`）は閲覧ページで使われていない**と 12/17 昼に分かった（末尾「2026-12-17 昼 改善点の洗い出しと小さな直し」）。B6 は 12/17 昼に利用者が6画面の照合に決め直した（答え合わせから着手）。期限は 2027-01-05ごろ。
 - **iPhone で見るもの（利用者）**：共有カレンダーの帯の直し（12/6）、幸町のバラエティ週表の自動作成（12/1、12/7 の週から）。
-- **12/16**：月後半の送り先 `database-ci` を正本に追いつかせる（`tools/push_ci.py` が決める）。
 - 12/5〜12/6 の済んだ項目（担当2〜7、取り込み窓の記録 A・ポートの見張り B、イベント別自動学習の初回）は 12/7 夕方の洗い出しの「前回…の状態」の表で確かめたので、ここから外した。
 
 ### 2026-12-01 0時 Claude（Opus 5.5）：サイトセブンの窓に「読み込み待ち」のカードを足した
@@ -2656,3 +2655,25 @@
 - **送信**：`34bca41` を `database-ci` へ。CI 49948375712 は3ジョブとも成功。
 - **起動し直し**：12/17 11:40 に Claude が `start.cmd` で PC アプリを起動した（利用者「起動し直していいよ」。その前はアプリは閉じていた）。利用者「取り込みのあとに見て」→ 次の取り込みのあと、Claude（または気づいた AI）が `ports.log` の `dns_tcp_top` を見て利用者に伝える。
 - **次**：利用者が PC アプリを `start.cmd` で起動し直したあとの次の取り込みで、`ports.log` の `dns_tcp_top` に WebView2（`msedgewebview2.exe`）が出るかを見る。出たら案1（取り込み窓の WebView2 に Windows の DNS の仕組みを使わせる起動の指定）を、`CAPTURE_APP_DEVELOPMENT.md` を読んでから入れる。出なければ、出たプログラムを利用者に伝える。
+
+## 2026-12-17 昼 改善点の洗い出しと小さな直し（Claude、利用者「何かすること見つけて」→「色々見つけて全部修正かけて」）
+
+- 基準：手元 main `16ff780`（`database-ci` の main と同じ。`push_ci.py --dry-run` で確認）。作業フォルダの `share_viewer/capture_health.mjs` は改行コードだけの差（`git diff --ignore-cr-at-eol` で中身の差なし）で、Claude の変更ではないので触っていない。
+- **調べたこと**：
+  - Flutter `flutter analyze`：34件、すべて info（書き方の指摘。`if` の波かっこ・`?` の書き方・相対 import・`DropdownButtonFormField.value` の非推奨1件）。動きの不具合は無し。直していない（他の AI と同じファイルを触るぶつかりの元になるだけで、効果が無いため。`value`→`initialValue` は再描画のときの動きが変わりうるので、触るなら画面の試験と一緒に）。
+  - Python（pyflakes を作業用フォルダにだけ入れて実行。プロジェクトの環境は変えていない）：使っていない import 15個・使っていない変数2個・置き換えの無い f 文字列1個。どれも他のファイル・試験から参照されていない（`module.name` と差し替えの文字列を grep で確認）。下のとおり直した。`daily_learning_ui.py` の `status_parts` は `# noqa: F401`（わざと残す印）なので残した。試験用の smoke の f 文字列3個は動きに関係ないので残した。
+  - JS：`share_viewer/*.mjs`・`database_android/web/**.mjs`・`database/assets/*.js` の27ファイルを `node --check`、構文の誤りなし。
+  - 過去の点検（12/2・12/3・12/13）の「未対応」は、どれも利用者の判断で現状維持と決まったもの。12/3 の「同期フォルダに書き出し途中の一時ファイルが残る」は、今の同期フォルダ（`G:/マイドライブ/database共有`）に `.tmp` が1つも無く、直しが効いている。
+  - 引き継ぎの「12/16：`database-ci` を正本に追いつかせる」は済んでいた（`database-ci` の main ＝ 手元 `16ff780`）ので、冒頭の欄から外した。
+  - ポート不足の調べ（`dns_tcp_top`）：PC アプリを起動し直した 11:40 以降に取り込みが無く（`ports.log` の最終更新 0:34）、まだ見られない。
+- **直したもの**（動きは変わらない。使っていない名前を消しただけ）：`database/app.py`（import 2・変数 `blue`）、`browser_import.py`（import 1、関数内の import 2か所）、`collector.py`（2）、`daily_learning.py`（1）、`daily_learning_runtime.py`（4）、`event_candidates.py`（変数 `bb`）、`pscube_import.py`（`shutil`）、`site777_import.py`（`unquote`）、`tools/split_ai_collaboration.py`（f 文字列）。
+- **大事な発見：段階B の B6 の対象がずれている**（`VIEWER_DAY_STORE.md` にも追記）：
+  - 予定表の B6「候補検証・過去の評価（`next_day_backtest.dart`・`focus_validation.dart`）」の2ファイルは、`tool/*.dart`（手元の検証ツール）と試験からしか読まれていない。閲覧ページ（`viewer_main.dart` から import をたどった64ファイル）には入っていない。閲覧ページの「検証候補」画面（`pscube_validation_page.dart`）は保存済みの候補ファイルを出すだけで、記録から計算し直さない。
+  - 代わりに、閲覧ページで全記録（`all`・`data.records`）を受け取るのに B1〜B5 のどれにも入っていない画面がある：**答え合わせ**（`AnswerCheckPage`。全部の日について、前の日の翌日候補〔B4 と同じ `dayCandidates`〕とその日の採点〔B2 と同じ `scoreRecord`〕を組み合わせる）、**日別差枚**（`DailyNetPage`、全日）、**店の入れ方**（`StorePatternPage`、全日）、**探索の予想**（`ExploratoryForecastPage`、直近5日など）、**候補一覧**（`CandidateListPage`、P-STATION の機種コード）、**日次学習**（`DailyLearningPage`）。B7 で起動時の全件読み込みをやめるには、これらも日別の読み込みで同じ値になることを確かめる必要がある。
+  - **利用者の決定（12/17 昼）**：B6 を「答え合わせ・日別差枚・店の入れ方・探索の予想・候補一覧・日次学習の照合」に決め直す（利用者「6画面で決め直す」）。まず答え合わせから実装する（照合だけで、画面の値は替えない）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 静的解析で見つかった不具合を直す | 済（不具合は無く、使っていない名前だけ） | pyflakes の残り1件（noqa）、flutter analyze info のみ、node --check 27件 |
+| 直しで動きが変わらない | 済 | PC全試験 1,661件 OK（`TZ=JST-9 .venv python -m unittest discover -s tests`、381秒） |
+| B6 の対象の確かめ | 済（ずれを発見、決め直しは利用者の確認待ち） | viewer_main.dart からの import のたどり（64ファイル） |

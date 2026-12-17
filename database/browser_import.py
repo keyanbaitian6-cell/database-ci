@@ -38,7 +38,7 @@ from site777_browser import DiagnosticLog
 from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_START_NO_MAX_HOLD, HOST, dynamic_kind_store, forget_kind_code, learn_kind_code,
                        parse_table, store_from_url_parts, store_host, store_kind_code, store_url_path)
 import pachinko
-from core import (EXCLUDED_MACHINE_NOTES, EXCLUDED_MACHINE_WORDS, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
+from core import (EXCLUDED_MACHINE_NOTES, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
                   is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
                   graph_done, machine_last_capture, machine_progress, no_hit_graph_wanted, no_hits, stale_capture_cutoff, progress_text,
                   remember_for_undo, undo_last_save)
@@ -2931,8 +2931,6 @@ def _confirm_table(payload_path, db_path, reports_folder):
     import tkinter as tk
     from tkinter import messagebox
 
-    from core import STORE_NAMES, report
-
     payload, error = _load_payload(payload_path)
     root = _OnDemandRoot(tk)
     if error:
@@ -3015,8 +3013,6 @@ def _confirm_graph(payload_path, db_path, reports_folder):
     """Standalone process: review and save one graph submission, then exit."""
     import tkinter as tk
     from tkinter import messagebox
-
-    from core import STORE_NAMES, report
 
     payload, error = _load_payload(payload_path)
     root = _OnDemandRoot(tk)

@@ -27,7 +27,7 @@ from variety_rainbow import build_variety_tab
 from output_worker import OutputWorker, refresh_outputs
 from backup_status_ui import BackupStatusPanel
 
-from core import (CONFIRMED_SETTING_OPTIONS, DATE_EVENT_OPTIONS, STORE_NAMES, Store, auto_backup, delete_records, export_backup, history_report, snapshot_store, import_backup, normalize_machine_name,
+from core import (CONFIRMED_SETTING_OPTIONS, DATE_EVENT_OPTIONS, STORE_NAMES, Store, delete_records, export_backup, snapshot_store, import_backup, normalize_machine_name,
                   latest_backup_file, list_snapshots, load_settings, new_backup_files, report, resolve_sync_dir, restore_backup, save_settings, write_sync_mark,
                   summary_report, undo_last_save, pull_shared_events, pull_shared_rainbow, pull_shared_history, db_changed_at, enable_wal)
 
@@ -379,7 +379,7 @@ class FlipTitle(tk.Canvas):
 def apply_style(root):
     """One look for the whole window (2026-10-04: Flip7 colours — teal, coral, gold and cream on a
     light teal page; gold for the primary action, coral for deleting; same layout and wording)."""
-    page, hairline, ink, mute, blue = F7['page'], F7['line'], F7['ink'], F7['mute'], F7['teal']
+    page, hairline, ink, mute = F7['page'], F7['line'], F7['ink'], F7['mute']
     style = ttk.Style(root)
     style.theme_use('clam')
     root.configure(background=page)

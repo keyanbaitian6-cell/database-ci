@@ -1403,7 +1403,6 @@ def _build_nagamachi_entry(target: str, input_day: str, event_name: str,
                 var_base_racks.append(rk)
             blk = _nagamachi_block(rk)
             g = int(r.get('games') or 0)
-            bb = int(r.get('bb') or 0)
             rb = int(r.get('rb') or 0)
             net = record_net(r)
             in_sel = rk in dl['selected']

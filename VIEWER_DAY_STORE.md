@@ -142,7 +142,7 @@ await store.migrateLegacy(key, {
 | B3 | 台の推移 | 同店舗・機種・台番号の直近7記録と各日の採点（`data_checks.dart:rackTrend`） | 索引で対象台の記録日を過去へたどり1日ずつ読む（`streamRange`） | 全台の推移が旧経路と一致 |
 | B4 | 翌日候補・★・幸町ノーマル候補 | 前30暦日〜対象日、直近10記録日、ノーマル候補は直近60日、当日点（`list_views.dart:dayCandidates`、`normal_next_day_model.dart`） | 範囲を決め打ちせず、各計算が要る日を索引から決めて読む | 全日の候補・★・順位が一致（凍結済みの係数・適用日は変えない） |
 | B5 | 入替・低稼働継続／🌈の週表・最終🌈／イベント週表・4大おすすめ | 店舗の全記録日の一覧から過去へ（`variety_idle.dart`）、7暦日と設置基準の直近14記録日、台番の最終🌈は長期（`rainbow_today.dart`・`variety_week.dart`）、表示週（`event_history_model.dart`・`recommendations.dart`） | 索引の店舗日一覧＋必要な日だけ。最終🌈は日別の小さな集計を別に持つ案を検討 | 各画面の表示を旧経路と総当たりで比較。差枚不明と0を区別 |
-| B6 | 候補検証・過去の評価 | 全期間の時系列（`next_day_backtest.dart`・`focus_validation.dart`、凍結済みの評価） | 日別の必要値の同値な集計を別に実装（全期間の本文を保持しない） | 凍結済みの評価の入力・結果と同じになることを確認してから切替 |
+| B6 | 答え合わせ・日別差枚・店の入れ方・探索の予想・候補一覧・日次学習（2026-12-17 決め直し。旧：候補検証・過去の評価） | 全日（`answer_check.dart`・`daily_net_page.dart`・`store_pattern.dart`）、直近数日（`exploratory_candidates.dart`）など。旧の対象 `next_day_backtest.dart`・`focus_validation.dart` は閲覧ページで使われていない | 日別の必要値の同値な集計を別に実装（全期間の本文を保持しない） | 凍結済みの評価の入力・結果と同じになることを確認してから切替 |
 | B7 | 起動時の全件読み込みを止める | `_start` の `loadViewerData`・`ViewerData.parse`、更新の `ViewerData.prepareMerge`・`saveViewerData` | 旧本体の読み書きをやめる（旧本体は消さない） | B1〜B6が全部旧経路と一致してから最後に |
 | 別 | 共有カレンダー | `share_viewer/app.mjs` は別実装。起動時に `readViewerHistory` が全記録を集める | 閲覧ページの切替とは別に、各画面と計算を範囲読み込みへ | 閲覧ページとは別に照合（対象画面は着手前に利用者へ確認） |
 
@@ -297,3 +297,4 @@ B0に着手する前にコードを読み直したところ、閲覧ページの
 - 公開：2026-12-05 13:16（閲覧ページ `0a69083`）。iPhoneでの一致・途中で終わった回数・照合の時間は未確認（利用者の診断待ち）。
 - 2026-12-17 追記（Codex の点検 21）：12/17 0:44 の利用者の iPhone の診断で、照合の「バラエティ・イベントの画面の日別計算と照合」は最後まで終わった15回・途中で終わった0回。B5 の一致の行そのものは写真の外で未確認。
 - 次：B6（候補検証・過去の評価）の照合。そのあと、B2〜B5の画面の切り替えをB7（起動時の全件読み込みをやめる）と一緒に行う。
+- **2026-12-17 昼 追記（Claude）：B6 の対象の見直しが必要**。上の表の B6 の `next_day_backtest.dart`・`focus_validation.dart` は手元の検証ツール（`tool/*.dart`）と試験だけが読み、閲覧ページ（`viewer_main.dart` から import をたどった64ファイル）では使われていない。閲覧ページで全記録を受け取るのに B1〜B5 に入っていない画面は、答え合わせ（`AnswerCheckPage`。B4 の `dayCandidates` と B2 の `scoreRecord` の組み合わせを全日について）・日別差枚（`DailyNetPage`）・店の入れ方（`StorePatternPage`）・探索の予想（`ExploratoryForecastPage`）・候補一覧（`CandidateListPage`）・日次学習（`DailyLearningPage`）。**利用者の決定（12/17 昼）：B6 はこの6画面の照合に決め直す**（利用者「6画面で決め直す」。答え合わせから着手。`AI_COLLABORATION.md` 2026-12-17 昼）。

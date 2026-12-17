@@ -12,7 +12,6 @@ import math
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import sys
 import threading

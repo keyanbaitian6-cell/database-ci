@@ -6,7 +6,7 @@ import os
 import re
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -26,7 +26,7 @@ def _load_selenium():
         webdriver, By, Select, WebDriverWait = _webdriver, _By, _Select, _WebDriverWait
         WebDriverException, StaleElementReferenceException = _WebDriverException, _Stale
 
-from core import STORE_NAMES, STORE_SITES, Store, report
+from core import STORE_SITES, Store, report
 
 DEFAULT_MERUHEN_HOST = 'meruhenworld.pt.teramoba2.com'
 HOST = DEFAULT_MERUHEN_HOST
