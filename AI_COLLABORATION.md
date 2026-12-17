@@ -2698,3 +2698,19 @@
 | CI | 済（3ジョブ成功） | 49971761077 |
 | iPhone での一致・照合の時間 | 未確認 | 次の取り込み・同期のあとに利用者の診断で見る |
 - 次：B2〜B6 の画面の切り替えを B7 と一緒に行う（`VIEWER_DAY_STORE.md`「段階B6」の「次」）。`AGENTS.md` の段階B の予定の行も今に合わせた（`6c88f61`）。
+
+## 2026-12-17 昼過ぎ P-STATION の共有イベントが PC の DB に入っていなかった件の直し（Claude、利用者「登録したイベント名、結果発表のデータなどから deepsearch し翌日候補の精度向上に努めて」の下調べで発見）
+
+- **見つけたこと**：同期フォルダの `pscube-events-shared.json`（閲覧ページ・共有カレンダーで入れた P-STATION のイベント、78件、12/14 更新）に対し、PC の `pscube.sqlite3` の `date_events` は 58件で、11/30〜12/20 の21件（12/3 整列ドリラー取材・12/11 スロセレ・12/5・12/15 進撃 など）と、利用者が 11/28 に「さぁ整列だ」→「整列ドリラー取材」へ直した 10/3・10/31 の2件が入っていなかった。メルヘン側（`database-events-shared.json` 110件）は DB と一致。
+- **原因**：`app.py` の `pull_shared_events_now` が、画面で選んでいる店の側だけを取り込んでいた（P’s CUBE を選んだときだけ P-STATION）。11/22 に P’s CUBE の取り込みをやめ（AGENTS.md）、P’s CUBE の画面を開かなくなったため、取り込まれなくなった。
+- **影響**：PC の DB のイベントを読むもの。DeepSearch の前向き検証 D3（スロセレ）・D4（整列）の `review.py`（「両DBの date_events」、評価 2027-04-08 以降）、P-STATION の日次学習・前向き保存の入力など。ここまでの D3・D4 の対象日（12/3・12/11）が数えられない状態だった。入力時刻（`updated_at`）は共有ファイルの値がそのまま入るので、取り込みが遅れても「前日までに入力」の判定は変わらない。
+- **直し**：`app.py`：選んでいる店に関係なく、メルヘンと P-STATION の両方を毎回取り込む（`pull_meruhen_events`・`pull_pscube_events`、片方が失敗しても、もう片方は続ける）。試験 `tests/test_event_calendar.py` に1件（取り込む側を店で分けていないこと。直す前の `app.py` では落ちることを確認）。`test_event_calendar` 32件・`test_app_startup`・`test_pscube_import` 合格（`discover -s tests`）。pyflakes 問題なし。
+- **データ**：PC アプリを起動し直す前でも数が合うよう、アプリと同じ `PscubeStore.pull_shared_events` で今の `pscube.sqlite3` に取り込んだ（先に差分を数え、23件を確認してから。2回目は0件。78件になった）。消した記録は無い（新しい入力が残る取り込み）。
+- PC アプリは `database/start.cmd` で起動し直すまで古い作りのまま（次の分は起動し直すまで自動では入らない）。
+- **未確認**：P-STATION の共有イベントを読むほかの経路（閲覧ページ・共有カレンダーは共有ファイルを直接読むので影響なし。`event_candidates.py` も共有ファイルを直接読む）。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| P-STATION の共有イベントが PC の DB に入る | 済 | 23件取り込み、2回目0件、`date_event_for('2026-12-11')`＝スロセレ |
+| 店の選び方に関係なく両方を取り込む | 済 | `test_the_app_pulls_both_shared_event_files_whatever_store_is_selected`（直す前は失敗） |
+| PC アプリでの動き | 未（利用者） | `start.cmd` で起動し直すと効く |
