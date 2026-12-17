@@ -371,6 +371,19 @@ class SharedCalendarTests(unittest.TestCase):
         self.assertEqual(store.date_event_for('2026-10-25'), '周年')
         self.assertEqual(store.pull_shared_events(self.folder), 0)
 
+    def test_the_app_pulls_both_shared_event_files_whatever_store_is_selected(self):
+        # 2026-12-17：P’s CUBE の画面を選んだときにしか P-STATION の共有イベントを取り込んでおらず、
+        # P’s CUBE の取り込みをやめた 11/22 以降、11/30〜の P-STATION のイベントが pscube.sqlite3 に入らなかった。
+        from pathlib import Path
+        app = (Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+        body = app[app.index('def pull_shared_events_now():'):app.index('def pull_shared_rainbow_now():')]
+        self.assertIn('pull_meruhen_events', body)
+        self.assertIn('pull_pscube_events', body)
+        loop = body[body.index('for name, pull in'):body.index('if changed:')]
+        self.assertNotIn('PSCUBE_KEY', loop, '選んでいる店で取り込む側を分けない')
+        self.assertIn('store.pull_shared_events(folder)', body)
+        self.assertIn('pull_shared_events(db, folder)', body)
+
 
 if __name__ == '__main__':
     unittest.main()

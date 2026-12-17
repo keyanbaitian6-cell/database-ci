@@ -750,26 +750,33 @@ def _main_window():
         if not folder:
             return
         location = current_location()
-        try:
-            if location == PSCUBE_KEY:
-                store = pscube_store()
-                try:
-                    changed = store.pull_shared_events(folder)
-                finally:
-                    store.close()
-            else:
-                db = Store(ROOT / 'data' / 'database.sqlite3')
-                try:
-                    changed = pull_shared_events(db, folder)
-                finally:
-                    db.close()
-        except Exception as exc:  # 取り込めなくても画面は動かす（次の切り替えでまた試す）
-            tell(f'共有カレンダーのイベントを取り込めませんでした：{exc}\n')
-            return
+        # 選んでいる店に関係なく、メルヘンと P’s CUBE（P-STATION）の両方を取り込む（2026-12-17）。
+        # 11/22 に P’s CUBE の取り込みをやめてから P’s CUBE の画面を開かなくなり、P-STATION の共有イベント
+        # （11/30 以降）が pscube.sqlite3 に入っていなかった（前向き検証 D3・D4 などが PC の DB のイベントを読む）。
+        changed = 0
+        for name, pull in (('メルヘン', pull_meruhen_events), ('P-STATION', pull_pscube_events)):
+            try:
+                changed += pull(folder)
+            except Exception as exc:  # 取り込めなくても画面は動かす（次の切り替えでまた試す）
+                tell(f'共有カレンダーのイベント（{name}）を取り込めませんでした：{exc}\n')
         if changed:
             tell(f'共有カレンダーのイベントを{changed}件取り込みました。\n')
         if location != PSCUBE_KEY:
             pull_shared_rainbow_now()
+
+    def pull_meruhen_events(folder):
+        db = Store(ROOT / 'data' / 'database.sqlite3')
+        try:
+            return pull_shared_events(db, folder)
+        finally:
+            db.close()
+
+    def pull_pscube_events(folder):
+        store = pscube_store()
+        try:
+            return store.pull_shared_events(folder)
+        finally:
+            store.close()
 
     def pull_shared_rainbow_now():
         """iPhoneの閲覧ページで付け外しした🌈（同期フォルダの共有ファイル、RAINBOW.md）を取り込む。
