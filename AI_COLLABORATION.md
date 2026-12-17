@@ -2857,4 +2857,4 @@
 | 取得値＋推定値＝月間差枚に足した台数、重複は1台・競合は除外 | 済 | `test_share_viewer.mjs` に2件（49件成功）。幸町の例で「取得分 延べ1台」と推定値1台が一致 |
 | 全体ゲート ALL PASSED | 済 | `check_before_build.sh`（`C:\w\cbw-netbd`）120項目 OK：PC 1,665件・UTC 32件、Flutter 1,004件、analyze（info 35件）、JS・画面の試験112本 |
 | 公開と公開URLでの確認 | 済 | `database-share` `1077cc3`、ゲートの `share` 段と `diff -rq` で同じ。公開URLで `test_share_viewer_browser`・`test_share_calendar_review_browser` 成功 |
-| 利用者の iPhone での見え方 | 未確認 | 「最新を読む」かページの読み込み直しで新しい版になる |
+| 利用者の iPhone での見え方 | 未確認 | オンラインでページを開き直すと新しい版になる（「最新を読む」はデータだけで、画面の版は変わらない） |
