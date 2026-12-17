@@ -2823,3 +2823,10 @@
 - 12/18 利用者の報告：iPhone で共有カレンダーを開いてからカレンダーが出るまで「2.3秒」（2〜3秒と読んだ。利用者の体感で、AI は測っていない）。このPCの測定（約2秒）とほぼ同じ。毎日開くときの待ちは短いので、②（段階的に読む）は急がない。初めて開く人の約1分の待ちが問題になったら見直す。次は①を勧めた（出す画面を利用者に確認中）。
 - **12/18 再開（利用者「つづきをお願い」）**：整形だけ変わった49ファイルを `git checkout --` で戻した。全体ゲート（`C:\w\cbw-b7`）は3項目で落ちた：①`pc-tests` のエラー2件（`test_app_output_worker`・`test_app_startup` の一時フォルダの片付けで WinError 32。11/27 と同じ負荷のときの現象。単独で流すと 7件 OK。`database/` は変えていない）②`test_viewer_history_guard_browser` ④：**B7 の不具合**。照合（B0）のあとで同じページ・別のタブが本体を書き替えても、書き替えたあとの本体の版で日別読み込みに入っていた（`loadedViewerDataRev()` を入る直前に読んでいたため）。照合を始める前に版を控え、その版のときだけ入るよう直し、試験に「入らない」ことを足した ③`test_viewer_drive_parts_pending_browser`：照合が一致すると日別読み込みに入るので、そのあとの更新は本体でなく外枠に入る（正しい動き）。試験を今の作りに合わせた（外枠に新しい日・本体は書かない・照合しない）。直したあと、この3本と `test_viewer_window_browser` を作り直したビルドで流して PASS。全体ゲートを流し直し中（`C:\w\cbw-b7b`）。
 - 12/18 3回目の全体ゲート（`C:\w\cbw-b7b`）は **ALL PASSED**。B7 のファイルだけをコミットして `tools/push_ci.py` で送った（閲覧ページは未公開のまま）。
+
+### 2026-12-18 朝 段階B7の閲覧ページを公開（Claude）
+
+- 利用者の iPhone の診断（12/18 6:12 の更新）で B4・B5・B6 が一致（B6：長町南・12/16・12/17の2日・答え合わせ2日・候補150台・新規予測140台。B5：幸町・11/29・12/17）。12/17 0:44 の診断で B0〜B3 も一致・照合の途中で終わった0回。決めた順番どおり、これを見てから公開した。
+- 公開：3回目の全体ゲート（`C:\w\cbw-b7b`、ALL PASSED、ソース `fb9985a` と同じ。ゲート後に `database_android/` は変えていない）の `viewer` 段をそのまま使った。`database-viewer` との差は `index.html`・`main.dart.js`・`storage_report.mjs`・`viewer_parts.mjs` の4ファイルだけ（`diff -rq` で確認）。`keyanbaitian6-cell/database-viewer` [`1da0fa0`](https://github.com/keyanbaitian6-cell/database-viewer/commit/1da0fa0)（前の版 `6056f67`）。Pages の実行 [50159747670](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/50159747670) は成功、公開URLの `viewer_parts.mjs` の SHA-256 がゲートの物と一致。共有カレンダー・GAS は変えていない。APKは未更新（利用者の指示待ち）。
+- **元に戻す手順**：`database-viewer` で `git revert 1da0fa0` して push（中身は `6056f67` に戻る）。古い作りは `window_meta` を読まず、凍結した本体を読み、次の更新で最新に追いつく（日別読み込みの間に入れたイベントは共有カレンダーから取り込む）。ソース側も戻すときは `fb9985a` を revert してゲートを通す（`VIEWER_DAY_STORE.md` B7「元に戻す手順」）。
+- 未確認：利用者の iPhone で B7 の版が開くか（診断の「本体の保存先」の行に「日別読み込み」が出るか）、公開後に「途中で終わった」が増えないか（完了の条件④）。
