@@ -948,5 +948,36 @@ class TestEventCandidatesUnification20261205(unittest.TestCase):
         self.assertIn('機種跨ぎ', cl['tags'])
 
 
+
+class TestEventMachineMatchSegments20261217(unittest.TestCase):
+    """2026-12-17：機種名入りイベントの機種抽出を、区切りごとのいちばん長い一致にした。"""
+
+    NAGAMACHI = [
+        'L 甲鉄城のカバネリ 海門決戦 XX', 'L/いざ番長/SB8', 'L/スマスロマギアレコード/RN', 'L/押忍番長番付/PA7',
+        'L戦国コレクション6KS', 'L戦国乙女4S3', 'L戦国乙女5L8', 'L押忍!番長4 A3', 'Sパチスロ甲鉄城のカバネリZR',
+        'S戦国恋姫FC', 'S押忍!番長ZERO PC1', 'L スマスロ化物語 KH', 'L スマスロ東京リベンジャーズ ZF',
+        'LプリズムナナCC', 'L東京喰種CT', 'Sアイムジャグラー', 'L北斗 転生の章2',
+    ]
+
+    def test_four_machine_event_picks_only_the_named_machines(self):
+        got = ec._extract_event_machine_matches('4大おススメ（カバネリ 戦国乙女5 マギアレコード 番長番付）', self.NAGAMACHI)
+        self.assertEqual(got, ['L 甲鉄城のカバネリ 海門決戦 XX', 'L/スマスロマギアレコード/RN', 'L/押忍番長番付/PA7',
+                               'L戦国乙女5L8', 'Sパチスロ甲鉄城のカバネリZR'])
+        for wrong in ('L/いざ番長/SB8', 'L押忍!番長4 A3', 'S押忍!番長ZERO PC1', 'L戦国乙女4S3',
+                      'L戦国コレクション6KS', 'S戦国恋姫FC'):
+            self.assertNotIn(wrong, got, '「番長」「戦国」の短い一致で別の機種を拾わない')
+
+    def test_full_width_spaces_split_the_machines_too(self):
+        got = ec._extract_event_machine_matches('4大おススメ(東京喰種\u3000化物語\u3000プリズムナナ\u3000DMC)', self.NAGAMACHI)
+        self.assertEqual(got, ['L スマスロ化物語 KH', 'LプリズムナナCC', 'L東京喰種CT'])
+        self.assertNotIn('L スマスロ東京リベンジャーズ ZF', got, '「東京」の2字だけで東京リベンジャーズを拾わない')
+
+    def test_single_machine_names_still_match(self):
+        self.assertEqual(ec._extract_event_machine_matches('ツキヌケ取材（北斗）', self.NAGAMACHI), ['L北斗 転生の章2'])
+        self.assertEqual(ec._extract_event_machine_matches('アイム全', self.NAGAMACHI), [])
+        self.assertEqual(ec._extract_event_machine_matches('半列', self.NAGAMACHI), [])
+        self.assertEqual(ec._extract_event_machine_matches('', self.NAGAMACHI), [])
+
+
 if __name__ == '__main__':
     unittest.main()

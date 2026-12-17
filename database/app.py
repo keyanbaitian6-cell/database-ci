@@ -754,7 +754,11 @@ def _main_window():
         # 11/22 に P’s CUBE の取り込みをやめてから P’s CUBE の画面を開かなくなり、P-STATION の共有イベント
         # （11/30 以降）が pscube.sqlite3 に入っていなかった（前向き検証 D3・D4 などが PC の DB のイベントを読む）。
         changed = 0
-        for name, pull in (('メルヘン', pull_meruhen_events), ('P-STATION', pull_pscube_events)):
+        for name, pull, path, own in (
+                ('メルヘン', pull_meruhen_events, ROOT / 'data' / 'database.sqlite3', location != PSCUBE_KEY),
+                ('P-STATION', pull_pscube_events, DATA_DIR / 'pscube.sqlite3', location == PSCUBE_KEY)):
+            if not own and not path.exists():
+                continue  # 選んでいない店の DB がまだ無いときは作らない（取り込むのは今ある DB だけ）
             try:
                 changed += pull(folder)
             except Exception as exc:  # 取り込めなくても画面は動かす（次の切り替えでまた試す）

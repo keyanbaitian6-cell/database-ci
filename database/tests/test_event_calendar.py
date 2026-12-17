@@ -379,8 +379,10 @@ class SharedCalendarTests(unittest.TestCase):
         body = app[app.index('def pull_shared_events_now():'):app.index('def pull_shared_rainbow_now():')]
         self.assertIn('pull_meruhen_events', body)
         self.assertIn('pull_pscube_events', body)
-        loop = body[body.index('for name, pull in'):body.index('if changed:')]
-        self.assertNotIn('PSCUBE_KEY', loop, '選んでいる店で取り込む側を分けない')
+        loop = body[body.index('for name, pull, path, own in'):body.index('if changed:')]
+        self.assertNotRegex(loop, r'if\s+location\s*[!=]=\s*PSCUBE_KEY\s*:', '選んでいる店で取り込む側を分けない')
+        # 選んでいない店の DB がまだ無いときは作らない（tests/test_shared_output_ui.py「存在しない別サイトのDBを作らない」）。
+        self.assertIn('if not own and not path.exists():', loop)
         self.assertIn('store.pull_shared_events(folder)', body)
         self.assertIn('pull_shared_events(db, folder)', body)
 

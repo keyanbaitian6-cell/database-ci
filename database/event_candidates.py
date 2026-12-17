@@ -518,51 +518,76 @@ def _daily_candidates_for(daily_doc: dict | None, store: str, target: str) -> di
     return {'selected': selected, 'learned': learned, 'current': current, 'groups': groups}
 
 
-def _extract_event_machine_matches(event_name: str, machines: list[str]) -> list[str]:
-    """R3準拠：イベント名と実在機種名の共通語一致（漢字2字以上 or カタカナ・漢字・英数4字以上、汎用語除外）。"""
-    ev = norm_event_name(event_name)
-    if not ev:
-        return []
-    ev_lower = ev.lower()
-    generic_norm = tuple(norm_event_name(g) for g in _GENERIC_EVENT_WORDS)
-    matched: list[str] = []
-    for m in sorted(set(machines)):
-        nfkc_m = unicodedata.normalize('NFKC', str(m or '')).strip()
-        if not nfkc_m:
+# イベント名を機種ごとに分ける区切り（空白・括弧・中黒・読点・＆・＋・／など）。
+_EVENT_SEGMENT_SPLIT = re.compile(r'[\s\u3000()（）\[\]［］【】「」『』・、，,&＆+＋/／|｜]+')
+
+
+def _event_name_segments(event_name: str) -> list[str]:
+    """イベント名を区切りで分け、正規化した区切りごとの文字列を返す（空は除く）。"""
+    text = unicodedata.normalize('NFKC', str(event_name or ''))
+    return [seg for seg in (norm_event_name(part) for part in _EVENT_SEGMENT_SPLIT.split(text)) if seg]
+
+
+def _machine_match_length(segment_lower: str, machine: str, generic_norm: tuple[str, ...]) -> int:
+    """区切り1つと機種名に共通する文字列のうち、条件（漢字2字以上 or 4字以上、汎用語除外）を満たすいちばん長いものの長さ。"""
+    nfkc_m = unicodedata.normalize('NFKC', str(machine or '')).strip()
+    if not nfkc_m:
+        return 0
+    # 機種名の先頭記号（スマスロ/パチスロ/L/S/P/e）と末尾の型式コードだけを外す。
+    stripped = re.sub(r'^(?:スマスロ|パチスロ)\s*', '', nfkc_m)
+    stripped = re.sub(r'^[LSPe](?=\s|[^\x00-\x7F])\s*', '', stripped)
+    core_m = _to_katakana(fold_text(stripped))
+    core_m = re.sub(r'[A-Za-z0-9]{2,4}$', '', core_m) or core_m
+    tokens = [t for t in re.split(r'[^一-龥ァ-ヶーa-zA-Z0-9]+', core_m) if t]
+    if core_m and core_m not in tokens:
+        tokens.insert(0, core_m)
+    best = 0
+    for tok in tokens:
+        if len(tok) < 2:
             continue
-        # 機種名の先頭記号（スマスロ/パチスロ/L/S/P/e）と末尾の型式コードだけを外す。
-        stripped = re.sub(r'^(?:スマスロ|パチスロ)\s*', '', nfkc_m)
-        stripped = re.sub(r'^[LSPe](?=\s|[^\x00-\x7F])\s*', '', stripped)
-        core_m = _to_katakana(fold_text(stripped))
-        core_m = re.sub(r'[A-Za-z0-9]{2,4}$', '', core_m) or core_m
-        tokens = [t for t in re.split(r'[^一-龥ァ-ヶーa-zA-Z0-9]+', core_m) if t]
-        if core_m and core_m not in tokens:
-            tokens.insert(0, core_m)
-        hit = False
-        for tok in tokens:
-            if len(tok) < 2:
-                continue
-            tl = tok.lower()
-            max_len = min(len(tl), len(ev_lower))
-            for length in range(max_len, 1, -1):
-                for i in range(0, len(tl) - length + 1):
-                    sub = tok[i:i + length]
-                    sub_l = tl[i:i + length]
-                    if sub_l not in ev_lower:
-                        continue
-                    if any(sub_l == g or sub_l in g for g in generic_norm):
-                        continue
-                    kanji_count = sum('\u4e00' <= ch <= '\u9fff' for ch in sub)
-                    if kanji_count >= 2 or len(sub) >= 4:
-                        hit = True
-                        break
-                if hit:
+        tl = tok.lower()
+        for length in range(min(len(tl), len(segment_lower)), max(best, 1), -1):
+            found = False
+            for i in range(0, len(tl) - length + 1):
+                sub = tok[i:i + length]
+                sub_l = tl[i:i + length]
+                if sub_l not in segment_lower:
+                    continue
+                if any(sub_l == g or sub_l in g for g in generic_norm):
+                    continue
+                kanji_count = sum('\u4e00' <= ch <= '\u9fff' for ch in sub)
+                if kanji_count >= 2 or len(sub) >= 4:
+                    found = True
                     break
-            if hit:
+            if found:
+                best = length
                 break
-        if hit:
-            matched.append(m)
-    return matched
+    return best
+
+
+def _extract_event_machine_matches(event_name: str, machines: list[str]) -> list[str]:
+    """R3準拠：イベント名と実在機種名の共通語一致（漢字2字以上 or カタカナ・漢字・英数4字以上、汎用語除外）。
+
+    イベント名を区切り（空白・括弧・中黒など）ごとに分け、区切りごとにいちばん長く一致した機種（同じ長さなら全部）を
+    出す（2026-12-17）。以前は少しでも一致した機種を全部出しており、「4大おススメ（カバネリ 戦国乙女5 マギアレコード
+    番長番付）」で「番長」の2字から別の機種「いざ番長」まで拾っていた。前向き検証（EVENT_RANGE_PLAN の R3、
+    `review.py`）の判定の規則はイベント名全体でいちばん長い一致で、この画面用の抽出とは別（変えていない）。"""
+    segments = _event_name_segments(event_name)
+    if not segments:
+        return []
+    generic_norm = tuple(norm_event_name(g) for g in _GENERIC_EVENT_WORDS)
+    candidates = sorted(set(machines))
+    matched: set[str] = set()
+    for seg in segments:
+        seg_lower = seg.lower()
+        scores = {m: _machine_match_length(seg_lower, m, generic_norm) for m in candidates}
+        top = max(scores.values(), default=0)
+        if top:
+            tied = [m for m, score in scores.items() if score == top]
+            # 同じ長さなら、区切りをそのまま名前に含む機種を優先する（「戦国乙女5」→ 戦国乙女5、戦国乙女4 は外す）。
+            exact = [m for m in tied if seg_lower in norm_event_name(m)]
+            matched.update(exact or tied)
+    return [m for m in candidates if m in matched]
 
 
 def is_pscube_physical_adjacent(rack_a: int, rack_b: int) -> bool:
