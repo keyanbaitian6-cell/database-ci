@@ -10,6 +10,11 @@ TIME_WAIT の接続はプログラムの番号（PID）が 0 になるので、�
 2026-12-07（洗い出し#5）：12/7 6:42:45 に Windows が UDP の不足（4266）を記録したが、直前 6:42:40 の数えでは UDP は38しか
 使っていなかった。30秒ごとの数えでは短い山を取り逃がすので、見張っている間に System ログの Tcpip 4231・4266 が新しく
 出たら ports.log に port_exhausted として残し、そこから BURST_SECONDS の間は BURST_INTERVAL_SECONDS ごとに数える。
+
+2026-12-17（利用者「お願い」）：取り込み中は DNS（53番）への TCP 接続の TIME_WAIT が 800〜1,500 たまる（1秒に約12回）。
+TIME_WAIT にはプログラムが残らないので、数えるたびに DNS_POLL_SECONDS の間、DNS_POLL_INTERVAL ごとに TCP の一覧
+（GetExtendedTcpTable）を読み、TIME_WAIT 以外の DNS への接続の持ち主を数えて dns_tcp_top に残す（Chromium の自前の
+DNS か、Windows の DNS の仕組み〔svchost〕か、ほかのプログラムかを見分けるため。AI_COLLABORATION.md 12/17）。
 """
 from __future__ import annotations
 
@@ -40,6 +45,10 @@ BURST_SECONDS = 60
 BURST_INTERVAL_SECONDS = 5
 TCP_STATES = {'LISTENING', 'ESTABLISHED', 'TIME_WAIT', 'CLOSE_WAIT', 'SYN_SENT', 'SYN_RECEIVED', 'FIN_WAIT_1',
               'FIN_WAIT_2', 'LAST_ACK', 'CLOSING', 'CLOSED', 'DELETE_TCB'}
+DNS_PORT = 53
+DNS_POLL_SECONDS = 3.0
+DNS_POLL_INTERVAL = 0.05
+_MIB_TCP_STATE_TIME_WAIT = 11
 
 
 def _port(address):
@@ -160,13 +169,87 @@ def read_netstat(run=subprocess.run):
     return done.stdout.decode('oem' if sys.platform == 'win32' else 'utf-8', errors='replace')
 
 
-def snapshot(run=subprocess.run, names=process_names):
+def snapshot(run=subprocess.run, names=process_names, dns=None):
     started = time.monotonic()
     counts = parse_netstat(read_netstat(run))
-    pids = {pid for pid, _ in counts['tcp_pids'].most_common(TOP)} | {pid for pid, _ in counts['udp_pids'].most_common(TOP)}
-    line = summarize(counts, names(sorted(pids)))
+    try:
+        owners = (dns or dns_tcp_owners)()
+    except Exception as error:  # noqa: BLE001 - 持ち主を読めなくても数えるのは続ける
+        owners, dns_error = Counter(), f'{error.__class__.__name__}: {error}'[:200]
+    else:
+        dns_error = None
+    pids = {pid for pid, _ in counts['tcp_pids'].most_common(TOP)} | {pid for pid, _ in counts['udp_pids'].most_common(TOP)} \
+        | {pid for pid, _ in owners.most_common(TOP)}
+    known = names(sorted(pids))
+    line = summarize(counts, known)
+    # DNS への TCP 接続の持ち主（DNS_POLL_SECONDS の間に見えた本数）。TIME_WAIT の相手の上位と見比べる。
+    line['dns_tcp_top'] = top_programs(owners, known)
+    line['dns_tcp_seen'] = sum(owners.values())
+    if dns_error:
+        line['dns_tcp_error'] = dns_error
     line['seconds'] = round(time.monotonic() - started, 2)
     return line
+
+
+def read_tcp_rows():
+    """TCP の一覧を (状態, 自分のポート, 相手のポート, PID) で返す（IPv4・IPv6）。Windows だけ。1回数ミリ秒。"""
+    if sys.platform != 'win32':
+        return []
+    import ctypes
+    from ctypes import wintypes
+    iphlp = ctypes.WinDLL('iphlpapi')
+    get = iphlp.GetExtendedTcpTable
+    get.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, wintypes.ULONG,
+                    ctypes.c_int, wintypes.ULONG)
+    get.restype = wintypes.DWORD
+    rows = []
+    # AF_INET の行は DWORD 6つ（状態・自分の番地・自分のポート・相手の番地・相手のポート・PID）。
+    # AF_INET6 の行は 16バイト×2 と DWORD 6つ（自分の番地・スコープ・ポート、相手の番地・スコープ・ポート、状態、PID）。
+    for family, size, layout in ((2, 24, 'v4'), (23, 56, 'v6')):
+        length = wintypes.DWORD(0)
+        get(None, ctypes.byref(length), False, family, 5, 0)  # TCP_TABLE_OWNER_PID_ALL
+        for _ in range(3):
+            buffer = ctypes.create_string_buffer(length.value + 4096)
+            length = wintypes.DWORD(len(buffer))
+            if get(buffer, ctypes.byref(length), False, family, 5, 0) == 0:
+                break
+        else:
+            continue
+        raw = buffer.raw
+        count = int.from_bytes(raw[0:4], 'little')
+        for i in range(count):
+            row = raw[4 + i * size: 4 + (i + 1) * size]
+            if len(row) < size:
+                break
+            if layout == 'v4':
+                state, _, local, _, remote, pid = (int.from_bytes(row[j:j + 4], 'little') for j in range(0, 24, 4))
+            else:
+                local = int.from_bytes(row[20:24], 'little')
+                remote = int.from_bytes(row[44:48], 'little')
+                state = int.from_bytes(row[48:52], 'little')
+                pid = int.from_bytes(row[52:56], 'little')
+            # ポートは下位16ビットにネットワークの並び（大きい桁が先）で入っている。
+            rows.append((state, int.from_bytes((local & 0xFFFF).to_bytes(2, 'little'), 'big'),
+                         int.from_bytes((remote & 0xFFFF).to_bytes(2, 'little'), 'big'), pid))
+    return rows
+
+
+def dns_tcp_owners(read=read_tcp_rows, *, seconds=DNS_POLL_SECONDS, interval=DNS_POLL_INTERVAL,
+                   clock=time.monotonic, sleep=time.sleep):
+    """seconds の間 interval ごとに TCP の一覧を読み、DNS（53番）への TIME_WAIT 以外の接続を (PID, 自分のポート) で
+    1回ずつ数える。PID → 本数。Windows 以外では待たずに空を返す。"""
+    if read is read_tcp_rows and sys.platform != 'win32':
+        return Counter()
+    seen = set()
+    end = clock() + seconds
+    while True:
+        for state, local, remote, pid in read():
+            if remote == DNS_PORT and state != _MIB_TCP_STATE_TIME_WAIT and pid:
+                seen.add((pid, local))
+        if clock() >= end:
+            break
+        sleep(interval)
+    return Counter(pid for pid, _ in seen)
 
 
 _EVENT = re.compile(r"<EventID[^>]*>(\d+)</EventID>.*?<TimeCreated SystemTime='([^']+)'/>.*?"

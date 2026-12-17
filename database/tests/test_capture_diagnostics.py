@@ -5,11 +5,13 @@
 記録していた（Tcpip 4266・4231）。
 """
 import json
+import os
 import sys
 import tempfile
 import threading
 import types
 import unittest
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -330,6 +332,78 @@ class PortParseTests(unittest.TestCase):
         self.assertEqual(calls, [['netstat', '-anoq']])
         self.assertEqual(line['tcp_top'][0], ['p500', 500, 3])
         self.assertIn('seconds', line)
+        self.assertEqual((line['dns_tcp_top'], line['dns_tcp_seen']), ([], 0), 'Windows 以外は DNS の持ち主を数えない')
+
+    # 2026-12-17：取り込み中に DNS（53番）への TCP の TIME_WAIT が 800〜1,500 たまる。TIME_WAIT には持ち主が残らないので、
+    # 短い間隔で一覧を読み、TIME_WAIT 以外の DNS への接続の持ち主を数えて残す。
+    def test_dns_tcp_owners_counts_each_connection_once_and_skips_time_wait(self):
+        polls = [
+            [(2, 135, 0, 1992), (5, 50001, 53, 700), (11, 50002, 53, 0), (5, 50003, 443, 700)],
+            [(5, 50001, 53, 700), (2, 50004, 53, 800)],          # 同じ接続は1本。SYN_SENT(2) も数える
+            [(11, 50001, 53, 0), (8, 50005, 53, 700)],           # TIME_WAIT(11)・PID 0 は数えない
+        ]
+        now = [0.0]
+        reads = []
+
+        def read():
+            reads.append(1)
+            return polls[min(len(reads), len(polls)) - 1]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        owners = port_watch.dns_tcp_owners(read, seconds=1.0, interval=0.5, clock=lambda: now[0], sleep=sleep)
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(owners, Counter({700: 2, 800: 1}))
+
+    def test_snapshot_names_dns_owners_and_keeps_going_when_they_cannot_be_read(self):
+        def run(command, **options):
+            return types.SimpleNamespace(stdout=NETSTAT.encode('utf-8'))
+
+        named = []
+
+        def names(pids):
+            named.append(list(pids))
+            return {pid: f'p{pid}' for pid in pids}
+
+        line = port_watch.snapshot(run=run, names=names, dns=lambda: Counter({900: 4, 700: 1}))
+        self.assertEqual(line['dns_tcp_top'], [['p900', 900, 4], ['p700', 700, 1]])
+        self.assertEqual(line['dns_tcp_seen'], 5)
+        self.assertIn(900, named[0])
+        json.dumps(line)
+
+        def broken():
+            raise OSError('denied')
+
+        line = port_watch.snapshot(run=run, names=names, dns=broken)
+        self.assertEqual((line['dns_tcp_top'], line['dns_tcp_seen']), ([], 0))
+        self.assertIn('denied', line['dns_tcp_error'])
+        self.assertEqual(line['tcp_top'][0], ['p500', 500, 3])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows の TCP の一覧')
+    def test_read_tcp_rows_sees_our_own_listening_sockets_with_the_right_port_and_pid(self):
+        import socket
+        sockets = []
+        try:
+            v4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            v4.bind(('127.0.0.1', 0))
+            v4.listen()
+            sockets.append(v4)
+            wanted = {(2, v4.getsockname()[1], 0, os.getpid())}  # LISTENING は 2
+            if socket.has_ipv6:
+                try:
+                    v6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                    v6.bind(('::1', 0))
+                    v6.listen()
+                    sockets.append(v6)
+                    wanted.add((2, v6.getsockname()[1], 0, os.getpid()))
+                except OSError:
+                    pass
+            rows = set(port_watch.read_tcp_rows())
+            self.assertLessEqual(wanted, rows)
+        finally:
+            for s in sockets:
+                s.close()
 
 
 class PortWatchTests(unittest.TestCase):
