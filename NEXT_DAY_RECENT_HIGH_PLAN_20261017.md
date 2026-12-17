@@ -31,3 +31,13 @@
 
 - `outputs/normal-trends-20261017/claude-v9/overlap.py`（`claude-v5/candidates.py` を使う）を、`python -X utf8 overlap.py 2026-10-18 <終わりの日>` で流す。結果は `result-forward.json`。主の判定は「前向き」の `test_high`、副は `test_rank`。
 - アプリの候補の記録（`candidate_snapshots`）があれば、V0 の候補が当時の記録と同じかも確かめる（後から取り込んだ記録で変わっていないか）。
+
+## 参考の物差しの追加（2026-12-17 固定、Claude。判定は変えない）
+
+- 利用者「両方固定して」（`NEXT_DAY_DEEPSEARCH_20261217.md` の案B）。上の判定（主 `test_high`・副 `test_rank`）と、切り替えの条件は**変えない**。
+- 判定の日に、同じ候補で参考の列を2つ並べる。副の物差し（当たりの軽さの順位 `hit_rank`）は打たれ方の偏りを受ける（`NEXT_DAY_FABLE_REVIEW_20261116.md` 2章）ため、打たれ方に左右されにくい物差しを横に置く：
+  1. **設定4以上の確率**（翌日のBB・RB・回転数から、設定1〜6を同じ重みとした事後確率。`setting_estimate.SPECS`。翌日 1,000G 以上の台）。
+  2. **当たりの率**（翌日の（BB＋RB）÷回転数。翌日 1,000G 以上の台）。
+- 比べ方は判定と同じ：候補の中で、同じ日・同じ機種の「直近に明らかに高かった台 − ほかの候補」を、印を入れ替える並べ替え検定（2,000回、両側p）で出す。**報告に並べるだけで、判定・提案の条件には使わない。** 参考の列が判定と逆を向いたときは、そのことを利用者に伝える。
+- 実行：`overlap.py` の判定と同じ日・同じ期間で1回だけ `python -X utf8 extra_measure.py 2026-10-18 <終わりの日>`（`../outputs/normal-trends-20261017/claude-v9/`、2027-02-01 より前は実行を拒む。2回目も止まる）。結果 `result-forward-extra.json`。候補の作り方は `overlap.py` から写したもので、計画の前の期間（〜2026-10-16）で候補の数が `result.json` と全期間一致することを確かめた（15,745件・直近高い 1,460件）。
+- 固定時の SHA-256：extra_measure.py `d52647bd102667059f639eacd32301d7c8883ea9ccb17bb152fb4df8a2c5ee1b`（overlap.py `f8604eddae59d97a8d8e0ff64c3ba59e9bd9854d06865e73fef6b4bfc4bc0c0e` は変えていない）。
