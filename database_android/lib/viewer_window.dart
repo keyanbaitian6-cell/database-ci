@@ -68,8 +68,13 @@ class OlderIndex {
   /// 1日分の記録（日別キャッシュの行。[ViewerData.recordsOfRows] と同じ規則で読む）を数える。
   void addDay(String day, List<Object?> rows) {
     if (day.compareTo(before) >= 0) return;
+    addRecords(day, ViewerData.recordsOfRows(rows));
+  }
+
+  void addRecords(String day, List<SlotRecord> rows) {
+    if (day.compareTo(before) >= 0) return;
     days++;
-    final records = applyRainbowMarks(ViewerData.recordsOfRows(rows), marks);
+    final records = applyRainbowMarks(rows, marks);
     for (final r in records) {
       final key = rackKey(r);
       rackKeys.add(key);

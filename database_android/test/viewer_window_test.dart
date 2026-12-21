@@ -80,7 +80,7 @@ void main() {
     expect(windowCovers(first, '2026-12-16'), isFalse);
   });
 
-  for (final days in [120, 180]) {
+  for (final days in [120, 180, 365]) {
     test('窓の値は、値がそろう日について全記録の値と全部一致（$days日）', () {
       final byDay = varietyData(days);
       final marks = olderMarks(days);

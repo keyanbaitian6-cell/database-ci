@@ -105,6 +105,8 @@ try {
     const compare = page.locator('.store-compare');
     await compare.waitFor();
     const cards = compare.locator('.store-compare-card');
+    assert.equal(await compare.locator('.store-compare-gap').count(), 1, 'HTML集計のある幸町は記録あり');
+    assert.equal(await compare.locator('[data-compare-card="pscube:c740601:20"] .store-compare-gap').textContent(), '11/26の記録なし');
     assert.equal(await cards.count(), 3, '3店舗すべてを比較カードに表示');
     assert.equal(await page.locator('b').count(), 0, 'イベント名のHTMLはエスケープする');
     assert.equal(await page.locator('i').count(), 0, 'iタグは使わない');
@@ -112,7 +114,7 @@ try {
     assert.match(await cards.nth(0).innerText(), /長町南\s*11\/26\s*特日<b>\s*\+3,600/);
     assert.match(await cards.nth(0).innerText(), /勝率67%/, '3店舗比較カードに勝率ラベルを付ける');
     assert.match(await cards.nth(1).innerText(), /幸町\s*11\/26.*勝率37%\s*185\/500台/s);
-    assert.match(await cards.nth(2).innerText(), /P-STATION\s*11\/25\s*末尾強化\s*\+2,400/);
+    assert.match(await cards.nth(2).innerText(), /P-STATION\s*11\/25\s*11\/26の記録なし\s*末尾強化\s*\+2,400/);
     assert.ok(await cards.nth(0).evaluate(e => e.classList.contains('active')), '選択中の長町南がactive');
     assert.ok(await compare.evaluate(e => e.scrollWidth <= e.clientWidth), `3店舗比較が横にはみ出す（${width}px）`);
 

@@ -1074,3 +1074,17 @@ test('月間差枚の内訳：P-STATIONの元の差枚・推定（※）・差�
   // 内訳の取得値＋推定値は、月間差枚に足す台（差枚のある台）と同じ。
   assert.equal(racks.filter(r => r.net != null).length, 4);
 });
+
+test('平均差枚−100.5は機種履歴と同じ−101で、末尾の−100とは同順位にしない', async () => {
+  const {machineDayHistory, roundHalfAway} = await import('../../share_viewer/data.mjs');
+  const day = '2026-12-18', store = 'saiwaichou';
+  const rows = [[101,-100],[121,-101],[102,-100]].map(([rack, net]) =>
+    ({store, day, rack, net, machine: rack === 102 ? 'B' : 'A', games: 3000}));
+  const byDay = new Map([[`${store}|${day}`, rows]]);
+  const report = suffixReport(byDay, store, day);
+  const a = report.summaries.find(s => s.suffix === 1);
+  assert.equal(roundHalfAway(a.averageNet), -101);
+  assert.equal(machineDayHistory(byDay, new Map(), store, 'A', [day]).summary.averageNet, -101);
+  assert.equal(report.rankOf(a), 2);
+  assert.deepEqual(report.leaders.map(s => s.suffix), [2]);
+});

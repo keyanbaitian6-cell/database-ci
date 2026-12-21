@@ -265,7 +265,7 @@ class _ViewerHomeState extends State<ViewerHome> {
   }
 
   Future<void> _start() async {
-    _remote = loadRemoteUrl();
+    _remote ??= loadRemoteUrl();
     await _readDeviceMarks();
     // 手元での確認用：同じサイト内のファイルを ?load= で読む。
     final loadUrl = Uri.base.queryParameters['load'];
@@ -386,13 +386,12 @@ class _ViewerHomeState extends State<ViewerHome> {
       await widget.dayStore.read(
         from,
         to,
-        (day, json) => rows.addAll(jsonDecode(json) as List),
+        (day, json) => rows.addAll(ViewerData.decodeDayRows(json)),
       ),
     );
     if (result is! Map || result['status'] != 'ok') return null;
     final doc = Map<String, dynamic>.from(jsonDecode(meta) as Map)
-      ..['records'] = [...rows, ...keep];
-    rows.clear();
+      ..['records'] = (rows..addAll(keep));
     return ViewerData.fromDocument(doc);
   }
 
@@ -517,14 +516,15 @@ class _ViewerHomeState extends State<ViewerHome> {
           null,
           needTable || from == null ? null : shiftDay(from, -1),
           (day, json) {
-            final rows = jsonDecode(json) as List;
-            table?.addDay(rows);
-            older?.addDay(day, rows);
+            final records = ViewerData.recordsOfRows(jsonDecode(json) as List);
+            table?.addRecords(records);
+            older?.addRecords(day, records);
           },
         ),
       );
-      if (result is! Map || result['status'] != 'ok')
+      if (result is! Map || result['status'] != 'ok') {
         throw StateError('$result');
+      }
     } on Object {
       // 索引を作れないと、台の画面の最終🌈・推移が出せない。全日を読み足して、全記録で出す。
       if (mounted && _windowMeta != null && from != null) {
@@ -1987,22 +1987,22 @@ class _ViewerHomeState extends State<ViewerHome> {
           ],
           if (_remote != null)
             IconButton(
-              tooltip: 'Googleドライブの最新を読み込む',
-              onPressed: _syncing || _loading
+              tooltip: _windowLoading ? '日別データを読み込み中' : 'Googleドライブの最新を読み込む',
+              onPressed: _syncing || _loading || _windowLoading
                   ? null
                   : () => _refreshFromDrive(manual: true),
               icon: const Icon(Icons.refresh),
             ),
           IconButton(
             tooltip: 'Googleドライブの自動読み込み',
-            onPressed: _loading || _syncing ? null : _editRemote,
+            onPressed: _loading || _syncing || _windowLoading ? null : _editRemote,
             icon: Icon(
               _remote == null ? Icons.link : Icons.cloud_done_outlined,
             ),
           ),
           IconButton(
             tooltip: 'バックアップを読み込む',
-            onPressed: _loading || _syncing ? null : _pick,
+            onPressed: _loading || _syncing || _windowLoading ? null : _pick,
             icon: const Icon(Icons.file_open_outlined),
           ),
         ],

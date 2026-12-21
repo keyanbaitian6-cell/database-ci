@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:database_android/models.dart';
@@ -21,6 +22,7 @@ class FakeDayStore extends ViewerDayStore {
   final Map<String, Object?> meta0;
   final reads = <(String?, String?)>[];
   final saved = <String>[];
+  Completer<void>? hold;
 
   @override
   Future<String?> meta() async => jsonEncode({
@@ -44,6 +46,7 @@ class FakeDayStore extends ViewerDayStore {
     void Function(String day, String rowsJson) onDay,
   ) async {
     reads.add((from, to));
+    if (reads.length == 2 && hold != null) await hold!.future;
     var n = 0;
     for (final day in byDay.keys.toList()..sort()) {
       if (from != null && day.compareTo(from) < 0) continue;
@@ -56,6 +59,24 @@ class FakeDayStore extends ViewerDayStore {
 }
 
 void main() {
+  testWidgets('日別の読み足し中だけ手動更新を無効にして理由を表示する', (tester) async {
+    final store = FakeDayStore(varietyData(130))..hold = Completer<void>();
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: ViewerHome(dayStore: store, initialRemote: 'https://example.invalid'),
+    ));
+    await tester.pumpAndSettle();
+    IconButton refresh() => tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.refresh),
+    );
+    expect(refresh().tooltip, '日別データを読み込み中');
+    expect(refresh().onPressed, isNull);
+    store.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(refresh().tooltip, 'Googleドライブの最新を読み込む');
+    expect(refresh().onPressed, isNotNull);
+  });
+
   testWidgets('直近62日で開き、92日まで読み足し、全期間の画面の前に全日を読む', (tester) async {
     await tester.binding.setSurfaceSize(const Size(393, 852));
     addTearDown(() => tester.binding.setSurfaceSize(null));

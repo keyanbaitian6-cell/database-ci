@@ -13,7 +13,11 @@ class DayNetTable {
   final Map<String, DayNet> cells = {};
 
   void addDay(Iterable<Object?> rows) {
-    final records = ViewerData.recordsOfRows(rows);
+    addRecords(ViewerData.recordsOfRows(rows));
+  }
+
+  /// 索引と共用する、重複をまとめた1日分。
+  void addRecords(List<SlotRecord> records) {
     for (final store in {for (final r in records) r.store}) {
       for (final d in dailyNet(records, store)) {
         cells['$store|${d.day}'] = d;

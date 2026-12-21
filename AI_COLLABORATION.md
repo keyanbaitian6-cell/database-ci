@@ -2908,3 +2908,21 @@
 - 利用者の報告では、12/18 の長町南は元サイトでデータが更新されず取り込めなかった。幸町など他店舗は取り込めたため、利用者は取得済みの分をそのまま公開するよう指示した。
 - Google Drive の閲覧用の日別一覧と参照先の12/18パーツを直接確認した。メルヘン系は12/19 00:45 JSTに幸町532台・ベガス名掛丁256台を反映済み。P-STATIONは00:31に269台を反映済み。両方とも処理待ち・入力失敗は0件。長町南の最新日は12/17で、12/18の長町南は欠測のまま。他店分は既存の同期で閲覧用データまで届いていたため、再同期やWebの再公開は行わなかった。
 - 今回は長町南1日分の欠測として記録。元サイトを再確認しておらず、公開終了かどうかは未確認。終了時の扱いは `DATA_END_RULE_20261217.md` に従う。
+
+## 2026-12-21 Codex クラウド　閲覧ページの日別更新と共有カレンダーの5件
+
+利用者「ぜんぶ修正して」。基準 database-ci/main 525b170（正本9533484を含む、送信前も両mainの追加0）。引渡しは imakurudev-eng/database の cloud/20261221-viewer-calendar。PC・Androidアプリの画面、採点、学習条件、取得処理に変更なし。欠測案内は共有カレンダーの店舗比較に限定した。
+
+|要件|結果|証拠|
+|---|---|---|
+|読み足し中の無反応|済|viewer_main.dart で更新を無効化し説明を変更。重なる接続設定とファイル読み込みも無効化。viewer_window_home_test.dart で停止と復帰を確認|
+|平均差枚|済|share_viewer/app.mjs・data.mjs の末尾順位と表示、イベント比較、ひとことを roundHalfAway に統一。−100.5と−100を別順位にした。node tool/test_share_viewer.mjs 50件合格|
+|最新日の違い|済|app.mjs・index.html で比較対象の最新日の記録がない店に日付を明示。元の日と値は維持し、HTML勝率のみの日も記録あり。stage_share_viewer.py の出力で test_share_viewer*browser.mjs 7本合格。insights は320/393/1280px|
+|更新時のメモリ|済|viewer_data.dart・viewer_main.dart で生の行を1日ずつ変換、重複統合と除外数は従来通り。calendar_day_net.dart・viewer_window.dart で差枚表と索引の行変換を共用。下記の条件で保存結果一致|
+|365日|済|flutter test --no-pub test/viewer_window_test.dart test/viewer_window_home_test.dart test/calendar_day_net_test.dart 17件合格。365日から直近31日延べ3103台を全期間計算と照合。推移3091件は窓で足り、12件は読み足し判定。365日全日の差枚、除外数・台キー・回転数も照合|
+
+変更したDart7ファイルは flutter analyze --no-pub --no-fatal-infos 指摘0。手動更新試験の最初の失敗は説明部品をボタンにキャストしていたため、更新アイコンを持つボタンを検査するよう修正。店舗比較の旧文字列の期待に新しい案内を追加。閲覧ページはビルドのキャッシュ再利用を避け --dart-define=CHECK_REV=20261221 で再ビルド、stage_viewer.py 後の test_viewer_window_browser.mjs 合格。
+
+メモリは Linux Chromium、tool/measure_viewer_update_peak.mjs の測定用コピーで Windows プロセス計測を省き、WINDOW=1 SCENARIOS=changed1、180日×730台、1日更新。初回は他試験と重なり更新後15秒打ち切りで370.6→387MiB。差枚表作成完了を保証できず、単独で変更前後を順に各1回、driveDoneAt があり localStorage の database-viewer-day-net が入るまで待ち直した。JSヒープ最大559.1→389.9MiB。保存差枚表の文字列17,897文字と外枠の書出時刻一致、ページエラーなし。実機や繰り返し測定での効果は未確認。
+
+全体ゲート・CI・実Drive・iPhone Safariは未確認。main反映、Web公開、Googleスクリプト変更、APK作成なし。PC側で取り込み時に最新と統合し全体確認後、閲覧・共有を各stage経由で公開する。

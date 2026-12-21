@@ -141,6 +141,17 @@ void main() {
       final byDay = synthetic(days);
       final all = [for (final rows in byDay.values) ...rows];
       final data = ViewerData.parse(jsonEncode({'records': all}));
+      if (days == 365) {
+        final streamed = ViewerData.fromDocument({
+          'records': [
+            for (final rows in byDay.values)
+              ...ViewerData.decodeDayRows(jsonEncode(rows)),
+          ],
+        });
+        expect(streamed.skipped, data.skipped);
+        expect(streamed.records.map((r) => r.key), data.records.map((r) => r.key));
+        expect(streamed.records.map((r) => r.games), data.records.map((r) => r.games));
+      }
       final table = DayNetTable();
       for (final rows in byDay.values) {
         table.addDay(viaJson(rows));

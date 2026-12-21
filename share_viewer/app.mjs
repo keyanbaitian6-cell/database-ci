@@ -12,7 +12,7 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 // 利用者自身の閲覧ページ（database-viewer の保存名）とは別の名前を使う。スクリプトのIDはページに書かず、渡すリンクの # の後ろに付ける。
 import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
-import {absentDayText, parseAbsentDays, 
+import {roundHalfAway, absentDayText, parseAbsentDays,
   MERUHEN_STORES, netEstimateNote, netBreakdown, netBreakdownText, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, indexRecords, lowGamesNote,
   meruhenRecords, mergeEvents, monthWeeks, pscubeRecords, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
   IDLE_DAY_CHOICES, IDLE_DEFAULT_DAYS, IDLE_DEFAULT_GAMES, IDLE_GAMES_CHOICES, idleVarietyRacks, storeDays,
@@ -348,6 +348,7 @@ function exportedText(text) {
 function storeComparisonSection(model) {
   if (model.stores.length < 2) return '';
   const rows = latestStoreComparison(model.byDay, model.summaries, model.events, model.stores);
+  const latest = rows.map(x => x.day).filter(Boolean).sort().at(-1);
   return `
     <section class="store-compare" aria-label="最新営業日の店舗比較">
       <div class="store-compare-head">
@@ -374,6 +375,7 @@ function storeComparisonSection(model) {
               <span class="store-compare-name">${esc(switchLabel(x.store, model.stores))}</span>
               <span class="store-compare-day num">${x.day ? shortDate(x.day) : '—'}</span>
             </div>
+            ${latest && x.day !== latest ? `<span class="store-compare-gap">${shortDate(latest)}の記録なし</span>` : ''}
             <span class="store-compare-event${x.event ? '' : ' empty'}"${x.event ? '' : ' aria-hidden="true"'}>${x.event ? esc(x.event) : '通常日'}</span>
             <div class="store-compare-main num ${mainTone}">${esc(mainText)}</div>
             <div class="store-compare-meta num">${metaParts.map(p => `<span>${esc(p)}</span>`).join('')}</div>
@@ -632,12 +634,12 @@ function eventCompareBody({day, report: {name, rounds, machines}, machine}) {
   };
   const cellTone = (r) => {
     if (!r || !r.captured) return 'event-cell-empty';
-    const avg = Math.round(r.total / r.captured);
+    const avg = roundHalfAway(r.total / r.captured);
     return avg > 0 ? 'event-cell-plus' : avg < 0 ? 'event-cell-minus' : 'event-cell-zero';
   };
   const value = (r) => {
     if (!r) return '—';
-    const average = r.captured ? Math.round(r.total / r.captured) : null;
+    const average = r.captured ? roundHalfAway(r.total / r.captured) : null;
     return `<span class="num">${r.judged ? `プラス ${r.won}/${r.judged}台` : 'プラス —'}</span>
       <span class="num ${average == null ? 'zero' : tone(average)}">${average == null ? '平均 —' : `平均 ${signed(average)}枚`}</span>
       ${r.estimated ? '<small>推定含む</small>' : ''}`;
@@ -1637,7 +1639,7 @@ function openVariety() {
 function openSuffix() {
   const days = storeDays(state.model.byDay, state.store);
   if (!days.length) return;
-  const net = (v) => (v == null ? '—' : signed(Math.round(v)));
+  const net = (v) => (v == null ? '—' : signed(roundHalfAway(v)));
   const average = (v) => (v == null ? '—' : v.toFixed(1));
   const reportOf = (view) => suffixReport(state.model.byDay, state.store, view.day, SUFFIX_PERIODS[view.period][1]);
   const suffixRow = (report, s) => ({

@@ -859,6 +859,11 @@ class ViewerData {
     return merged.values.toList();
   }
 
+  /// 一度に保持する生の行を1日分に抑える。読めない行も null として残し、
+  /// 後段の _parseDocument で通常と同じく除外数・重複・印を処理する。
+  static Iterable<SlotRecord?> decodeDayRows(String json) =>
+      (jsonDecode(json) as List).map(_record);
+
   static SlotRecord? _record(Object? item) {
     if (item is! Map) return null;
     final raw = Map<String, dynamic>.from(item);
