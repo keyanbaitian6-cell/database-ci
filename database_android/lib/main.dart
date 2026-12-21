@@ -1129,6 +1129,7 @@ class _ResultsPageState extends State<ResultsPage> {
         listenable: widget.controller,
         builder: (context, _) => EventCalendarPage(
           stores: storeNames,
+          latestDays: latestRecordDays(widget.controller.records),
           initialStore: store ?? storeNames.keys.first,
           eventFor: widget.controller.dateEventFor,
           namesFor: widget.controller.dateEventNamesFor,

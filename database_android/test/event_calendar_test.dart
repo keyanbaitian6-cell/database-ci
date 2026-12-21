@@ -21,6 +21,47 @@ DateEvent ev(String name, [String? at, String day = '2026-10-10']) =>
     DateEvent(store: 'nagamachiminami', day: day, name: name, updatedAt: at);
 
 void main() {
+  testWidgets('店舗ごとの最新日がそろうと案内が消える。未登録店は除く', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Future<void> show(String day) async {
+      final records = ViewerData.fromDocument({
+        'records': [
+          for (final store in ['saiwaichou', 'nagamachiminami'])
+            {
+              'store': store,
+              'day': store == 'saiwaichou' ? '2027-01-01' : day,
+              'machine': 'ハナハナ',
+              'rack': 1,
+              'games': 100,
+              'bb': 1,
+              'rb': 0,
+            },
+        ],
+      }).records;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EventCalendarPage(
+            stores: storeNames,
+            latestDays: latestRecordDays(records),
+            initialStore: 'saiwaichou',
+            today: DateTime(2026, 11, 1),
+            eventFor: (_, _) => null,
+            namesFor: (_) => const [],
+            onSave: (_, _, _) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show('2026-12-31');
+    expect(find.text('2027-01-01の記録なし　長町南（2026-12-31まで）'), findsOneWidget);
+    await show('2027-01-01');
+    expect(find.textContaining('の記録なし'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   group('形式', () {
     test('時刻の無い以前のイベント・時刻つき・消した印を読み書きする', () {
       final legacy = DateEvent.tryFromJson({

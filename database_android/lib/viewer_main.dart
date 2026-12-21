@@ -1666,37 +1666,59 @@ class _ViewerHomeState extends State<ViewerHome> {
     return widgets;
   }
 
+  // 日別読み込みでは直近の範囲にない店も保存済み差枚表から補う。
+  Map<String, String> _calendarLatestDays() {
+    final data = _data;
+    if (data == null) return const {};
+    final latest = latestRecordDays(data.records);
+    if (_windowFrom != null) {
+      for (final store in storeNames.keys) {
+        final day = _storedDaysFor(store)?.firstOrNull?.day;
+        if (day != null && day.compareTo(latest[store] ?? '') > 0) {
+          latest[store] = day;
+        }
+      }
+    }
+    return latest;
+  }
+
   /// メルヘンのイベントカレンダー（先の日にも入れられる、EVENT_CALENDAR.md）。
   /// 入れたイベントは端末に保存し、書き出したファイルでPC・Androidへ渡す。
   void _openEventCalendar(String store) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => EventCalendarPage(
-        stores: storeNames,
-        initialStore: store,
-        today: widget.now?.call(),
-        eventFor: (store, day) => _data?.dateEventFor(store, day),
-        namesFor: (store) =>
-            dateEventNames(_data?.dateEvents.values ?? const [], store: store),
-        onSave: _saveMeruhenEvents,
-        netFor: _netFor,
-        netNote: dailyNetNote(store),
-        recordsFor: _recordsFor,
-        prepareDay: (store, day) => _ensureFrom(windowFromFor(day)),
-        onOpenRecord: (record) => _openRecord(record, null),
-        afterCalendarBuilder: _calendarEventCandidates,
-        actions: [
-          IconButton(
-            tooltip: 'イベントを書き出す',
-            onPressed: _exportMeruhenEvents,
-            icon: const Icon(Icons.file_download_outlined),
+      builder: (_) => ListenableBuilder(
+        listenable: viewerDataRevision,
+        builder: (_, _) => EventCalendarPage(
+          latestDays: _calendarLatestDays(),
+          stores: storeNames,
+          initialStore: store,
+          today: widget.now?.call(),
+          eventFor: (store, day) => _data?.dateEventFor(store, day),
+          namesFor: (store) => dateEventNames(
+            _data?.dateEvents.values ?? const [],
+            store: store,
           ),
-        ],
-        note:
-            'ここで入れたイベントは、この端末に保存し、Googleドライブの自動読み込みを設定していれば'
-            '共有カレンダーにも送ります（PCは次に開いたときなどに取り込み、Androidへは'
-            'PCのバックアップで届きます）。PCで入れたイベントは、Googleドライブの自動読み込みで届きます。'
-            '同じ日は、あとから入れた方が残ります。送れないときは、右上の「イベントを書き出す」で'
-            '作ったファイルをGoogleドライブの database共有 に保存しても渡せます。',
+          onSave: _saveMeruhenEvents,
+          netFor: _netFor,
+          netNote: dailyNetNote(store),
+          recordsFor: _recordsFor,
+          prepareDay: (store, day) => _ensureFrom(windowFromFor(day)),
+          onOpenRecord: (record) => _openRecord(record, null),
+          afterCalendarBuilder: _calendarEventCandidates,
+          actions: [
+            IconButton(
+              tooltip: 'イベントを書き出す',
+              onPressed: _exportMeruhenEvents,
+              icon: const Icon(Icons.file_download_outlined),
+            ),
+          ],
+          note:
+              'ここで入れたイベントは、この端末に保存し、Googleドライブの自動読み込みを設定していれば'
+              '共有カレンダーにも送ります（PCは次に開いたときなどに取り込み、Androidへは'
+              'PCのバックアップで届きます）。PCで入れたイベントは、Googleドライブの自動読み込みで届きます。'
+              '同じ日は、あとから入れた方が残ります。送れないときは、右上の「イベントを書き出す」で'
+              '作ったファイルをGoogleドライブの database共有 に保存しても渡せます。',
+        ),
       ),
     ),
   );
@@ -1704,26 +1726,32 @@ class _ViewerHomeState extends State<ViewerHome> {
   /// P’s CUBEのイベントカレンダー（2026-10-08、メルヘンと同じ画面）。店舗・貸玉ごと。
   void _openPscubeCalendar(String store) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => EventCalendarPage(
-        stores: {
-          for (final e in viewerStoreNames(_data?.records ?? const []).entries)
-            if (isPscubeStore(e.key)) e.key: e.value,
-        },
-        initialStore: store,
-        today: widget.now?.call(),
-        eventFor: (store, day) => _data?.dateEventFor(store, day),
-        namesFor: (store) => _data?.eventNames[store] ?? const [],
-        onSave: _savePscubeEvents,
-        netFor: _netFor,
-        netNote: dailyNetNote(store),
-        recordsFor: _recordsFor,
-        prepareDay: (store, day) => _ensureFrom(windowFromFor(day)),
-        onOpenRecord: (record) => _openRecord(record, null),
-        afterCalendarBuilder: _calendarEventCandidates,
-        note:
-            'ここで入れたイベントは、この端末に保存し、Googleドライブの自動読み込みを設定していれば'
-            '共有カレンダーにも送ります（PCは「カレンダー」を開いたときなどに取り込みます）。'
-            '同じ日は、あとから入れた方が残ります。',
+      builder: (_) => ListenableBuilder(
+        listenable: viewerDataRevision,
+        builder: (_, _) => EventCalendarPage(
+          latestDays: _calendarLatestDays(),
+          stores: {
+            for (final e in viewerStoreNames(
+              _data?.records ?? const [],
+            ).entries)
+              if (isPscubeStore(e.key)) e.key: e.value,
+          },
+          initialStore: store,
+          today: widget.now?.call(),
+          eventFor: (store, day) => _data?.dateEventFor(store, day),
+          namesFor: (store) => _data?.eventNames[store] ?? const [],
+          onSave: _savePscubeEvents,
+          netFor: _netFor,
+          netNote: dailyNetNote(store),
+          recordsFor: _recordsFor,
+          prepareDay: (store, day) => _ensureFrom(windowFromFor(day)),
+          onOpenRecord: (record) => _openRecord(record, null),
+          afterCalendarBuilder: _calendarEventCandidates,
+          note:
+              'ここで入れたイベントは、この端末に保存し、Googleドライブの自動読み込みを設定していれば'
+              '共有カレンダーにも送ります（PCは「カレンダー」を開いたときなどに取り込みます）。'
+              '同じ日は、あとから入れた方が残ります。',
+        ),
       ),
     ),
   );
@@ -1995,7 +2023,9 @@ class _ViewerHomeState extends State<ViewerHome> {
             ),
           IconButton(
             tooltip: 'Googleドライブの自動読み込み',
-            onPressed: _loading || _syncing || _windowLoading ? null : _editRemote,
+            onPressed: _loading || _syncing || _windowLoading
+                ? null
+                : _editRemote,
             icon: Icon(
               _remote == null ? Icons.link : Icons.cloud_done_outlined,
             ),
