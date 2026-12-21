@@ -2926,3 +2926,19 @@
 メモリは Linux Chromium、tool/measure_viewer_update_peak.mjs の測定用コピーで Windows プロセス計測を省き、WINDOW=1 SCENARIOS=changed1、180日×730台、1日更新。初回は他試験と重なり更新後15秒打ち切りで370.6→387MiB。差枚表作成完了を保証できず、単独で変更前後を順に各1回、driveDoneAt があり localStorage の database-viewer-day-net が入るまで待ち直した。JSヒープ最大559.1→389.9MiB。保存差枚表の文字列17,897文字と外枠の書出時刻一致、ページエラーなし。実機や繰り返し測定での効果は未確認。
 
 全体ゲート・CI・実Drive・iPhone Safariは未確認。main反映、Web公開、Googleスクリプト変更、APK作成なし。PC側で取り込み時に最新と統合し全体確認後、閲覧・共有を各stage経由で公開する。
+
+### 2026-12-21 Codex 追記　全4画面への最新日案内とWeb公開
+
+利用者が画面確認に「PC・Android・iPhone閲覧ページ・共有カレンダーの全部」と回答し、「終わったら公開していいからね」と指定。前節の未公開と対象範囲を更新。前節 34d4dc2（database-ci/main 525b170 を含む）から同じ cloud/20261221-viewer-calendar に製品 148e21f、試験だけ c9cba03。ソースmainへの統合はPC側で行う。両mainは再取得し作業中の追加なし。
+
+|要件|結果|証拠|
+|---|---|---|
+|PC・Android・iPhoneの店舗差|済|database/event_calendar.py、database_android/lib/event_calendar_page.dart・main.dart・viewer_main.dart・pscube_import_page.dart。各カレンダーで記録がある店同士を比較。店舗選択の下で最新日と遅れている店の最終日を案内。予定だけの日や別データベースの店は比べない。閲覧版は差枚表でも補う。PC仮DBで12/18と12/17の表示をTkで確認、test_event_calendar.py 33件、event_calendar_test.dart 32件合格。実機は未確認|
+|全体確認|済（2本のみ再試験）|CHECK_JS_JOBS=2 CHECK_BUILD_WORK=/workspace/scratch/gate4 bash database_android/tool/check_before_build.sh。PC 1666件中1スキップ、UTC 33件、Flutter 1007件、解析info34件のみ。両stage成功、JS初回110/112。本体変更なしで次の2本が単独合格。初回の全体出力自体は失敗で、全体の再実行なし|
+|閲覧ページ公開|済|[e0d659a 配信成功](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/50733366964)（前版1da0fa0）。本体・NOTICES・改行差2件の計4ファイル|
+|共有カレンダー公開|済|[0afca65 配信成功](https://github.com/keyanbaitian6-cell/database-share/actions/runs/50733369559)（前版1077cc3）。版81db8a19f962、9ファイル。店舗比較の欠測、平均差枚と順位も公開|
+|PC導入・Android実機|未確認|PCの作業コピーに未統合。APK未更新（利用者の指示待ち）。同期・スクリプト変更なし|
+
+失敗の内訳。2タブの test_viewer_drive_hold_browser はタブAの表示待ちで60秒切れ。過去の drive_halt 残留とは違う箇所で、単独で中断なし・印の消去も通った。test_viewer_replacement_browser は固定2200px移動後に一覧の見出しが出ず単独でも時間切れ。両版とも330pxずつ動かすと見出しが出ることを調べ、試験だけを見出しを探しながら送る方式へ変更。期待文言・操作は維持。AGENTS.md の落ちた項目のみの例外を適用。同じゲートの viewer/ を VIEWER_WEB_ROOT に指定し database_android で node --test tool/test_viewer_drive_hold_browser.mjs と node --test tool/test_viewer_replacement_browser.mjs を単独実行、各1本合格（後者はメルヘン・P-STATION 320/393/768px）。
+
+公開先 keyanbaitian6-cell/database-viewer と database-share はゲートの各stageと diff -rq --exclude=.git 一致。公開URLで変更した13ファイルのSHA-256が全件一致。ソースのCIは未実行。今後PCで取り込む際は両mainを確認し、前節とこの節を含む同一ブランチを統合する。
