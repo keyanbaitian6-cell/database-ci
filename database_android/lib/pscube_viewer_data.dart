@@ -176,10 +176,22 @@ bool validSite777NetEstimate(Object? value) =>
         (value['method'] == site777LegacyNetEstimateMethod &&
             (value['value'] as int) % 50 == 0));
 
-/// 補完の台の推定差枚が、出典に合った方式か（アナスロ・サイトセブン）。
+/// 台データオンラインの台の推定差枚の形（PC `daidata_net.valid` と同じ、2026-12-22）。
+/// 日別・7日間のグラフの縮尺の規則から求めた値。
+const daidataNetEstimateMethod = 'daidata-graph-v1';
+bool validDaidataNetEstimate(Object? value) =>
+    value is Map &&
+    value.length == 3 &&
+    value['value'] is int &&
+    (value['value'] as int).abs() <= 1000000 &&
+    value['sure'] is bool &&
+    value['method'] == daidataNetEstimateMethod;
+
+/// 補完の台の推定差枚が、出典に合った方式か（アナスロ・サイトセブン・台データオンライン）。
 bool validSupplementNetEstimate(Object? source, Object? value) =>
     (source == 'anaslo' && validPscubeNetEstimate(value)) ||
-    (source == 'site777' && validSite777NetEstimate(value));
+    (source == 'site777' && validSite777NetEstimate(value)) ||
+    (source == 'daidata' && validDaidataNetEstimate(value));
 
 /// Convert at the input boundary so both data sites use the same viewer UI.
 /// MY stays in extra['my']; it is never written to Meruhen's max_hold field.
@@ -346,7 +358,8 @@ void validateDaidataRecord(Map<dynamic, dynamic> row) {
         'net_medals',
       ].any((k) => !row.containsKey(k)) ||
       ['detail_url', 'observed_at', 'net_medals'].any((k) => row[k] != null) ||
-      row.containsKey('net_estimate') ||
+      (row.containsKey('net_estimate') &&
+          !validDaidataNetEstimate(row['net_estimate'])) ||
       row['net_capture'] != null ||
       ['my', 'at_art'].any(
         (k) =>

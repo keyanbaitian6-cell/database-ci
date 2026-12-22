@@ -1661,7 +1661,7 @@ function openSuffix() {
     const periodLabel = SUFFIX_PERIODS[view.period][0];
     const endings = zoromeEndingsOf(state.store).map(n => String(n).padStart(2, '0')).join('・');
     const pscube = /^pscube:/.test(state.store);
-    const netName = pscube ? 'サイトの差枚・サイトセブンやアナスロからの推定差枚' : '推定差枚。ジャグラーオンラインの差枚があればそれ';
+    const netName = pscube ? 'サイトの差枚・台データオンライン・サイトセブンやアナスロからの推定差枚' : '推定差枚。ジャグラーオンラインの差枚があればそれ';
     const title = view.period === 'day' ? `${dateLabel(view.day)}の末尾順位` : `${periodLabel}（${shortDate(report.start)}〜${shortDate(view.day)}）の末尾順位`;
     return `<h2 id="sheet-title" class="sr-only">末尾別データまとめ</h2>
       <p class="caption">${esc(storeLabel(state.store))}・末尾${suffixesOf(state.store).join('・')}とゾロ目（下2桁が${endings}。末尾の集計にも入る）。順位は平均差枚（${netName}）の高い順です。</p>

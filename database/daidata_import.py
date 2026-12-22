@@ -9,6 +9,8 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
+import daidata_net
+
 JST = timezone(timedelta(hours=9))
 HALL = '101200'
 SHOP = 'c740601'
@@ -33,6 +35,7 @@ HEADERS = {
     '最大持ち玉': 'my',
 }
 _ISO_DAY = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_GRAPH_UUID = re.compile(r'graph-uuid-[0-9a-f]+')
 _NUM_PAIR = re.compile(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)')
 
 
@@ -98,7 +101,7 @@ def source_url(raw, kind=None) -> str:
             raise ValueError('対応していない表示タブです（リスト表示・グラフ表示のみ対象）。')
         detected = 'graphs' if tab == 'graph' else 'list'
         model = values.get('model', '')
-        hist = values.get('hist_num')
+        hist = values.get('hist_num') or None   # 当日の台一覧のタブは hist_num= （空）で送る。無いのと同じ（当日）
         if (values.get('ps') != 'S'
                 or values.get('ballPrice') != '20.00'
                 or not model.strip() or len(model) > 200
@@ -217,10 +220,11 @@ def unit_records(payload, target_day, absent=None):
 
 def parse_svg_graph(svg_text: str):
     """台データオンラインの日別SVGグラフ（370x400）からゼロ線と折れ線座標を抽出する。
-    縦軸ラベルは非表示かつ動的縮尺のため、差枚数値は捏造せず座標のみ保存する。"""
+    縦軸の数字は表示されないため、ここでは座標だけを保存する（差枚の推定は net_curves と daidata_net）。"""
     if not isinstance(svg_text, str) or not svg_text.strip() or len(svg_text) > 500000:
         raise ValueError('表示済みSVGグラフが不正です。')
-    digest = hashlib.sha256(svg_text.encode('utf-8')).hexdigest()
+    # SVGの中の部品名（graph-uuid-…）は開くたびに変わる。同じグラフが同じハッシュになるよう、そろえてから計算する。
+    digest = hashlib.sha256(_GRAPH_UUID.sub('graph-uuid', svg_text).encode('utf-8')).hexdigest()
     source = {
         'format': GRAPH_FORMAT,
         'svg_sha256': digest,
@@ -288,6 +292,58 @@ def parse_svg_graph(svg_text: str):
     return {'kind': 'daily', 'zero_y': zero_y, 'points': points}, source
 
 
+def _axis(root, width):
+    """(ゼロ線の y, 横の目盛り線の y の組)。"""
+    zeros, grid = set(), set()
+    for elem in root.iter():
+        if elem.tag.split('}')[-1].lower() != 'line':
+            continue
+        try:
+            x1, x2, y1, y2 = (float(elem.attrib.get(k, 'nan')) for k in ('x1', 'x2', 'y1', 'y2'))
+        except ValueError:
+            continue
+        if y1 != y2 or x1 > 1.0 or x2 < width - 1.0:
+            continue
+        if (elem.attrib.get('stroke') or '').strip().lower() == '#808080':
+            zeros.add(y1)
+        elif 'yshaftdash' in (elem.attrib.get('class') or ''):
+            grid.add(y1)
+    return zeros, grid
+
+
+def net_curves(svg_text, week_text, target_day):
+    """差枚の推定（daidata_net）に使う日別・7日間の線。[(x, ゼロ線からの高さ)] と、対象日が7日間の何列目か。
+    目盛りの線が確かめた位置に無い・対象日が無い・読めないときは None（縮尺を推測しない）。"""
+    result = {}
+    try:
+        for name, text, width, zero, clip in (('day', svg_text, 370, 190.0, 370.0), ('week', week_text, 340, 210.0, 340.0)):
+            if not isinstance(text, str) or len(text) > 500000:
+                return None
+            root = ET.fromstring(text)
+            box = [float(v) for v in (root.attrib.get('viewBox') or '').replace(',', ' ').split()]
+            zeros, grid = _axis(root, width)
+            if (box != [0.0, 0.0, float(width), float(GRAPH_HEIGHT)] or zeros != {zero}
+                    or grid != {zero + 45.0 * n for n in (-3, -2, -1, 1, 2, 3)}):
+                return None
+            paths = [e.attrib.get('d') or '' for e in root.iter() if e.tag.split('}')[-1].lower() == 'path']
+            points = [(float(x), zero - float(y)) for x, y in _NUM_PAIR.findall(paths[0])] if len(paths) == 1 else []
+            if (not 2 <= len(points) <= 5000 or any(b[0] < a[0] for a, b in zip(points, points[1:]))
+                    or any(not 0 <= x <= clip or abs(y) > daidata_net.HALF for x, y in points)):
+                return None
+            result[name] = [[round(x, 3), round(y, 3)] for x, y in points]
+            if name == 'week':
+                labels = [t for e in root.iter() if e.tag.split('}')[-1].lower() in ('text', 'tspan')
+                          for t in [(e.text or '').strip()] if re.fullmatch(r'\d{1,2}/\d{1,2}', t)]
+                days = [tuple(map(int, t.split('/'))) for t in labels]
+                wanted = (int(target_day[5:7]), int(target_day[8:10]))
+                if len(days) != daidata_net.WEEK_DAYS or days.count(wanted) != 1:
+                    return None
+                result['column'] = days.index(wanted)
+    except (ET.ParseError, ValueError, TypeError):
+        return None
+    return result
+
+
 def missing_graph():
     """読み込み直してもSVGグラフが表示されなかった台用（グラフ不明として保存）。"""
     return {
@@ -321,12 +377,13 @@ def graph_records(payload, target_day, model_id, expected_racks):
         rack = item.get('rack')
         if type(rack) is not int or rack not in expected_racks or rack in result:
             raise ValueError('対象一覧にない台、または重複した台のグラフです。')
+        # 空のグラフはここでは通さない（読み込み直し3回・グラフなしの上限を通ったものだけが missing_graph になる）。
         svg = item.get('svg')
-        if svg is None and item.get('empty') is True:
-            result[rack] = missing_graph()
-            continue
         curve, source = parse_svg_graph(svg)
         result[rack] = {'graph': curve, 'source_graph': source}
+        curves = net_curves(svg, item.get('week_svg'), target_day) if curve else None
+        if curves:
+            result[rack]['net_curves'] = curves
     return result
 
 
@@ -359,6 +416,10 @@ def make_backup(table, rows, graphs, target_day, machine, catalog=(), now=None):
     for row in rows:
         if row['rack'] not in graphs:
             raise ValueError('全台のグラフがそろっていません。')
+        graph = {k: v for k, v in graphs[row['rack']].items() if k in ('graph', 'source_graph')}
+        curves = graphs[row['rack']].get('net_curves')
+        estimate = (daidata_net.estimate(curves['day'], curves['week'], curves['column'], row, machine)
+                    if graph['graph'] and curves else None)
         records.append({
             **row,
             'store': SHOP,
@@ -368,7 +429,8 @@ def make_backup(table, rows, graphs, target_day, machine, catalog=(), now=None):
             'detail_url': None,
             'observed_at': None,
             'net_medals': None,
-            **graphs[row['rack']],
+            **graph,
+            **({'net_estimate': estimate} if estimate else {}),
             'source_site': 'daidata',
             'source_url': canonical_url,
             'source_sha256': digest,
@@ -389,7 +451,7 @@ def validate_record(record):
         raise ValueError('台データオンラインの欠損値が明示されていません。')
     if (record.get('store') != SHOP or record.get('rate') != '20'
             or record.get('detail_url') is not None or record.get('net_medals') is not None
-            or 'net_estimate' in record
+            or ('net_estimate' in record and not daidata_net.valid(record['net_estimate']))
             or record.get('net_capture') is not None
             or not re.fullmatch(r'[0-9a-f]{64}', str(record.get('source_sha256', '')))
             or not isinstance(record.get('source_machine'), str) or not record['source_machine'].strip()):

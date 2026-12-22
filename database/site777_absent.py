@@ -89,8 +89,16 @@ def remember(data_dir, day, model, machine, racks) -> bool:
 
 def summary(data_dir) -> dict:
     """{日: {'machines': 機種数, 'racks': 台数}}。"""
-    return {day: {'machines': len(models), 'racks': sum(len(e['racks']) for e in models.values())}
-            for day, models in read(data_dir).items()}
+    result = {}
+    for day, models in read(data_dir).items():
+        # サイトセブンと台データオンライン（鍵が dd: で始まる）の両方が同じ台を覚えていても、1台・1機種と数える。
+        seen, machines = set(), 0
+        for _, entry in sorted(models.items()):
+            fresh = set(entry['racks']) - seen
+            machines += bool(fresh)
+            seen |= fresh
+        result[day] = {'machines': machines, 'racks': len(seen)}
+    return result
 
 
 def note_text(entry) -> str:

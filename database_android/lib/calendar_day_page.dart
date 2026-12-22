@@ -144,8 +144,12 @@ class _CalendarDayPageState extends State<CalendarDayPage> {
     final hasAnasloEstimate = estimatedRows.any(
       (r) => r.extra['source_site'] == 'anaslo',
     );
+    final hasDaidataEstimate = estimatedRows.any(
+      (r) => r.extra['source_site'] == 'daidata',
+    );
     final estimateSources = [
       if (hasSite777Estimate) 'サイトセブンのグラフ画像から計算',
+      if (hasDaidataEstimate) '台データオンラインのグラフから計算',
       if (hasAnasloEstimate) 'アナスロの集計時点の値',
     ];
     final estimateSourceText = estimateSources.isEmpty

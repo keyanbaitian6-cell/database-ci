@@ -30,6 +30,21 @@ void main() {
     expect(ViewerData.parse(jsonEncode(missing)).records[1].my, isNull);
   });
 
+  test('グラフから求めた推定差枚は、本当の差枚と分けて保存・表示する', () async {
+    final value = fixture();
+    const estimate = {
+      'value': -767,
+      'sure': true,
+      'method': 'daidata-graph-v1',
+    };
+    value['records'][0]['net_estimate'] = estimate;
+    final row = ViewerData.parse(jsonEncode(value)).records.first;
+    expect(row.netMedals, isNull);
+    expect(row.pscubeNetEstimate, isNotNull);
+    expect(row.netValue, -767);
+    expect(netCaptureLabel(value['records'][0] as Map), '出典に差枚なし（推定あり）');
+  });
+
   test('別日・別店舗・架空の差枚・推定差枚・URL重複や不正タブを拒否する', () {
     final goodUrl = fixture()['records'][0]['source_url'] as String;
     for (final patch in <Map<String, dynamic>>[
@@ -38,6 +53,12 @@ void main() {
       {'net_medals': 0},
       {
         'net_estimate': {'value': 100, 'sure': true, 'method': 'anaslo-graph-v1'},
+      },
+      {
+        'net_estimate': {'value': 100, 'sure': true, 'method': 'site777-axis-pixels-v2'},
+      },
+      {
+        'net_estimate': {'value': 100, 'sure': 1, 'method': 'daidata-graph-v1'},
       },
       {'my': '900'},
       {'source_captured_at': '2027-01-10T00:00:00+09:00'},

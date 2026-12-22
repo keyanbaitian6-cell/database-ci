@@ -10,6 +10,7 @@ import sqlite3
 from core import FLIP7_CSS, FLIP7_FAN, SUMMARY_REPORT_CSS
 from pscube_import import is_excluded_machine
 import anaslo_net
+import daidata_net
 import site777_absent
 import site777_net
 
@@ -21,7 +22,8 @@ def net_value(r):
         return r['net_medals'], False
     e = r.get('net_estimate')
     if ((r.get('source_site') == 'anaslo' and anaslo_net.valid(e))
-            or (r.get('source_site') == 'site777' and site777_net.valid(e))):
+            or (r.get('source_site') == 'site777' and site777_net.valid(e))
+            or (r.get('source_site') == 'daidata' and daidata_net.valid(e))):
         return e['value'], not e['sure']
     return None, False
 

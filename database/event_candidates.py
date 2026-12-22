@@ -204,6 +204,8 @@ def _pscube_net(row: dict) -> int | None:
             if src == 'site777' and (method == 'site777-axis-pixels-v2'
                                      or (method == 'site777-axis-pixels-v1' and v % 50 == 0)):
                 return v
+            if src == 'daidata' and method == 'daidata-graph-v1':
+                return v
             if src == 'anaslo' and method == 'anaslo-graph-v1':
                 return v
     return None
@@ -421,8 +423,10 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
 
     # P-STATION サイトセブン500G未満・データなし台の控え（day -> {model_codeまたは旧形式機種名: [rack, ...]}）。
     low_racks_by_day: dict[str, dict[str, list[int]]] = {}
-    staging = data_dir / 'site777-staging'
-    if staging.is_dir():
+    # 台データオンラインの控え（daidata-staging）は機種名がキー。両方を合わせて読む（2026-12-22）。
+    for staging in (data_dir / 'site777-staging', data_dir / 'daidata-staging'):
+        if not staging.is_dir():
+            continue
         for p in sorted(staging.glob('*-low.json')):
             day = p.name[:-len('-low.json')]
             if not _ISO_DAY_RE.match(day):
@@ -442,8 +446,9 @@ def load_source_data(data_dir: Path, *, sync_dir: Path | None = None,
                 valid_rks = [int(x) for x in rks if isinstance(x, int) and not isinstance(x, bool) and x > 0]
                 if valid_rks:
                     cleaned[m] = valid_rks
-            if cleaned:
-                low_racks_by_day[day] = cleaned
+            for m, rks in cleaned.items():
+                kept = low_racks_by_day.setdefault(day, {})
+                kept[m] = sorted({*kept.get(m, []), *rks})
 
     # 同日に全台がデータなし（site777-absent.json）だった機種のコード→機種名対応も補助参照する。
     low_model_names_by_day: dict[str, dict[str, str]] = {}
@@ -655,6 +660,10 @@ def _reconstruct_pscube_floor(store_rows: list[dict], low_racks_by_day: dict[str
         mdc = _site777_model_code(r)
         if mdc is not None:
             day_model_names[(d, mdc)].add(mid)
+        elif r.get('source_site') == 'daidata' and isinstance(r.get('source_url'), str):
+            # 台データオンラインの控えのキーは出典URLの model（サイトの機種名）。保存名と違う表記でも同じ機種に数える。
+            for name in parse_qs(urlparse(r['source_url']).query).get('model', [])[:1]:
+                day_model_names[(d, name.strip())].add(mid)
     for d in sorted(low_racks_by_day):
         if not (first <= d <= input_day):
             continue
@@ -674,7 +683,8 @@ def _reconstruct_pscube_floor(store_rows: list[dict], low_racks_by_day: dict[str
                     else:
                         resolved = f'{_UNKNOWN_MODEL_PREFIX}{d}:{raw_key}'
             else:
-                resolved = machine_identity(raw_key)
+                names = day_model_names.get((d, raw_key))
+                resolved = next(iter(names)) if names and len(names) == 1 else machine_identity(raw_key)
             for rack in rks:
                 prev = latest_by_rack.get(rack)
                 if prev is None or d > prev[0]:
@@ -2571,8 +2581,9 @@ def open_capture_sources(data_dir: str | Path) -> tuple[str, ...]:
     except (OSError, sqlite3.Error):
         sources.append('meruhen')
     try:
+        import daidata_session
         import site777_session
-        if site777_session.open_windows(data_dir):
+        if site777_session.open_windows(data_dir) or daidata_session.open_windows(data_dir):
             sources.append('pscube')
     except OSError:
         sources.append('pscube')

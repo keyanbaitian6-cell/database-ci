@@ -141,7 +141,8 @@ export function pscubeNetEstimate(raw) {
       typeof e.sure !== 'boolean') return null;
   const supported = raw.source_site === 'site777'
     ? e.method === 'site777-axis-pixels-v2' || (e.method === 'site777-axis-pixels-v1' && e.value % 50 === 0)
-    : raw.source_site === 'anaslo' && e.method === 'anaslo-graph-v1';
+    : (raw.source_site === 'anaslo' && e.method === 'anaslo-graph-v1') ||
+      (raw.source_site === 'daidata' && e.method === 'daidata-graph-v1');
   if (!supported) return null;
   return {value: e.value, sure: e.sure};
 }
@@ -217,6 +218,7 @@ export function netEstimateNote(records) {
   if (!sources.size) return '';
   const notes = {
     site777:'サイトセブンの推定差枚は、グラフ画像の目盛りと線の終点から計算しています。1枚単位の表示でも、1枚単位の精度を保証するものではありません。',
+    daidata:'台データオンラインの推定差枚は、日別と7日間のグラフの縮尺・最大持ち玉・BB・RB・G数から計算しています。グラフの1目盛りぶん（数枚〜数十枚）の誤差があります。',
     anaslo:'アナスロの推定差枚は、グラフとBB・RB・G数から計算した集計時点の値です。閉店後の値とずれる場合があります。',
     meruhen:'メルヘンの推定差枚は、グラフと最大持玉から計算しています。',
     unknown:'推定差枚には、取得元の情報から計算した値を含みます。',

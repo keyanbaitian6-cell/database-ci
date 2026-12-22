@@ -23,7 +23,8 @@
       const tab = u.searchParams.get('tab') || 'list';
       if (tab !== 'list' && tab !== 'graph') return null;
       const model = u.searchParams.get('model') || '';
-      const hist = u.searchParams.get('hist_num');
+      // 当日の台一覧のタブは hist_num= （空）で送る。無いのと同じ（当日）として扱う。
+      const hist = u.searchParams.get('hist_num') || null;
       if (u.searchParams.get('ps') !== 'S' || u.searchParams.get('ballPrice') !== '20.00' || !model.trim()) return null;
       if (hist !== null && !/^[0-7]$/.test(hist)) return null;
       keep.push(['ballPrice', '20.00'], ['model', model], ['ps', 'S']);
@@ -116,14 +117,16 @@
     if (!holder) return false;
     if (holder.getAttribute('data-loaded') !== '1') return false;
     if (holder.querySelector('.unit-graph-loading')) return false;
-    return true;
+    // 読み込み済みの印だけで日別グラフが無い台は、通信の失敗かもしれない。待ち・読み込み直し・グラフなしの上限に通す。
+    return !!daySvgOf(li);
   };
   const daySvgOf = li => {
     const holder = li.querySelector('.js-unit-graph');
     if (!holder) return null;
-    const dayWrap = holder.querySelector('[data-graph-id="day"]') || holder;
-    return dayWrap.querySelector('svg[viewBox]') || dayWrap.querySelector('svg');
+    return holder.querySelector('[data-graph-id="day"] svg[viewBox]');
   };
+  // 同じ応答に入っている7日間のグラフ。差枚の縮尺を決めるのに使う（表示の切り替え・追加の読み込みはしない）。
+  const weekSvgOf = li => li.querySelector('.js-unit-graph [data-graph-id="week"] svg[viewBox]');
   const readyRacks = (wantedRacks = null) => graphItems()
     .filter(({li, rack}) => (wantedRacks === null || wantedRacks.includes(rack)) && graphBoxReady(li))
     .map(g => g.rack);
@@ -255,9 +258,7 @@
           if (!graphBoxReady(li)) {
             throw new Error('グラフの読み込み完了を待ってください。');
           }
-          const svg = daySvgOf(li);
-          if (!svg) return {rack, svg: null, empty: true};
-          return {rack, svg: svg.outerHTML};
+          return {rack, svg: daySvgOf(li).outerHTML, week_svg: weekSvgOf(li)?.outerHTML || null};
         });
     }
     if (!samePage(sourceUrl, location.href)) throw new Error('読み取り中にページが変わりました。');
@@ -378,7 +379,12 @@
           rack,
           loaded: holder?.getAttribute('data-loaded') || null,
           has_loading: !!holder?.querySelector('.unit-graph-loading'),
-          has_svg: !!daySvgOf(latest?.li),
+          has_svg: !!(latest && daySvgOf(latest.li)),
+          // 通信の失敗（サイトは「グラフを読み込めませんでした」と出し、自分では取り直さない）と、読み込みが始まらない場合を見分ける。
+          site_failed: /読み込めませんでした/.test(holder?.textContent || ''),
+          requesting: holder?.dataset.loading === '1',
+          top: Math.round(holder?.getBoundingClientRect().top ?? -1),
+          view: innerHeight,
           visibility: document.visibilityState,
           focused: document.hasFocus(),
         };

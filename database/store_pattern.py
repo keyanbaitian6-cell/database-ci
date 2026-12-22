@@ -202,9 +202,11 @@ def pscube_won(row):
         estimate = row.get('net_estimate')
         if isinstance(estimate, dict):
             import anaslo_net
+            import daidata_net
             import site777_net
             site = row.get('source_site')
-            ok = (site == 'anaslo' and anaslo_net.valid(estimate)) or (site == 'site777' and site777_net.valid(estimate))
+            ok = (site == 'anaslo' and anaslo_net.valid(estimate)) or (site == 'site777' and site777_net.valid(estimate)) \
+                or (site == 'daidata' and daidata_net.valid(estimate))
             if ok and isinstance(estimate.get('value'), int):
                 net = estimate['value']
     return None if net is None else net > 0

@@ -65,6 +65,7 @@ REASON_LABELS = {
     'not_moved': '移動失敗（リンクで移動しない）',
     'navigation_timeout': '移動失敗（読み込みが終わらない）',
     'navigation_failed': '移動失敗（ページを読み込めない）',
+    'access_denied': 'サイトがアクセスを断った',
     'agreement_required': '利用規約の確認が必要',
     'navigation_blocked': '対象外のページへの移動',
     'site_redirect': 'サイトが別のページへ転送',
@@ -266,6 +267,7 @@ class Session(Bridge):
         self._window = None
         self._state_lock = threading.Lock()
         self._work_lock = threading.Lock()
+        self._day_switch = None   # (機種, 日)：日付の切り替えを頼んだばかりの組
         self._epoch = 0
         self._pace = DaidataRandomCapture()
         self._direction = 'top'
@@ -602,38 +604,50 @@ class Session(Bridge):
             self._pending_since = 0.0
             self._blocked_navigation = False
             self._blocked_url = None
+        self._pace.loaded()   # 間隔は読み込みが終わってから数える（応答が遅いときに続けて開かない）
 
     def _navigation_done(self, ok, status=None, error=None):
+        cancelled = 'OperationCanceled' in str(error or '')
         with self._state_lock:
-            self._pending_navigation = False
-            self._pending_since = 0.0
             if self._blocked_navigation:
                 self._blocked_navigation = False
                 return
+            if not ok and cancelled:
+                return   # 別の移動に置き換わっただけ。待っている移動はそのまま見張る（90秒で navigation_timeout）
+            self._pending_navigation = False
+            self._pending_since = 0.0
             if ok or not self._enabled:
                 return
             self._enabled = False
             self._pace.configure(False, 15)
             self._epoch += 1
             detail = f'HTTP {status}' if status and status >= 400 else (error or '読み込み失敗')
-            self._status = f'ページを読み込めなかったため停止しました（{detail}）。画面を確認してください。'
-        self._stopped('navigation_failed', self._status, status=status, error=error, was_on=True)
+            # 403・429 はサイトがアクセスを断った印。自動でつなぎ直さない（CAPTURE_APP_DEVELOPMENT.md）。
+            denied = status in (403, 429)
+            self._status = (f'サイトがアクセスを断ったため停止しました（{detail}）。自動では再開しません。'
+                            '窓を閉じて、時間をおいてください。' if denied else
+                            f'ページを読み込めなかったため停止しました（{detail}）。画面を確認してください。')
+        self._stopped('access_denied' if denied else 'navigation_failed', self._status,
+                      status=status, error=error, was_on=True)
 
     def _allowed_while_auto(self, raw) -> bool:
+        # 店舗トップ・貸玉一覧には取り込みカードが出ない。自動中に移ると無言で止まるので通さない。
         try:
-            source.source_url(raw)
-            return True
+            return source.page_kind(source.source_url(raw)) in ('index', 'list', 'graphs')
         except (TypeError, ValueError):
             return False
 
     def _navigation_starting(self, raw, redirected=False) -> bool:
         with self._state_lock:
             enabled = self._enabled
-        if not enabled:
+            protected = enabled or self._blocked_navigation
+        if not protected:
             return True
         u = urlsplit(str(raw or ''))
         path = u.path.rstrip('/') or '/'
         if u.scheme == 'https' and u.netloc == 'daidata.goraggio.com' and path == source.ACCEPT_PATH:
+            if not enabled:
+                return True
             with self._state_lock:
                 self._enabled = False
                 self._pace.configure(False, 15)
@@ -645,8 +659,8 @@ class Session(Bridge):
         if self._allowed_while_auto(raw):
             return True
         with self._state_lock:
-            if self._blocked_url == raw:
-                return False
+            if not self._enabled:
+                return False   # 止めた直後の続きの転送。止めた理由はそのまま残す
             self._blocked_navigation = True
             self._blocked_url = raw
             self._pending_navigation = False
@@ -655,7 +669,7 @@ class Session(Bridge):
             self._pace.configure(False, 15)
             self._epoch += 1
             if redirected:
-                self._status = 'サイトが対象外のページへ転送したため移動を止めました。3分後に自動で再開します。'
+                self._status = 'サイトが対象外のページへ転送したため、移動を止めました。'
                 code = 'site_redirect'
             else:
                 self._status = '対象外のページへの移動を止めて停止しました。P-STATIONの20円スロットの画面を確認してください。'
@@ -665,7 +679,7 @@ class Session(Bridge):
 
     def _document_allowed(self, raw) -> bool:
         with self._state_lock:
-            if not self._enabled:
+            if not (self._enabled or self._blocked_navigation):
                 return True
         if self._allowed_while_auto(raw):
             return True
@@ -699,13 +713,17 @@ class Session(Bridge):
                 self._resume_at = None
                 self._resume_label = None
                 self._resume_plan = None
+                if code in RESUMABLE and was_on:
+                    clean = f'{clean} 自動の再開を{RESUME_LIMIT}回続けても進まなかったため、これ以上は再開しません。'
+                    self._status = clean
                 stop_text = f'{self._now():%H:%M} 停止【{label}】：{clean}'
         write_notice(notice_path(self._folder, LAST_STOP_NAME, self._window_id), stop_text)
         self._save_run(stopped=label, remaining=left_days)
 
     def _resume_if_due(self):
         with self._state_lock:
-            if self._enabled or self._resume_at is None or monotonic() < self._resume_at:
+            if (self._enabled or self._resume_at is None or monotonic() < self._resume_at
+                    or self._work_lock.locked()):
                 return None
             plan = self._resume_plan or {}
             self._resume_at = None
@@ -770,6 +788,7 @@ class Session(Bridge):
             self._resume_count = 0
             self._completed = None
             self._previous = None
+            self._day_switch = None
             self._pending_navigation = False
             self._pending_since = 0.0
             self._blocked_navigation = False
@@ -825,22 +844,29 @@ class Session(Bridge):
         if not racks or self._day >= self._unfinished_from(at or self._now()):
             return False
         path = self._low_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _file_lock(self._folder, 'daidata-low.lock', _low_thread_lock):
-            data = self._low_racks()
-            old = set(data.get(model, set()))
-            merged = sorted(old | {int(r) for r in racks})
-            if set(merged) == old:
-                return False
-            data[model] = merged
-            self._write(path, {k: sorted(v) for k, v in data.items()})
-            return True
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with _file_lock(self._folder, 'daidata-low.lock', _low_thread_lock):
+                data = self._low_racks()
+                old = set(data.get(model, set()))
+                merged = sorted(old | {int(r) for r in racks})
+                if set(merged) == old:
+                    return False
+                data[model] = merged
+                self._write(path, {k: sorted(v) for k, v in data.items()})
+                return True
+        except OSError:
+            return False   # 書けなくても取り込みは続ける（次にその機種を開き直すだけ）
 
     def _remember_absent(self, model, machine, racks, at=None):
         if self._day >= self._unfinished_from(at or self._now()):
             return
-        with _file_lock(self._folder, 'daidata-absent.lock', _low_thread_lock):
-            site777_absent.remember(self._folder, self._day, f'dd:{model}', machine, racks)
+        try:
+            # サイトセブンの窓と同じファイルへ書くので、鍵も同じものを使う（別の鍵だと片方の書き込みが消える）。
+            with _file_lock(self._folder, 'site777-low.lock', _low_thread_lock):
+                site777_absent.remember(self._folder, self._day, f'dd:{model}', machine, racks)
+        except (OSError, ValueError):
+            pass
 
     def _job_path(self, model):
         return self._folder / STAGING_FOLDER / f'{self._day}-{_model_slug(model)}.json'
@@ -1051,7 +1077,7 @@ class Session(Bridge):
             try:
                 self._check(epoch)
                 job = self._job
-                if not job or type(rack) is not int:
+                if not job or type(rack) is not int or not self._enabled or self._stage != 'graphs' or str(rack) in job['graphs']:
                     return {'ok': False}
                 wanted_racks = [r['rack'] for r in job['rows']]
                 if rack not in wanted_racks:
@@ -1201,7 +1227,8 @@ class Session(Bridge):
                 raise ValueError(f'{self._day[5:].replace("-", "/")}の分はまだ確定していないため、取り込みませんでした'
                                  '（その日の23:30より前）。取り込むときはカードの確認から（23:30以降に取り込み直すと置き換わります）。')
             if payload.get('selected_day') != self._day:
-                return {'action': {'type': 'select_day', 'hist_num': days_map[self._day]}}
+                return self._switch_day(payload.get('model_id'), days_map[self._day])
+            self._day_switch = None
             job = self._build_job(payload, table_at)
             if job is None:
                 return self._next(payload.get('index_url'))
@@ -1224,9 +1251,10 @@ class Session(Bridge):
             target_md = f'{int(self._day[5:7])}/{int(self._day[8:10])}'
             hit = next((d for d in payload.get('day_links', []) if d.get('label') == target_md), None)
             if hit:
-                return {'action': {'type': 'select_day', 'hist_num': hit['hist_num']}}
+                return self._switch_day(payload.get('model_id'), hit['hist_num'])
             raise ValueError('指定した日付はこの機種のグラフ一覧にありません。')
 
+        self._day_switch = None
         model = payload.get('model_id')
         if not self._job or self._job['table']['model_id'] != model or self._job['table']['selected_day'] != self._day:
             job = self._build_job(payload, now)
@@ -1255,6 +1283,7 @@ class Session(Bridge):
         if payload.get('partial_graphs') is True:
             if not got or not set(got) <= remaining:
                 raise ValueError('途中保存の台が必要な台と一致しません。')
+            self._check_unknown_graphs(job, got)
             staged = {**job, 'graphs': {**job['graphs'], **{str(r): g for r, g in got.items()}}}
             self._check(epoch)
             self._write_job(model, staged)
@@ -1264,11 +1293,26 @@ class Session(Bridge):
 
         if not remaining <= set(got):
             raise ValueError('表示中の必要な台のグラフがそろっていません。完了とは扱いません。')
+        got = {r: g for r, g in got.items() if r in remaining}
+        self._check_unknown_graphs(job, got)
         for rack, graph in got.items():
             job['graphs'][str(rack)] = graph
         self._check(epoch)
         self._write_job(model, job)
         return self._finish(job, epoch, payload.get('index_url'))
+
+    def _switch_day(self, model, hist_num):
+        """日付を切り替える。頼んだのに切り替わらなければ、同じページを開き続けずに止める。"""
+        if self._day_switch == (model, self._day):
+            raise ValueError(f'{self._day[5:].replace("-", "/")}へ切り替えても、サイトの日付が変わらないため停止しました。')
+        self._day_switch = (model, self._day)
+        return {'action': {'type': 'select_day', 'hist_num': hist_num}}
+
+    def _check_unknown_graphs(self, job, got):
+        """形が違って読めないグラフが多い機種は、サイトの表示が変わったとみて保存しない（確定すると取り直せないため）。"""
+        unknown = {int(r) for r, g in {**job['graphs'], **got}.items() if g['graph'] is None} | set(job.get('no_graph', []))
+        if len(unknown) > graphless_limit(len(job['rows'])):
+            raise ValueError(f'グラフを読み取れない台が{len(unknown)}台あるため、保存せずに停止しました。画面を確認してください。')
 
     def _table_time(self, job):
         try:

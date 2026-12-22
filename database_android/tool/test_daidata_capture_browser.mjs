@@ -11,7 +11,7 @@ const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const fixture = JSON.parse(execFileSync(
   python,
-  ['-c', 'import json,sys;sys.path.insert(0,"tests");from smoke_daidata_session import fixture_html,INDEX_SOURCE,LIST_SOURCE,GRAPH_SOURCE;print(json.dumps({"index":fixture_html("index").decode(),"list":fixture_html("list").decode(),"graphs":fixture_html("graphs").decode(),"indexUrl":INDEX_SOURCE,"listUrl":LIST_SOURCE,"graphUrl":GRAPH_SOURCE}))'],
+  ['-c', 'import json,sys;sys.path.insert(0,"tests");from smoke_daidata_session import fixture_html,INDEX_SOURCE,LIST_SOURCE,GRAPH_SOURCE;print(json.dumps({"index":fixture_html("index").decode(),"list":fixture_html("list").decode(),"graphs":fixture_html("graphs").decode(),"today":fixture_html("today").decode(),"indexUrl":INDEX_SOURCE,"listUrl":LIST_SOURCE,"graphUrl":GRAPH_SOURCE}))'],
   {cwd: new URL('../../database/', import.meta.url), encoding: 'utf8', env: {...process.env, PYTHONUTF8: '1'}},
 ));
 const reader = readFileSync(new URL('../../database/assets/daidata_capture.js', import.meta.url), 'utf8');
@@ -25,11 +25,12 @@ test('台データオンライン：一覧・リスト・31台遅延SVGグラフ
     const page = await browser.newPage({viewport: {width: 430, height: 900}});
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
+    let body = null;
     await page.route('**/*', async route => {
       const u = new URL(route.request().url());
-      const body = u.pathname === '/101200/list' ? fixture.index
-        : u.searchParams.get('tab') === 'graph' ? fixture.graphs : fixture.list;
-      await route.fulfill({contentType: 'text/html; charset=utf-8', body});
+      const html = body ?? (u.pathname === '/101200/list' ? fixture.index
+        : u.searchParams.get('tab') === 'graph' ? fixture.graphs : fixture.list);
+      await route.fulfill({contentType: 'text/html; charset=utf-8', body: html});
     });
 
     // 1. 機種一覧とバッジ表示
@@ -93,11 +94,33 @@ test('台データオンライン：一覧・リスト・31台遅延SVGグラフ
     await page.evaluate(() => window.databaseDaidata.prepare(() => false, [1001, 1031]));
     const partial = await page.evaluate(() => window.databaseDaidata.read(false, [1001, 1031]));
     assert.deepEqual(partial.graphs.map(g => g.rack), [1001, 1031]);
-    assert.ok(partial.graphs.every(g => g.svg.includes('viewBox="0,0,370,400"')));
+    assert.ok(partial.graphs.every(g => g.svg.includes('viewBox="0,0,370,400"') && g.week_svg.includes('viewBox="0,0,340,400"')));
 
     await page.evaluate(() => window.databaseDaidata.prepare(() => false));
     const allGraphs = await page.evaluate(() => window.databaseDaidata.read());
     assert.equal(allGraphs.graphs.length, 31);
+
+    // 4. 当日の台一覧：「グラフ表示」は hist_num= （空）で送られる。当日のグラフのページとして読める（2026-12-22）
+    const todayUrl = fixture.listUrl.replace('hist_num=1&', '');
+    body = fixture.today;
+    await page.goto(todayUrl);
+    await page.evaluate(reader);
+    assert.equal(await page.evaluate(() => window.databaseDaidata.read().hist_num), 0);
+    body = null;
+    await Promise.all([page.waitForURL(/tab=graph/), page.evaluate(() => { window.databaseDaidata.go({type: 'tab_graph'}); })]);
+    assert.match(page.url(), /[?&]hist_num=(&|$)/);
+    await page.evaluate(reader);
+    const graphUrl = await page.evaluate(() => window.databaseDaidata.read(true).url);
+    assert.doesNotMatch(graphUrl, /hist_num/);
+
+    // 5. 読み込み済みの印だけで中身が空の台は「出ていない」とみなし、空のまま先へ進めない（2026-12-22）
+    await page.addInitScript(() => { window.EMPTY_RACK = 1003; });
+    await page.goto(fixture.graphUrl);
+    await page.evaluate(reader);
+    await page.evaluate(() => window.databaseDaidata.prepare(() => false, [1001]));
+    await page.evaluate(() => document.querySelector('[data-rack="1003"]').scrollIntoView());
+    await page.waitForFunction(() => document.querySelector('[data-rack="1003"]').getAttribute('data-loaded') === '1');
+    await assert.rejects(page.evaluate(() => window.databaseDaidata.read(false, [1003])), /読み込み完了を待って/);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

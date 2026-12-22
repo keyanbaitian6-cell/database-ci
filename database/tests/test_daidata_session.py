@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -160,6 +161,100 @@ class DaidataSessionTest(unittest.TestCase):
             self.assertTrue(session._navigation_starting('https://daidata.goraggio.com/101200/accept'))
             self.assertFalse(session.state()['enabled'])
             self.assertIn('利用規約', session.state()['status'])
+
+    def test_auto_allows_only_capture_pages(self):
+        # 2026-12-22 点検：当日の空の hist_num で止まる／トップへの転送を通して、カードの無い画面で無言のまま止まる。
+        top = 'https://daidata.goraggio.com/101200'
+        with tempfile.TemporaryDirectory() as tmp:
+            session, notes, _ = self.make_session(tmp)
+            session.configure(True, '2026-12-21', None, 'top', False)
+            self.assertTrue(session._navigation_starting(GRAPH_A_D1.replace('hist_num=1', 'hist_num=')))
+            self.assertTrue(session.state()['enabled'])
+            for url in (top, top + '/ballPriceList'):
+                session.configure(True, '2026-12-21', None, 'top', False)
+                self.assertFalse(session._navigation_starting(url, redirected=True), url)
+                self.assertEqual(notes[-1][1].get('reason', 'site_redirect'), 'site_redirect')
+                self.assertIsNotNone(session.state()['resume_at'], url)
+                # 止めた直後に続けて来た移動も通さない（対象外のページが開かないように）
+                self.assertFalse(session._navigation_starting('https://example.com/ad'))
+                session._navigation_done(False, error='OperationCanceled')
+                self.assertTrue(session._navigation_starting('https://example.com/ad'))   # 止まったあとの利用者の操作は自由
+
+    def test_canceled_navigation_continues_and_denied_access_never_resumes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            session.configure(True, '2026-12-21', None, 'top', False)
+            session._navigation_done(False, status=0, error='OperationCanceled')
+            self.assertTrue(session.state()['enabled'])
+            for status in (403, 429):
+                session.configure(True, '2026-12-21', None, 'top', False)
+                session._navigation_done(False, status=status, error='x')
+                state = session.state()
+                self.assertFalse(state['enabled'])
+                self.assertIsNone(state['resume_at'], status)
+                self.assertIn('断った', state['status'])
+
+    def test_date_switch_that_does_not_take_effect_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            days = [{'hist_num': '0', 'day': '2026-12-22', 'selected': True},
+                    {'hist_num': '1', 'day': '2026-12-21', 'selected': False}]
+            page = json.dumps({'kind': 'list', 'url': LIST_A, 'index_url': INDEX_URL, 'model_id': '試験A', 'machine': '試験A',
+                               'selected_day': '2026-12-22', 'hist_num': 0, 'days': days, 'count': 3,
+                               'has_graph_tab': True, 'units': []})
+            self.assertEqual(session.capture(page, ep)['action']['type'], 'select_day')
+            again = session.capture(page, ep)
+            self.assertNotIn('action', again)
+            self.assertIn('日付が変わらない', again['error'])
+
+    def test_many_unreadable_graphs_are_not_saved(self):
+        # サイトのグラフの形が変わったら、全台を「グラフ不明」で確定させずに止める（確定した日は取り直せないため）。
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            session.capture(json.dumps({'kind': 'index', 'url': INDEX_URL, 'index_url': INDEX_URL, 'machines': [
+                {'name': '試験A', 'model_id': '試験A', 'count': 4, 'url': LIST_A}]}), ep)
+            units = [{'rack': str(r), 'games': '3000', 'bb': '10', 'rb': '8', 'at_art': '0', 'my': '900'} for r in range(101, 105)]
+            page = {'kind': 'graphs', 'url': GRAPH_A_D1, 'index_url': INDEX_URL, 'model_id': '試験A', 'machine': '試験A',
+                    'selected_day': '2026-12-21', 'hist_num': 1, 'count': 4, 'graph_racks': [101, 102, 103, 104], 'units': units}
+            self.assertEqual(session.capture(json.dumps({**page, 'deferred_graphs': True}), ep)['wanted_racks'], [101, 102, 103, 104])
+            broken = SVG_OK.replace('y1="190"', 'y1="191"')
+            result = session.capture(json.dumps({**page, 'graphs': [{'rack': r, 'svg': SVG_OK if r == 101 else broken}
+                                                                    for r in range(101, 105)]}), ep)
+            self.assertIn('グラフを読み取れない台が3台', result['error'])
+            self.assertFalse((Path(tmp) / 'pscube.sqlite3').is_file())
+
+    def test_absent_racks_from_both_sites_are_counted_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            session.configure(True, '2026-12-21', None, 'top', False)
+            site777_absent.remember(tmp, '2026-12-21', '120010', 'マイジャグラーV', [1323, 1325])
+            session._remember_absent('マイジャグラーV', 'マイジャグラーV', [1323, 1325])
+            self.assertEqual(site777_absent.summary(tmp), {'2026-12-21': {'machines': 1, 'racks': 2}})
+            session._remember_absent('試験A', '試験A', [1401])
+            self.assertEqual(site777_absent.summary(tmp), {'2026-12-21': {'machines': 2, 'racks': 3}})
+
+    def test_event_candidates_read_low_racks_and_open_windows(self):
+        import event_candidates as ec
+        import daidata_session
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, clock = self.make_session(tmp)
+            session.configure(True, '2026-12-21', None, 'top', False)
+            session._remember_low('試験ｼﾞｬｸﾞﾗｰ', [103], clock[0])
+            other = Path(tmp) / 'site777-staging'
+            other.mkdir()
+            (other / '2026-12-21-low.json').write_text('{"76543":[201]}', encoding='utf-8')
+            low = ec.load_source_data(tmp)['low_racks_by_day']
+            self.assertEqual(low, {'2026-12-21': {'76543': [201], '試験ｼﾞｬｸﾞﾗｰ': [103]}})
+            # 保存名がサイトの表記と違っても、控えの台を同じ機種に数える
+            rows = [{'day': '2026-12-21', 'rack': 101, 'machine': '保存名', 'source_site': 'daidata',
+                     'source_url': 'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&model=%E8%A9%A6%E9%A8%93%EF%BD%BC%EF%BE%9E%EF%BD%AC%EF%BD%B8%EF%BE%9E%EF%BE%97%EF%BD%B0&ps=S&tab=graph'}]
+            floor = ec._reconstruct_pscube_floor(rows, low, '2026-12-21')
+            self.assertEqual(floor[103], floor[101])
+            self.assertNotIn('pscube', ec.open_capture_sources(tmp))
+            with patch.object(daidata_session, 'open_windows', return_value={'w1': {}}):
+                self.assertIn('pscube', ec.open_capture_sources(tmp))
 
     def test_skip_graph_limit_and_partial_staging(self):
         with tempfile.TemporaryDirectory() as tmp:

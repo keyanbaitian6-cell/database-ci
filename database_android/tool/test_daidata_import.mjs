@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {validateData, mergeData, site777Final} from '../web/pscube/data.mjs';
-import {pscubeRecords, indexRecords, dayNet} from '../../share_viewer/data.mjs';
+import {pscubeRecords, indexRecords, dayNet, netEstimateNote} from '../../share_viewer/data.mjs';
 import {netCaptureLabel as webNetCaptureLabel} from '../web/capture_health.mjs';
 import {netCaptureLabel as shareNetCaptureLabel} from '../../share_viewer/capture_health.mjs';
 import {buildCloudScript} from './build_pscube_cloud_sync.mjs';
@@ -37,6 +37,9 @@ test('不正な出典URL・重複キー・別店舗・架空差枚・推定差�
     {rate: '5'},
     {net_medals: 0},
     {net_estimate: {value: 100, sure: true, method: 'anaslo-graph-v1'}},
+    {net_estimate: {value: 100, sure: true, method: 'site777-axis-pixels-v2'}},
+    {net_estimate: {value: 100, sure: 1, method: 'daidata-graph-v1'}},
+    {net_estimate: {value: 1.5, sure: true, method: 'daidata-graph-v1'}},
     {my: '900'},
     {source_url: goodUrl.replace('tab=graph', 'tab=list')},
     {source_url: goodUrl + '&hist_num=2'},
@@ -48,6 +51,22 @@ test('不正な出典URL・重複キー・別店舗・架空差枚・推定差�
     Object.assign(value.records[0], patch);
     assert.throws(() => validateData(value), JSON.stringify(patch));
   }
+});
+
+test('グラフから求めた推定差枚が、閲覧・Google同期・共有カレンダーで同じ値のまま残る', () => {
+  const value = fixture();
+  value.records[0].net_estimate = {value: -767, sure: true, method: 'daidata-graph-v1'};
+  value.records[1].net_estimate = {value: 78, sure: false, method: 'daidata-graph-v1'};
+  const parsed = validateData(value);
+  assert.deepEqual(parsed.records.map(r => r.net_estimate.value), [-767, 78]);
+  const context = vm.createContext({});
+  vm.runInContext(readFileSync(new URL('./pscube_cloud_sync.gs', import.meta.url), 'utf8'), context, {timeout: 5000});
+  assert.deepEqual(plain(context.validateData(value)), plain(parsed));
+  const shown = pscubeRecords(parsed);
+  assert.deepEqual(shown.map(r => [r.net, r.estimated]), [[-767, true], [78, true]]);
+  assert.match(netEstimateNote(shown), /台データオンラインの推定差枚/);
+  assert.doesNotMatch(netEstimateNote(shown), /アナスロ|サイトセブン/);
+  assert.equal(shareNetCaptureLabel(parsed.records[0]), '出典に差枚なし（推定あり）');
 });
 
 test('生成するGoogle同期スクリプトと保存済みpscube_cloud_sync.gsが同じ検証・統合を行う', () => {

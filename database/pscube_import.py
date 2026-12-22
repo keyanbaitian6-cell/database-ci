@@ -29,6 +29,7 @@ import error_log
 import power
 import pscube_netlog
 import anaslo_net
+import daidata_net
 import site777_net
 from pscube_health import validate_net_capture, trim_net_probes, merge_net_capture, viewer_net_capture
 from pscube_connection import (BrowserConnection, install_webview2_handlers, present_connection_failure, reopen_page,
@@ -384,7 +385,8 @@ def _validate_record(r):
     # 補った台の推定差枚。本当の差枚（net_medals）とは別の項目で、補完の台だけ。アナスロはグラフの形から
     # （anaslo_net.py、2026-11-06）、サイトセブンはグラフ画像の目盛りから（site777_net.py、2026-11-07）。方式は出典と合わせる。
     if 'net_estimate' in r and not ((external and anaslo_net.valid(r['net_estimate']))
-                                    or (site777 and site777_net.valid(r['net_estimate']))):
+                                    or (site777 and site777_net.valid(r['net_estimate']))
+                                    or (daidata and daidata_net.valid(r['net_estimate']))):
         raise ValueError('推定差枚の形式が不正です。')
     if r.get('net_capture') is not None:
         r['net_capture'] = validate_net_capture(r['net_capture'], r)
