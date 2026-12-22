@@ -54,7 +54,6 @@ test('画面：差玉は約と幅を出し、文字はHTMLとして解釈しな�
   assert.match(rack, /1\/203\.0/);
   assert.match(rack, /候補外も大きい/);
   assert.match(rack, /LT突入率と出玉率は表の値を載せているだけ/);
-  for (const html of [day, rack]) assert.match(html, /P-STATIONの初当りは多すぎる疑いがあります/);
   assert.equal((rack.match(/<tr><th scope="row">/g) ?? []).length, 5);
 });
 
@@ -67,7 +66,6 @@ test('幸町：推定設定は通常時の回転と、その日の全部の初�
   // 初当り14回は履歴（10回分）より多い → 総回転 5,200 − 連チャン50回 × 1.2 の概算で、14回とも使う。
   assert.match(rack, /1\/367\.1（通常時約5,140回転・14回。総回転数から電サポ中の分を引いた概算）/);
   assert.ok(rack.includes(`設定 <strong>${saoSetting(5140, 14).pair}`));
-  assert.ok(!rack.includes('P-STATIONの初当りは'));
   // 履歴に全部そろっていれば、履歴の回転数の合計をそのまま使う。
   assert.match(saoRackHtml(sao, 'saiwaichou', 310, '2026-12-21', '12月21日', d => d), /1\/210\.0（通常時2,100回転・10回）/);
   assert.match(saoRackHtml(sao, 'saiwaichou', 309, '2026-12-21', '12月21日', d => d), /推定できません/);

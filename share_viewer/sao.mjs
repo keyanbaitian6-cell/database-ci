@@ -34,7 +34,8 @@ export function saoSetting(starts, firstHits) {
 }
 
 /**
- * 初当り確率の分母と回数。P-STATION は累計スタートと初当り。幸町の総回転数は電サポ中の回転も含むので、
+ * 初当り確率の分母と回数。P-STATION は累計スタートと初当り（累計スタートは通常時の回転だけ。321番台の 12/21・12/22 の当り履歴で、
+ * 初当りまでの回転の合計＋今のスタートが 1,835 対 1,804、3,433 対 3,436。連チャン中の回転は入っていない。2026-12-23）。幸町の総回転数は電サポ中の回転も含むので、
  * 当り履歴（新しい10回分まで）に全部の初当りがあれば、その回転数の合計＋今のスタート＝通常時の回転を使う。
  * 初当りが履歴より多い日は、総回転数から連チャン1回につき約1.2回転を引いた概算で、全部の初当りを使う（履歴が全部ある
  * 3台日で、差は連チャン81回に93回転。機種の作りも1回の当りまで最大3回転。2026-12-23 利用者了承）。分からなければ null。
@@ -105,7 +106,6 @@ function graphSvg(r) {
 const shop = (store) => esc(storeLabel(store).replace(/（[^）]*）$/, ''));
 
 const NET_NOTE = '差玉はサイトに数字が無いため、グラフの高さと最大持ち玉から計算した「約」の値です。P-STATIONは入った直後は幅が広く、日がたまるほど狭くなります。本当の差玉との照合はまだできていません。';
-const PSTATION_NOTE = 'P-STATIONの初当りは多すぎる疑いがあります（サイトが連チャン中の当りの一部も初当りに数えている可能性。まだ確かめられていません）。その場合、推定設定は高めに出ます。';
 const SETTING_NOTE = '推定設定は、初当り確率（通常時の回転数÷初当り）だけを設定差の表と比べ、合う順に2つ並べたものです（左が1位）。1日の初当りは10〜20回ほどで設定ごとの差が小さいため、1日分ではほとんど絞り込めません。確定ではありません。';
 
 function sum(rows, key) {
@@ -138,7 +138,7 @@ export function saoDayHtml(sao, store, day, dateText) {
           <span class="small num">初当り確率 ${oddsOf(saoBasis(r))}</span>
           <span class="sao-setting">推定設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</span>
         </button></li>`; }).join('')}</ul>
-      <p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}${rows.some(r => r.starts != null) ? PSTATION_NOTE : ''}</p>`;
+      <p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}</p>`;
 }
 
 function settingSection(r) {
@@ -150,7 +150,7 @@ function settingSection(r) {
       <div class="sao-table"><table><thead><tr><th scope="col">設定</th><th scope="col">初当り</th><th scope="col">LT突入率</th><th scope="col">出玉率</th><th scope="col">合う割合</th></tr></thead>
       <tbody>${SAO_SPECS.map((s, i) => `<tr><th scope="row">${s.setting}</th><td class="num">1/${s.hit}</td><td class="num">${s.lt.toFixed(1)}%</td><td class="num">${s.payout.toFixed(1)}%</td>
         <td class="num">${fit ? `${(fit.fits[i].weight * 100).toFixed(1)}%` : '—'}</td></tr>`).join('')}</tbody></table></div>
-      <p class="note">${SETTING_NOTE}LT突入率と出玉率は表の値を載せているだけで、推定には使っていません（LTに入った回数が記録に無いため）。${r.starts == null ? '' : PSTATION_NOTE}</p></section>`;
+      <p class="note">${SETTING_NOTE}LT突入率と出玉率は表の値を載せているだけで、推定には使っていません（LTに入った回数が記録に無いため）。</p></section>`;
 }
 
 /** 台ごとの画面：その日の数字・グラフ・推定設定と、日ごとの推移。 */
