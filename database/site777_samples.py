@@ -19,6 +19,7 @@ MAX_BYTES = 12 * 1024 * 1024
 MAX_SAMPLES = 20
 MAX_TOTAL_BYTES = 80 * 1024 * 1024
 ENABLED_SECONDS = 30 * 60
+CLOCK_SLACK = 2.0      # 作った直後の印は、時計の刻みの違いでわずかに未来に見えることがある（2026-12-22、WindowsのCI）
 
 
 class _SensitiveInput(HTMLParser):
@@ -67,7 +68,7 @@ SNAPSHOT_JS = r'''(() => {
 def enabled(data_dir):
     flag = Path(data_dir) / 'site777-samples.enabled'
     try:
-        return flag.is_file() and 0 <= time.time() - flag.stat().st_mtime <= ENABLED_SECONDS
+        return flag.is_file() and -CLOCK_SLACK <= time.time() - flag.stat().st_mtime <= ENABLED_SECONDS
     except OSError:
         return False
 

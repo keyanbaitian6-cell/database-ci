@@ -5,6 +5,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -104,6 +105,12 @@ class DaidataBrowserAndSamplesTest(unittest.TestCase):
             flag.touch()
             os.utime(flag, (1, 1))
             self.assertFalse(daidata_samples.enabled(tmp))
+
+            # 作った直後の印は、時計の刻みの違いでわずかに未来に見えても有効。大きく未来なら無効（2026-12-22、WindowsのCI）
+            for ahead, expected in ((0.02, True), (1, True), (60, False)):
+                with patch.object(daidata_samples.time, 'time', return_value=1_000_000.0):
+                    os.utime(flag, (1_000_000.0 + ahead,) * 2)
+                    self.assertEqual(daidata_samples.enabled(tmp), expected, ahead)
 
             # 読み取り中のページ切替は拒否
             os.utime(flag, None)
