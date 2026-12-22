@@ -194,6 +194,23 @@ class MeruhenSaoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.open_sao()
 
+    def test_axis_numbers_on_the_page_settle_the_net(self):
+        """名掛丁のグラフには縦軸の数字が出る。あれば幅なしで決め、上下が揃わない・線が枠を出るときは今までの計算に戻す。"""
+        def text(*marks):
+            return '最大持玉\n888888\n24,000\nスランプグラフ\n2026/12/22\n' + '\n'.join(marks) + '\n11:00\n総回転\n2490\n過去データ履歴\n99,000\n-99,000'
+        full = text('16,000', '8,000', '0', '-8,000', '-16,000')
+        self.assertEqual(meruhen_sao.axis_top(full), 16000)
+        self.assertIsNone(meruhen_sao.axis_top(text()))
+        self.assertIsNone(meruhen_sao.axis_top(text('16,000', '0', '-8,000')))
+        self.assertIsNone(meruhen_sao.axis_top(None))
+        # 274番（12/22）と同じく、縦軸 16,000 と 18,000 の両方がありえる線。
+        line = [[0, 200.5], [120, 364.0], [200, 283.5], [370, 312.5]]
+        rough = meruhen_sao.net_of(line, 200.5, 8000, 2490, 2386)
+        self.assertLess(rough['low'], rough['high'])
+        exact = meruhen_sao.net_of(line, 200.5, 8000, 2490, 2386, 16000)
+        self.assertEqual((exact['value'], exact['low'], exact['high']), (-9960, -9960, -9960))
+        self.assertEqual(meruhen_sao.net_of([[0, 200.5], [370, 0.5]], 200.5, None, 2490, None, 16000), None)
+
     def test_nakakecho_is_kept_apart_and_goes_back_to_the_first_day(self):
         """ベガス名掛丁（12/21 導入）：新しい日から始めても 12/21 まで取り、それより前は開かない。URLの区分の値は表示中のページのまま。"""
         top = 'https://vegasmobile.pt.teramoba2.com/hl-117/'

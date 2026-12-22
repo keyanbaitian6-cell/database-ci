@@ -3,7 +3,7 @@
 （pachinko.py、決めた末尾の台だけ）にも混ぜない。取り込み窓の表・グラフの取り込みをそのまま使い、この機種だけは全部の台を順に開く。
 
 - ベガス名掛丁も同じ系列のサイトなので、同じ読み取りで店を分けて保存する（2026-12-23 利用者「名掛丁もデータ追加候補にいれて」。
-  名掛丁の実際のページではまだ確かめていない）。URLの区分の値（kind_code）が時間で変わる店なので、一覧を開くボタンは付けず、
+  12/21・12/22 の12台で確認）。名掛丁の台一覧は10列、グラフには縦軸の数字が出るので、その数字で差玉を決める。URLの区分の値（kind_code）が時間で変わる店なので、一覧を開くボタンは付けず、
   利用者がSAOの台一覧を開いてから取り込む。
 - 差玉：グラフの縦軸の上端は 1,000・2,000・4,000…20,000・40,000・60,000…玉のどれか。最大持玉はグラフの上り幅とほぼ同じなので、
   その比で決まる（2026-10〜11月に取り込んだ幸町の4円パチンコのグラフで確認。本当の差玉との照合はまだ）。
@@ -54,14 +54,27 @@ def is_sao(machine) -> bool:
     return bool(re.search(r'(SAO|ソードアートオンライン)ファントム', name))
 
 
-def net_of(points, zero_y, max_hold, games, normal=None):
+def axis_top(text):
+    """グラフの縦軸の上端（玉）。ベガス名掛丁のページには「16,000 … -16,000」と数字が出る（2026-12-23 に画面で確認）。
+    上と下の両方が揃っているときだけ使う。幸町のページには出ないので None。"""
+    part = str(text or '').partition('スランプグラフ')[2].partition('過去データ履歴')[0]
+    marks = {int(line.strip().replace(',', '')) for line in part.splitlines() if re.fullmatch(r'\s*-?\d{1,3}(,\d{3})+\s*', line)}
+    tops = [m for m in marks if m > 0 and -m in marks]
+    return max(tops, default=None)
+
+
+def net_of(points, zero_y, max_hold, games, normal=None, top=None):
     """線と最大持玉から {'value','low','high','method'}（玉）。縦軸が決められなければ None。
-    normal は通常時の回転数（1日分が全部分かるときだけ）。分からなければ総回転数で上限だけを見る。"""
+    normal は通常時の回転数（1日分が全部分かるときだけ）。分からなければ総回転数で上限だけを見る。
+    top は画面に出ている縦軸の上端（axis_top）。線が枠に収まっていれば、それで決める。"""
     ys = [float(zero_y) - float(y) for _, y in points]
     amp, rise = max(abs(y) for y in ys), sao._rise(ys)
     drops = sum(max(0.0, a - b) for a, b in zip(ys, ys[1:]))
     if amp == 0 and games == 0:
         return {'value': 0, 'low': 0, 'high': 0, 'method': METHOD}
+    if top and amp <= HALF + 2:
+        value = int(round(ys[-1] * top / HALF, -1))
+        return {'value': value, 'low': value, 'high': value, 'method': METHOD}
     if type(max_hold) is not int or max_hold < 0 or not games:
         return None
     values = []
@@ -113,7 +126,7 @@ def rack_row(payload, store, day, machine, stamp):
                 max_hold=hold, last_start=last, hit_history=history,
                 normal_starts=normal, normal_hits=len(history) if sound else None,
                 graph=dict(zero_y=float(zero), points=[[round(x * DAY_WIDTH / width, 1), round(y, 1)] for x, y in points]),
-                net=net_of(points, zero, hold, total, normal if first <= HISTORY_LIMIT else None),
+                net=net_of(points, zero, hold, total, normal if first <= HISTORY_LIMIT else None, axis_top(text)),
                 captured_at=stamp, detail_url=payload.get('source_url'))
 
 
