@@ -1,7 +1,7 @@
 // 設定付きパチンコSAO（share_viewer/sao.mjs、2026-12-23）：読み取り・推定設定・画面の文。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {SAO_SPECS, SAO_STORES, parseSao, saoDayHtml, saoDays, saoRackHtml, saoSetting} from '../../share_viewer/sao.mjs';
+import {SAO_SPECS, SAO_STORES, parseSao, saoDayHtml, saoDays, saoRackHtml, saoSection, saoSetting} from '../../share_viewer/sao.mjs';
 
 const store = 'pscube:c740601:20';
 const row = (change = {}) => ({store, day: '2026-12-21', rack: 308, machine: 'eｿｰﾄﾞｱｰﾄ･ｵﾝﾗｲﾝ ﾌｧﾝﾄﾑMJ6', starts: 1421, hits: 68, first_hits: 7,
@@ -66,6 +66,19 @@ test('3店舗別のまとめ：店ごとに「この日」と「これまで」�
   assert.match(s, /aria-pressed="false".*幸町 12\/21の記録なし これまで1日・初当り 1\/203\.0 約\+7,000/);
   assert.equal(n, null);
   assert.match(html, /ベガス名掛丁<\/strong><span class="small">まだ記録がありません/);
+});
+
+test('トップのSAOの欄：3店舗のいちばん新しい日とこれまで。記録が1つも無ければ欄ごと出さない', () => {
+  assert.equal(saoSection(parseSao(doc()), d => d), '');
+  assert.equal(saoSection(null, d => d), '');
+  const sao = parseSao(doc(row(), row({day: '2026-12-22', net: {value: 60280, low: 55420, high: 65140}}), row({day: '2026-12-22', rack: 310, net: {value: 60280, low: 1, high: 2}}),
+    row({store: 'saiwaichou', net: {value: -27780, low: -27780, high: -27780}})));
+  const cards = saoSection(sao, d => d.slice(5)).split('<article').slice(1).map(h => ['<article' + h, h.replace(/^[^>]*>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()]);
+  assert.deepEqual(cards.map(c => c[1]), [
+    'P-STATION 12-22 約+12.1万 2台 初当り1/203.0 これまで2日 約+15.5万 詳細を見る ›',
+    '幸町 12-21 約-27,800 1台 初当り1/203.0 これまで1日 約-27,800 詳細を見る ›',
+    'ベガス名掛丁 — — まだ記録がありません 取り込み待ち']);
+  assert.deepEqual(cards.map(c => / disabled>/.test(c[0])), [false, false, true]);
 });
 
 test('幸町：推定設定は通常時の回転と、その日の全部の初当りで計算する', () => {

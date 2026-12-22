@@ -10,7 +10,7 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 // 書き込むのは🌈だけ（2026-10-11、RAINBOW.md「共有ページから付ける」。スクリプトが database-rainbow-shared.json に足し込む）。
 // 差分読み込み用の日別キャッシュもIndexedDBに保存する。端末に覚える設定は接続先（スクリプトのID）・選んだ店・回っていない台の期間とゲーム数・バラエティ🌈の並べ方・付けた🌈だけで、
 // 利用者自身の閲覧ページ（database-viewer の保存名）とは別の名前を使う。スクリプトのIDはページに書かず、渡すリンクの # の後ろに付ける。
-import {parseSao, saoDayHtml, saoDays, saoRackHtml} from './sao.mjs';
+import {parseSao, saoDayHtml, saoDays, saoRackHtml, saoSection} from './sao.mjs';
 import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
 import {absentDayText, parseAbsentDays, 
@@ -277,7 +277,7 @@ async function updateDocuments(loadingId) {
   state.eventCandidatesStatus = eventCandidatesStatus(eventCandidates);
   // データのない台の数（2026-12-07）。古いスクリプト・読めないときは前に保存した分（無ければ出さない）。
   metadata.pscubeAbsent = parseAbsentDays(doc(pscubeAbsent)) ? doc(pscubeAbsent) : saved.pscubeAbsent ?? null;
-  // 設定付きパチンコSAO（2026-12-23）。読めないときは前に保存した分。無ければ入口を出さない。
+  // 設定付きパチンコSAO（2026-12-23）。読めないときは前に保存した分。無ければSAOの欄を出さない。
   metadata.sao = parseSao(doc(sao)) ? doc(sao) : saved.sao ?? null;
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
@@ -469,13 +469,13 @@ function render() {
       </div>
     </div>
     ${storeComparisonSection(model)}
+    ${saoSection(state.sao, shortDate)}
     <div class="tools">
       <button type="button" class="pill pill-outline tool-btn tool-btn-search" data-search-open>機種・台番を検索</button>
       <button type="button" class="pill pill-outline tool-btn" data-idle-open>バラエティの回っていない台</button>
       ${Object.hasOwn(MERUHEN_STORES, state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-variety-open>バラエティ${RAINBOW}</button>` : ''}
       ${hasSuffixSummary(state.store) ? '<button type="button" class="pill pill-outline tool-btn" data-suffix-open>末尾別データまとめ</button>' : ''}
       ${['nagamachiminami','saiwaichou'].includes(state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-event-history-open>${state.store==='saiwaichou'?'バラエティ履歴':'イベント履歴'}</button>` : ''}
-      ${saoDays(state.sao, state.store).length ? '<button type="button" class="pill pill-outline tool-btn" data-sao-open>SAO</button>' : ''}
       <button type="button" class="pill pill-outline tool-btn" data-year-open>月別・年間の勝率</button>
     </div>
     <section class="stage" aria-label="イベントカレンダー">
@@ -1815,11 +1815,11 @@ function openSummary(first) {
 }
 
 /** 設定付きパチンコSAO（2026-12-23）：日ごとの全台 → 台を押すと、その台の数字・推定設定・日ごとの推移。 */
-function openSao() {
-  const [latest] = saoDays(state.sao, state.store);
+function openSao(store) {
+  const [latest] = saoDays(state.sao, store);
   if (!latest) return;
   openSheet({
-    first: {kind: 'sao', store: state.store, rack: null, day: latest},
+    first: {kind: 'sao', store, rack: null, day: latest},
     body: (view) => (view.rack == null ? saoDayHtml(state.sao, view.store, view.day, dateLabel(view.day), shortDate(view.day))
       : saoRackHtml(state.sao, view.store, view.rack, view.day, dateLabel(view.day), shortDateWeek)),
     onRow: (row, push, view) => {
@@ -2316,7 +2316,7 @@ app.addEventListener('click', (e) => {
   if (target.dataset.idleOpen != null) { openIdle(); return; }
   if (target.dataset.varietyOpen != null) { openVariety(); return; }
   if (target.dataset.suffixOpen != null) { openSuffix(); return; }
-  if (target.dataset.saoOpen != null) { openSao(); return; }
+  if (target.dataset.saoOpen != null) { openSao(target.dataset.saoOpen); return; }
   if (target.dataset.yearOpen != null) { openYear(); return; }
   if (target.dataset.eventHistoryOpen != null) { openEventHistory(); return; }
   if (target.dataset.compareStore) {

@@ -1,6 +1,6 @@
 // 設定付きパチンコ「SAO」（eソードアート・オンライン ファントム、4円）の記録（2026-12-23 利用者の依頼）。
 // PC の database/sao.py が書く sao-records.json を、閲覧用スクリプトの ?file=sao で読む。スロットの集計・候補には混ぜない。
-import {displayMachineName, signed, storeLabel} from './data.mjs';
+import {compactSigned, displayMachineName, signed, storeLabel} from './data.mjs';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
 const count = (n) => n.toLocaleString('en-US');
@@ -133,6 +133,35 @@ export function saoStoresHtml(sao, store, day, dayText) {
       ${today.length ? storeLine(`${esc(dayText)} ${today.length}台`, today) : `<span class="small">${esc(dayText)}の記録なし</span>`}
       ${storeLine(`これまで${days.length}日`, all)}</button>`;
   }).join('')}</div>`;
+}
+
+/**
+ * トップの表示項目（2026-12-23 利用者「共有カレンダーに表示項目をつくってそこで表示させる」）：どの店を選んでいても出し、店ごとの
+ * いちばん新しい日と、これまでを並べる。見た目は「最新営業日の店舗比較」と同じ部品。押すと、その店の台の一覧を開く。
+ */
+export function saoSection(sao, shortDate) {
+  if (!SAO_STORES.some(s => saoDays(sao, s).length)) return '';
+  return `
+    <section class="store-compare sao-section" aria-label="SAO 3店舗">
+      <div class="store-compare-head">
+        <span class="store-compare-title">SAO（設定付きパチンコ）3店舗</span>
+        <span class="store-compare-hint">差玉・押すと台ごとの詳細</span>
+      </div>
+      <div class="store-compare-grid">${SAO_STORES.map((s, i) => {
+    const days = saoDays(sao, s), id = `sao-store-${i}`;
+    const rows = days.length ? sao[s][days[0]] : [], all = days.flatMap(d => sao[s][d]);
+    const sumOf = (list) => { const nets = list.filter(r => r.net); return nets.length ? nets.reduce((a, r) => a + r.net.value, 0) : null; };
+    const total = sumOf(rows), ever = sumOf(all);
+    const meta = days.length ? [`${rows.length}台`, `初当り${oddsOf(basisSum(rows))}`, `これまで${days.length}日`, ever == null ? '' : `約${compactSigned(round100(ever))}`].filter(Boolean) : ['まだ記録がありません'];
+    return `
+        <article class="store-compare-card heat-${total == null ? 'empty' : total > 0 ? 'plus-1' : total < 0 ? 'minus-1' : 'empty'}" data-sao-card="${esc(s)}">
+          <div class="store-compare-top" id="${id}"><span class="store-compare-name">${shop(s, true)}</span><span class="store-compare-day num">${days.length ? esc(shortDate(days[0])) : '—'}</span></div>
+          <div class="store-compare-main num ${total == null ? 'zero' : tone(total)}">${total == null ? '—' : `約${compactSigned(round100(total))}`}</div>
+          <div class="store-compare-meta num">${meta.map(p => `<span>${esc(p)}</span>`).join('')}</div>
+          <button type="button" class="store-compare-cta" data-sao-open="${esc(s)}" aria-describedby="${id}"${days.length ? '' : ' disabled'}>${days.length ? '詳細を見る ›' : '取り込み待ち'}</button>
+        </article>`; }).join('')}
+      </div>
+    </section>`;
 }
 
 /** 日ごとの画面：3店舗別のまとめと、選んだ店のその日の全台。 */

@@ -388,11 +388,13 @@ try {
     await page.locator('#reload').click();
     await page.waitForFunction(() => !document.querySelector('#reload').disabled);
     assert.ok(urls.slice(beforeReload).includes('?u=himawari&check=1&access=1'), '手動更新時は覚えた呼び名で記録する');
-    // SAO：記録のある店にだけ入口が出て、日 → 台 → 前の日と進める。
+    // SAO：どの店を選んでいても、トップの欄に3店舗が並ぶ。店を押して、日 → 台 → 前の日と進める。
     await page.locator('.anchors [data-store="nagamachiminami"]').click();
-    assert.equal(await page.locator('[data-sao-open]').count(), 0, '記録の無い店には出さない');
-    await page.locator('.anchors [data-store="pscube:c740601:20"]').click();
-    await page.locator('[data-sao-open]').click();
+    assert.deepEqual(await page.locator('.sao-section .store-compare-name').allInnerTexts(), ['P-STATION', '幸町', 'ベガス名掛丁']);
+    assert.match(await page.locator('[data-sao-card="saiwaichou"]').innerText(), /約\+26,200[\s\S]*2台/);
+    assert.equal(await page.locator('[data-sao-open="vegasnakakecho"]').isDisabled(), true);
+    assert.ok(await page.locator('.sao-section').evaluate(e => e.scrollWidth <= e.clientWidth && [...e.querySelectorAll('.store-compare-main, .store-compare-meta span, .store-compare-day')].every(x => x.getBoundingClientRect().right <= x.closest('article').getBoundingClientRect().right)), `SAOの欄がはみ出す（${width}px）`);
+    await page.locator('[data-sao-open="pscube:c740601:20"]').click();
     assert.equal(await page.locator('.sao-rack').count(), 4);
     assert.match(await page.locator('.sheet').innerText(), /ソードアート・オンライン ファントム[\s\S]*約\+136,300[\s\S]*308番[\s\S]*約\+34,100[\s\S]*推定設定/);
     assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `SAOの日の画面が横にはみ出す（${width}px）`);

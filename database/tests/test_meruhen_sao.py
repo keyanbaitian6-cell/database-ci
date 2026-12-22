@@ -194,23 +194,23 @@ class MeruhenSaoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.open_sao()
 
-    def test_nakakecho_is_kept_apart_and_starts_from_the_first_day_taken(self):
-        """ベガス名掛丁：入った日が分からないので、最初に取り込んだ日より前の一覧は開かない。URLの区分の値は表示中のページのまま。"""
+    def test_nakakecho_is_kept_apart_and_goes_back_to_the_first_day(self):
+        """ベガス名掛丁（12/21 導入）：新しい日から始めても 12/21 まで取り、それより前は開かない。URLの区分の値は表示中のページのまま。"""
         top = 'https://vegasmobile.pt.teramoba2.com/hl-117/'
         def moved(payload):
             text = json.dumps(payload, ensure_ascii=False).replace(SITE, top).replace('kind_code=4', 'kind_code=K')
             return dict(json.loads(text), store=sao.NAKAKECHO, kind_code='K')
         one = (('51', '9', '1/300.0', '2700'),)
-        self.assertEqual(sao.missing_days(self.data, sao.NAKAKECHO, ['2026-12-21']), [])
+        self.assertEqual(sao.missing_days(self.data, sao.NAKAKECHO, ['2026-12-20', '2026-12-21']), ['2026-12-21'])
         meruhen_sao.save_list(list_payload('2026-12-21', one), self.data)          # 幸町の記録があっても混ざらない
-        text, url = meruhen_sao.save_list(moved(list_payload('2026-12-21', one)), self.data)
+        text, url = meruhen_sao.save_list(moved(list_payload('2026-12-22', one)), self.data)
         self.assertIn('台一覧1台', text)
         self.assertEqual([url.startswith(top), parse_qs(urlparse(url).query)['kind_code']], [True, ['K']])
         self.assertTrue(browser_import.is_allowed_url(url))
-        text, url = meruhen_sao.save_rack(moved(rack_payload(51, '2026-12-21')), self.data)
-        self.assertEqual([url.startswith(top + 'standlist_pachi'), parse_qs(urlparse(url).query)['target_date']], [True, ['2026-12-22']])
-        meruhen_sao.save_list(moved(list_payload('2026-12-22', one)), self.data)
         text, url = meruhen_sao.save_rack(moved(rack_payload(51, '2026-12-22')), self.data)
+        self.assertEqual([url.startswith(top + 'standlist_pachi'), parse_qs(urlparse(url).query)['target_date']], [True, ['2026-12-21']])
+        meruhen_sao.save_list(moved(list_payload('2026-12-21', one)), self.data)
+        text, url = meruhen_sao.save_rack(moved(rack_payload(51, '2026-12-21')), self.data)
         self.assertTrue(meruhen_sao.finished(text, url))
         records = json.loads((self.data / sao.EXPORT_NAME).read_text(encoding='utf-8'))['records']
         self.assertEqual(sorted((r['store'], r['day']) for r in records),

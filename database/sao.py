@@ -24,10 +24,10 @@ METHOD = 'sao-graph-v1'
 PSTATION = 'pscube:c740601:20'
 # 店の鍵（共有カレンダーと同じ）と、記録を始める日（この機種が入った日。P-STATION の 12/21 導入は利用者の確認、2026-12-23。
 # 幸町は、利用者が 12/21 の台一覧を開いて示した日から。それより前の日も、台一覧を開いて取り込めば保存できる）。
+# ベガス名掛丁は利用者「名掛丁もデータ追加候補にいれて」「名掛丁に入ったのは12/21です」（2026-12-23）。
 SAIWAICHOU = 'saiwaichou'
-FIRST_DAY = {PSTATION: '2026-12-21', SAIWAICHOU: '2026-12-21'}
-# ベガス名掛丁（2026-12-23 利用者「名掛丁もデータ追加候補にいれて」）は入った日が分からないので、最初に取り込んだ日から数える。
 NAKAKECHO = 'vegasnakakecho'
+FIRST_DAY = {PSTATION: '2026-12-21', SAIWAICHOU: '2026-12-21', NAKAKECHO: '2026-12-21'}
 KEPT_DAYS = 7           # メルヘンのサイトでさかのぼって開ける日数（取り込み窓の日付の一覧と同じ）
 NUMBERS = ('starts', 'hits', 'first_hits', 'chain_hits', 'max_hold', 'last_start')
 FINAL_AT = timedelta(hours=23, minutes=30)
@@ -218,13 +218,11 @@ class SaoStore:
                         (row['store'], row['day'], int(row['rack']), json.dumps(row, ensure_ascii=False)))
 
     def missing_days(self, store, days):
-        """[days] のうち、まだ取り終えていない日（記録が無い・確定前・グラフの無い台がある）。古い順。
-        入った日の分からない店は、いちばん古い記録の日から（入る前の日の空の一覧を開かない）。"""
+        """[days] のうち、まだ取り終えていない日（記録が無い・確定前・グラフの無い台がある）。古い順。"""
         by_day = {}
         for r in self.rows(store):
             by_day.setdefault(r['day'], []).append(r)
-        first = FIRST_DAY.get(store) or min(by_day, default=None)
-        return [d for d in sorted(days) if first is not None and d >= first
+        return [d for d in sorted(days) if d >= FIRST_DAY.get(store, '')
                 and not (by_day.get(d) and all(is_complete(r) for r in by_day[d]))]
 
 
@@ -337,7 +335,7 @@ def find(data_dir, store, day, rack):
 def missing_days(data_dir, store, days):
     path = Path(data_dir) / DB_NAME
     if not path.is_file():
-        return [d for d in sorted(days) if store in FIRST_DAY and d >= FIRST_DAY[store]]
+        return [d for d in sorted(days) if d >= FIRST_DAY.get(store, '')]
     db = SaoStore(path)
     try:
         return db.missing_days(store, days)
