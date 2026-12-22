@@ -261,6 +261,28 @@ class DaidataRandomCapture(PscubeRandomCapture):
     LOW, HIGH = 3, 5
 
 
+# 広告の配信元（2026-12-23 利用者「ひらくとすぐ広告でてくるけど、これをブロックすることって可能？」）。
+# 自動取り込みがOFFの間（窓を開いた直後・止まったあと）も、ここだけは読み込まない。ONの間は今までどおり、
+# 取り込みに要る対象店のページ以外を全部止める。2026-12-23 に一覧ページを1回開いて見えた通信先から作った。
+# 表の並べ替え（jsdelivr・jquery）・字体・アクセス解析・台データオンライン自身は止めない。
+AD_HOSTS = (
+    'doubleclick.net', 'googlesyndication.com', 'adtrafficquality.google', 'amazon-adsystem.com',
+    'flux-cdn.com', 'flux.jp', 'geniee.jp', 'genieesspv.jp', 'gsspcln.jp', 'gssprt.jp', 'gsspat.jp', 'glssp.net',
+    'sp-gn.com', 'yads.c.yimg.jp', 'adnxs.com', 'criteo.com', 'criteo.net', 'creativecdn.com', 'rlcdn.com',
+    'ladsp.com', 'ad-stir.com', 'adstirservice.com', 'id5-sync.com', 'fastclick.net', 'impact-ad.jp', 'adingo.jp',
+    'im-apps.net', 'lmadps.jp', 'uncn.jp', 'inmobi.com', 'appier.net', 'ademon.net',
+)
+
+
+def is_ad(raw) -> bool:
+    """広告の配信元への通信か。ホスト名だけで見る（URLの中の広告らしい文字では決めない）。"""
+    try:
+        host = (urlsplit(str(raw or '')).hostname or '').rstrip('.')
+    except ValueError:
+        return False
+    return any(host == name or host.endswith('.' + name) for name in AD_HOSTS)
+
+
 class Session(Bridge):
     def __init__(self, data_dir, log, *, now=None, store_factory=None, window_id=None):
         super().__init__(log)
@@ -735,8 +757,9 @@ class Session(Bridge):
 
     def _document_allowed(self, raw) -> bool:
         with self._state_lock:
-            if not (self._enabled or self._blocked_navigation):
-                return True
+            protected = self._enabled or self._blocked_navigation
+        if not protected:
+            return not is_ad(raw)   # 自動取り込みの前後も、広告だけは読み込まない（2026-12-23）
         if self._allowed_while_auto(raw):
             return True
         u = urlsplit(str(raw or ''))

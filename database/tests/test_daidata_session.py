@@ -163,6 +163,28 @@ class DaidataSessionTest(unittest.TestCase):
             self.assertFalse(session.state()['enabled'])
             self.assertIn('利用規約', session.state()['status'])
 
+    def test_ads_are_not_loaded_even_before_auto_starts(self):
+        # 2026-12-23 利用者：窓を開くとすぐ広告が出る。自動取り込みがOFFの間は何も止めていなかった。
+        ads = ('https://securepubads.g.doubleclick.net/tag/js/gpt.js',
+               'https://7ff5.safeframe.googlesyndication.com/safeframe/1-0-46/html/container.html',
+               'https://flux-cdn.com/client/1000432/daidatagoraggio_01833.min.js',
+               'https://cpt.geniee.jp/hb/v1/204548/31/wrapper.min.js', 'https://YADS.c.yimg.jp/js/yads-async.js')
+        keep = ('https://daidata.goraggio.com/101200/list?ps=S', 'https://daidata.goraggio.com/101200/accept',
+                'https://daidata.goraggio.com/build/assets/init-DxyesOjG.js', GRAPH_A_D1,
+                'https://code.jquery.com/jquery-3.7.1.min.js', 'https://fonts.googleapis.com/css?family=Tinos',
+                'https://cdn.jsdelivr.net/npm/tablesorter@2.32.0/dist/js/jquery.tablesorter.min.js',
+                'https://notcriteo.com/a.js', 'https://daidata.goraggio.com/x?u=https://doubleclick.net/', '', None)
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            self.assertFalse(session.state()['enabled'])
+            self.assertEqual([u for u in ads if session._document_allowed(u)], [])
+            self.assertEqual([u for u in keep if not session._document_allowed(u)], [])
+            session.configure(True, '2026-12-21', None, 'top', False)
+            self.assertEqual([u for u in ads if session._document_allowed(u)], [])
+            session.pause('テスト', 'user_stop')
+            self.assertEqual([u for u in ads if session._document_allowed(u)], [])
+            self.assertEqual([u for u in keep if not session._document_allowed(u)], [])
+
     def test_auto_allows_only_capture_pages(self):
         # 2026-12-22 点検：当日の空の hist_num で止まる／トップへの転送を通して、カードの無い画面で無言のまま止まる。
         top = 'https://daidata.goraggio.com/101200'
