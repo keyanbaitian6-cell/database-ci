@@ -77,6 +77,15 @@ test('データのない台の数（?file=pscube-absent）：2本とも同じフ
   }
 });
 
+test('SAOの記録（?file=sao）：閲覧専用だけが返し、無ければ空の一覧。何も書かない', async () => {
+  const doc = JSON.stringify({format: 'database-sao', version: 1, records: [{store: 'pscube:c740601:20', day: '2026-12-21', rack: 308}]});
+  const source = await load('viewer_drive_script_readonly.gs');
+  const shared = drive(source, [['sao-records.json', doc]]);
+  assert.equal(shared.get({file: 'sao'}), doc);
+  assert.deepEqual(shared.writes, []);
+  assert.deepEqual(JSON.parse(drive(source).get({file: 'sao'})), {format: 'database-sao', version: 1, records: []});
+});
+
 test('イベントの書き込み（POST）は断り、Googleドライブに何も書かない', async () => {
   const shared = drive(await load('viewer_drive_script_readonly.gs'));
   const result = shared.post({file: 'events', events: [{store: 'nagamachiminami', day: '2026-10-20', name: '周年', updated_at: '2026-10-09T03:00:00Z'}]});

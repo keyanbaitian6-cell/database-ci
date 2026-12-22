@@ -10,6 +10,7 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 // 書き込むのは🌈だけ（2026-10-11、RAINBOW.md「共有ページから付ける」。スクリプトが database-rainbow-shared.json に足し込む）。
 // 差分読み込み用の日別キャッシュもIndexedDBに保存する。端末に覚える設定は接続先（スクリプトのID）・選んだ店・回っていない台の期間とゲーム数・バラエティ🌈の並べ方・付けた🌈だけで、
 // 利用者自身の閲覧ページ（database-viewer の保存名）とは別の名前を使う。スクリプトのIDはページに書かず、渡すリンクの # の後ろに付ける。
+import {parseSao, saoDayHtml, saoDays, saoRackHtml} from './sao.mjs';
 import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
 import {absentDayText, parseAbsentDays, 
@@ -241,8 +242,8 @@ async function load() {
 
 async function updateDocuments(loadingId) {
   const base = `https://script.google.com/macros/s/${loadingId}/exec`;
-  const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates, pscubeAbsent] = await Promise.allSettled(
-    [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates', '?file=pscube-absent']
+  const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates, pscubeAbsent, sao] = await Promise.allSettled(
+    [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates', '?file=pscube-absent', '?file=sao']
       .map((q, i) => i < 2 ? fetchViewerDocument(base + q, i === 0 ? 'meruhen' : 'pscube', getJson) : getJson(base + q)));
   const doc = (r) => (r.status === 'fulfilled' && r.value && !r.value.error ? r.value : null);
   const m = doc(meruhen), p = doc(pscube);
@@ -276,6 +277,8 @@ async function updateDocuments(loadingId) {
   state.eventCandidatesStatus = eventCandidatesStatus(eventCandidates);
   // データのない台の数（2026-12-07）。古いスクリプト・読めないときは前に保存した分（無ければ出さない）。
   metadata.pscubeAbsent = parseAbsentDays(doc(pscubeAbsent)) ? doc(pscubeAbsent) : saved.pscubeAbsent ?? null;
+  // 設定付きパチンコSAO（2026-12-23）。読めないときは前に保存した分。無ければ入口を出さない。
+  metadata.sao = parseSao(doc(sao)) ? doc(sao) : saved.sao ?? null;
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
   for(const [site,value] of [['meruhen',m],['pscube',p]]) if(value) metadata.health[site]={
@@ -309,6 +312,7 @@ function showDocuments(m, p, metadata = {}) {
   state.eventHistory = null;
   state.eventCandidates = parseEventCandidates(metadata.eventCandidates);
   state.pscubeAbsent = parseAbsentDays(metadata.pscubeAbsent);
+  state.sao = parseSao(metadata.sao);
   state.historyDocument = metadata.eventHistory??null;
   try {
     if (metadata.eventHistory) state.eventHistory = parsePrivateHistory(mergeHistoryCells(metadata.eventHistory,localHistoryEdits(),{strict:false}));
@@ -471,6 +475,7 @@ function render() {
       ${Object.hasOwn(MERUHEN_STORES, state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-variety-open>バラエティ${RAINBOW}</button>` : ''}
       ${hasSuffixSummary(state.store) ? '<button type="button" class="pill pill-outline tool-btn" data-suffix-open>末尾別データまとめ</button>' : ''}
       ${['nagamachiminami','saiwaichou'].includes(state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-event-history-open>${state.store==='saiwaichou'?'バラエティ履歴':'イベント履歴'}</button>` : ''}
+      ${saoDays(state.sao, state.store).length ? '<button type="button" class="pill pill-outline tool-btn" data-sao-open>SAO</button>' : ''}
       <button type="button" class="pill pill-outline tool-btn" data-year-open>月別・年間の勝率</button>
     </div>
     <section class="stage" aria-label="イベントカレンダー">
@@ -771,6 +776,7 @@ function daysOfView(view) {
     return storeDays(byDay, r.store).filter(d => has(r.store, d, x => sameMachineName(x.machine, r.machine) && x.rack === r.rack));
   }
   if (view.kind === 'summary') return summaryDays(state.store);
+  if (view.kind === 'sao') return saoDays(state.sao, state.store, view.rack);
   if (view.kind === 'birthday') return [view.day];
   const all = storeDays(byDay, state.store);
   if (view.kind === 'historyMachine') return all.filter(d => has(state.store, d, x => x.machine === view.machine));
@@ -814,6 +820,7 @@ function titleOfView(view) {
   if (view.kind === 'rack') return `${view.rack.rack}番台${view.rack.rainbow ? ` ${RAINBOW}` : ''}`;
   if (view.kind === 'machine' || view.kind === 'historyMachine' || view.kind === 'searchMachine' || view.kind === 'searchMachineDay') return displayMachineName(view.machine);
   if (view.kind === 'search') return '機種・台番を検索';
+  if (view.kind === 'sao') return view.rack == null ? 'SAO' : `SAO ${view.rack}番台`;
   if (view.kind === 'searchRack') return `${view.rack}番台の推移`;
   if (view.kind === 'allRacks') return '全機種の台一覧';
   if (view.kind === 'idle') return 'バラエティの回っていない台';
@@ -1807,6 +1814,21 @@ function openSummary(first) {
   });
 }
 
+/** 設定付きパチンコSAO（2026-12-23）：日ごとの全台 → 台を押すと、その台の数字・推定設定・日ごとの推移。 */
+function openSao() {
+  const [latest] = saoDays(state.sao, state.store);
+  if (!latest) return;
+  openSheet({
+    first: {kind: 'sao', rack: null, day: latest},
+    body: (view) => (view.rack == null ? saoDayHtml(state.sao, state.store, view.day, dateLabel(view.day))
+      : saoRackHtml(state.sao, state.store, view.rack, view.day, dateLabel(view.day), shortDateWeek)),
+    onRow: (row, push, view) => {
+      if (row.dataset.saoRack) push({kind: 'sao', rack: Number(row.dataset.saoRack), day: view.day});
+      else if (row.dataset.saoDay && row.dataset.saoDay !== view.day) push({...view, day: row.dataset.saoDay, scroll: 0});
+    },
+  });
+}
+
 /** 台もHTMLの集計も無い日の、キャラ誕生日だけのシート。 */
 function openBirthdays(first) {
   if (!characterBirthdaysOn(state.birthdays, first).length) return;
@@ -2277,7 +2299,7 @@ function openSearch() {
 }
 
 app.addEventListener('click', (e) => {
-  const target = e.target.closest('[data-open], [data-summary-open], [data-birthday-open], [data-event-open], [data-store], [data-compare-store], [data-month], [data-search-open], [data-idle-open], [data-variety-open], [data-suffix-open], [data-year-open], [data-event-history-open]');
+  const target = e.target.closest('[data-open], [data-summary-open], [data-birthday-open], [data-event-open], [data-store], [data-compare-store], [data-month], [data-search-open], [data-idle-open], [data-variety-open], [data-suffix-open], [data-sao-open], [data-year-open], [data-event-history-open]');
   if (!target || !state.model) return;
   if (target.dataset.open) { openDay(target.dataset.open); return; }
   if (target.dataset.summaryOpen) { openSummary(target.dataset.summaryOpen); return; }
@@ -2287,6 +2309,7 @@ app.addEventListener('click', (e) => {
   if (target.dataset.idleOpen != null) { openIdle(); return; }
   if (target.dataset.varietyOpen != null) { openVariety(); return; }
   if (target.dataset.suffixOpen != null) { openSuffix(); return; }
+  if (target.dataset.saoOpen != null) { openSao(); return; }
   if (target.dataset.yearOpen != null) { openYear(); return; }
   if (target.dataset.eventHistoryOpen != null) { openEventHistory(); return; }
   if (target.dataset.compareStore) {

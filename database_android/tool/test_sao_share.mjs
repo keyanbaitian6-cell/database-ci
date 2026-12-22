@@ -1,0 +1,58 @@
+// 設定付きパチンコSAO（share_viewer/sao.mjs、2026-12-23）：読み取り・推定設定・画面の文。
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {SAO_SPECS, parseSao, saoDayHtml, saoDays, saoRackHtml, saoSetting} from '../../share_viewer/sao.mjs';
+
+const store = 'pscube:c740601:20';
+const row = (change = {}) => ({store, day: '2026-12-21', rack: 308, machine: 'eｿｰﾄﾞｱｰﾄ･ｵﾝﾗｲﾝ ﾌｧﾝﾄﾑMJ6', starts: 1421, hits: 68, first_hits: 7,
+  chain_hits: 61, max_hold: 47770, last_start: 46, final: true, net: {value: 34080, low: 28980, high: 39170},
+  graph: {zero_y: 190, points: [[0, 190], [100, 210], [200, 60]]}, ...change});
+const doc = (...records) => ({format: 'database-sao', version: 1, updated_at: 'x', records});
+
+test('設定差の表は、利用者から受け取った値のまま', () => {
+  assert.deepEqual(SAO_SPECS.map(s => [s.setting, s.hit, s.lt, s.payout]), [['1', 229, 50, 97.5], ['2', 225, 50.8, 100.1],
+    ['4', 219, 52.2, 107.2], ['5', 208, 54.4, 114.9], ['6', 189, 57.5, 133.3]]);
+});
+
+test('推定設定：初当り確率が表に近い設定から並ぶ。1日分では絞り込めないと添える', () => {
+  assert.equal(saoSetting(18900, 100).pair[0], '6');
+  assert.equal(saoSetting(18320, 80).pair[0], '1');
+  assert.equal(saoSetting(19700, 90).pair[0], '4');
+  const day = saoSetting(1421, 7);                       // 12/21 の308番（1/203.0）
+  assert.ok(Math.abs(day.fits.reduce((a, f) => a + f.weight, 0) - 1) < 1e-9);
+  assert.ok(day.topTwo < .5);
+  assert.equal(day.caution, '候補外も大きい');
+  assert.equal(saoSetting(300, 2).caution, '少数回転・参考');
+  // 独立した計算（二項分布の確率をそのまま掛ける）と同じ割合。
+  const direct = SAO_SPECS.map(({hit}) => (1 / hit) ** 7 * (1 - 1 / hit) ** 1414), total = direct.reduce((a, b) => a + b);
+  day.fits.forEach((f, i) => assert.ok(Math.abs(f.weight - direct[i] / total) < 1e-9));
+  for (const bad of [[0, 0], [100, null], [null, 1], [5, 6], [88888888, 888]]) assert.equal(saoSetting(...bad), null);
+});
+
+test('読み取り：形の違う応答は使わず、おかしい行だけ捨てる', () => {
+  for (const bad of [null, {error: '指定できないファイルです。'}, {...doc(), version: 2}, {format: 'x', version: 1, records: []}]) assert.equal(parseSao(bad), null);
+  const sao = parseSao(doc(row({rack: 322}), row(), row({day: '2026-12-22'}), row({day: 'x'}), row({rack: 'a'}),
+    row({rack: 310, day: '2026-12-22', graph: {zero_y: 1, points: 'x'}, net: {value: 'x'}})));
+  assert.deepEqual(sao[store]['2026-12-21'].map(r => r.rack), [308, 322]);
+  assert.deepEqual(saoDays(sao, store), ['2026-12-22', '2026-12-21']);
+  assert.deepEqual(saoDays(sao, store, 322), ['2026-12-21']);
+  assert.deepEqual(saoDays(sao, 'saiwaichou'), []);
+  const broken = sao[store]['2026-12-22'].find(r => r.rack === 310);
+  assert.deepEqual([broken.graph, broken.net], [null, null]);
+});
+
+test('画面：差玉は約と幅を出し、文字はHTMLとして解釈しない', () => {
+  const sao = parseSao(doc(row({machine: '<b>SAO'}), row({rack: 310, net: null, first_hits: undefined, graph: null})));
+  const day = saoDayHtml(sao, store, '2026-12-21', '12月21日');
+  assert.match(day, /約\+34,100/);
+  assert.match(day, /\+29,000〜\+39,200/);
+  assert.match(day, /合計差玉（1\/2台）/);
+  assert.match(day, /グラフなし/);
+  assert.match(day, /推定設定 <strong>—/);
+  assert.ok(!day.includes('<b>'));
+  const rack = saoRackHtml(sao, store, 308, '2026-12-21', '12月21日', d => d);
+  assert.match(rack, /1\/203\.0/);
+  assert.match(rack, /候補外も大きい/);
+  assert.match(rack, /LT突入率と出玉率は表の値を載せているだけ/);
+  assert.equal((rack.match(/<tr><th scope="row">/g) ?? []).length, 5);
+});

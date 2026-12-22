@@ -165,6 +165,7 @@ def run(data_dir, start_url=START_URL, window_id=None):
                 + (root / 'daidata_capture.js').read_text(encoding='utf-8')
                 + '\n;window.__daidataLayout=' + json.dumps(session._layout()) + ';\n'
                 + (root / 'daidata_overlay.js').read_text(encoding='utf-8')
+                + '\n;' + (root / 'daidata_sao_card.js').read_text(encoding='utf-8')
             )
         except Exception:
             session.pause('取り込みカードを表示できませんでした。窓を開き直してください。', 'overlay_failed')
@@ -200,8 +201,24 @@ def run(data_dir, start_url=START_URL, window_id=None):
             except Exception as error:  # noqa: BLE001
                 log.write('backup_handed_over_failed', error=type(error).__name__)
 
+    def capture_sao():
+        from daidata_sao import page_reader
+        return session._run_sao(page_reader(window, lambda url: reload_page(window, url), closed), closed.is_set)
+
     def watch_finished():
+        sao_after_slots = False
         while not closed.wait(0.5):
+            try:
+                # スロットが最後まで終わったら、窓を閉じる前に SAO（4円パチンコ1機種）も続けて取る（2026-12-23 利用者の決定）。
+                if session._completed and not sao_after_slots and not session._work_lock.locked():
+                    sao_after_slots = True
+                    text = capture_sao()
+                    if text:
+                        session._completed = f'{session._completed} {text}'
+                elif session._sao_due():
+                    capture_sao()
+            except Exception as error:  # noqa: BLE001 - SAOの失敗でスロットの完了を止めない
+                log.write('sao_failed', error=type(error).__name__)
             try:
                 if close_when_finished(session, window, data_dir, window_id):
                     log.write('closed_when_finished')

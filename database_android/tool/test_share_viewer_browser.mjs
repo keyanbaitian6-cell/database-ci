@@ -91,6 +91,10 @@ const id = 'AKfycbTEST' + 'x'.repeat(40);
 responses.rainbow = {marks:[]};
 responses['event-history'] = {format:'database-event-history',version:1,base:{version:2,store:'nagamachiminami',symbols:['😀'],weeks:[]}};
 responses['event-candidates'] = {error: '指定できないファイルです。'};
+// 設定付きパチンコSAO（2026-12-23）：P-STATIONの2日・4台。長町南には無いので入口も出ない。
+responses.sao = {format: 'database-sao', version: 1, records: [prev, d2].flatMap(day => [308, 310, 321, 322].map((rack, i) => ({
+  store: 'pscube:c740601:20', day, rack, machine: 'eｿｰﾄﾞｱｰﾄ･ｵﾝﾗｲﾝ ﾌｧﾝﾄﾑMJ6', starts: 1421 + i, hits: 68, first_hits: 7, chain_hits: 61, max_hold: 47770,
+  last_start: 46, final: true, net: {value: 34080, low: 28980, high: 39170}, graph: {zero_y: 190, points: [[0, 190], [120, 230], [340, 60]]}})))};
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox']});
 try {
   for (const width of [320, 393, 1280]) {
@@ -123,7 +127,7 @@ try {
     assert.deepEqual(urls.slice().sort(), [
       '?file=event-candidates', '?file=event-history', '?file=events', '?file=pscube&check=1',
       '?file=pscube-absent',
-      '?file=pscube-events', '?file=rainbow', '?u=himawari&check=1&access=1',
+      '?file=pscube-events', '?file=rainbow', '?file=sao', '?u=himawari&check=1&access=1',
     ], '呼び名は最初の読み込みにだけ付ける');
     assert.equal(await page.locator('[data-event-candidates]').count(), 0, '旧GASでは注目候補を表示しない');
     assert.equal(await page.getByText('指定できないファイルです。', {exact: false}).count(), 0, '旧GASのエラーを表示しない');
@@ -381,6 +385,24 @@ try {
     await page.locator('#reload').click();
     await page.waitForFunction(() => !document.querySelector('#reload').disabled);
     assert.ok(urls.slice(beforeReload).includes('?u=himawari&check=1&access=1'), '手動更新時は覚えた呼び名で記録する');
+    // SAO：記録のある店にだけ入口が出て、日 → 台 → 前の日と進める。
+    await page.locator('.anchors [data-store="nagamachiminami"]').click();
+    assert.equal(await page.locator('[data-sao-open]').count(), 0, '記録の無い店には出さない');
+    await page.locator('.anchors [data-store="pscube:c740601:20"]').click();
+    await page.locator('[data-sao-open]').click();
+    assert.equal(await page.locator('.sao-rack').count(), 4);
+    assert.match(await page.locator('.sheet').innerText(), /ソードアート・オンライン ファントム[\s\S]*約\+136,300[\s\S]*308番[\s\S]*約\+34,100[\s\S]*推定設定/);
+    assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `SAOの日の画面が横にはみ出す（${width}px）`);
+    await page.locator('[data-sao-rack="321"]').click();
+    assert.equal(await page.locator('#sheet-title').innerText(), '321番台');
+    assert.equal(await page.locator('.sao-table tbody tr').count(), 5);
+    assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `SAOの台の画面が横にはみ出す（${width}px）`);
+    await page.getByRole('combobox', {name: '表示する日付'}).selectOption(prev);
+    assert.equal(await page.locator('.sao-day.current').getAttribute('data-sao-day'), prev);
+    await page.getByRole('button', {name: '‹ 戻る'}).click();
+    assert.equal(await page.locator('.sao-rack').count(), 4);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.sheet', {state: 'detached'});
     assert.deepEqual([...new Set(methods)], ['GET'], '読むだけ（POSTしない）');
     assert.deepEqual(errors, []);
     if (process.env.SHARE_WEB_ROOT || process.env.SHARE_PUBLIC_URL) {
@@ -389,7 +411,7 @@ try {
       assert.ok(names.every(Boolean), `版の付いていない読み込み：${modules}`);
       assert.deepEqual(names.map(n => n[1]).sort(), [
         'app.mjs', 'capture_health.mjs', 'daily_learning.mjs', 'data.mjs', 'event_candidates.mjs',
-        'event_history.mjs', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'viewer_parts.mjs',
+        'event_history.mjs', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'sao.mjs', 'viewer_parts.mjs',
       ]);
       assert.equal(new Set(names.map(n => n[2])).size, 1);
     }

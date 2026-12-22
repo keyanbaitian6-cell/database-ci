@@ -340,6 +340,9 @@ class Session(Bridge):
         self._resume_serial = 0
         self._resume_reload_epoch = None
         self._own_saves = 0
+        self._sao_wanted = False   # SAO（4円パチンコ、daidata_sao.py）のボタンが押された
+        self._sao_busy = False
+        self._sao_status = '確定した日のうち、まだ取っていない日を取り込みます（1日1ページ）。'
         self._hidden_since = None
         self._hidden_next_remind = None
         self._hidden_reminded = False
@@ -561,6 +564,37 @@ class Session(Bridge):
                 'unfinished_from': self._unfinished_from(),
                 'today_ok': self._today_ok,
             }
+
+    # ---- 設定付きパチンコSAO（daidata_sao.py、2026-12-23）。スロットの取り込みとは別に、見張りのスレッドで動く。
+    def sao_state(self):
+        return {'busy': self._sao_wanted or self._sao_busy, 'status': self._sao_status}
+
+    def start_sao(self):
+        if self._capturing():
+            self._sao_status = 'スロットの自動取り込み中です。終わったあとに、続けてSAOも取り込みます。'
+        elif not self._sao_busy:
+            self._sao_wanted = True
+            self._sao_status = 'SAOを取り込んでいます…'
+        return self.sao_state()
+
+    def _sao_due(self):
+        return self._sao_wanted and not self._sao_busy and not self._capturing()
+
+    def _run_sao(self, open_page, cancelled=lambda: False, **options):
+        """SAOの、確定した（23:30を過ぎた）営業日のうちまだの日を取り込む。結果の一言（取る日が無ければ None）。"""
+        import daidata_sao
+        self._sao_wanted, self._sao_busy = False, True
+        self._sao_status = 'SAOを取り込んでいます…'
+        text = None
+        try:
+            first = self._unfinished_from()
+            days = [d for d in recent_business_days(self._now(), count=daidata_sao.DAYS) if d < first]
+            text = daidata_sao.collect(open_page, self._folder, days, self._log, now=self._now,
+                                       known={d: int(h) for d, h in self._day_hist.items()}, cancelled=cancelled, **options)
+            return text
+        finally:
+            self._sao_status = text or 'SAOは、確定した日まで取り込み済みです。'
+            self._sao_busy = False
 
     def _save_run(self, stopped=None, completed=False, remaining=None, locked=False):
         if not locked:

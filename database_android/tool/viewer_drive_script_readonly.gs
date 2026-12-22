@@ -76,6 +76,12 @@ function doGet(e) {
     return respond(file && file.getSize() <= 256 * 1024 ? file.getBlob().getDataAsString('UTF-8')
       : JSON.stringify({format: 'pscube-absent-days', version: 1, days: []}));
   }
+  // 設定付きパチンコSAOの記録（PCの database/sao.py が書く、2026-12-23）。共有カレンダーの「SAO」だけが読む。無ければ空。
+  if (key === 'sao') {
+    const file = latestFile('sao-records.json');
+    return respond(file && file.getSize() <= 16 * 1024 * 1024 ? file.getBlob().getDataAsString('UTF-8')
+      : JSON.stringify({format: 'database-sao', version: 1, records: []}));
+  }
   if (key === '' && !(e && e.parameter && (e.parameter.parts || e.parameter.check))) logAccess(e && e.parameter && e.parameter.u);
   // 週の構成はPCが作り、共有で編集した記号を重ねて返す。
   if (key === 'event-history') {

@@ -901,6 +901,30 @@
   .rack-trend-fill { position: absolute; top: 0; bottom: 0; }
   .rack-trend-fill.plus { left: 50%; background: #0071e3; border-radius: 0 9999px 9999px 0; }
   .rack-trend-fill.minus { right: 50%; background: #d45510; border-radius: 9999px 0 0 9999px; }
+  /* 設定付きパチンコSAO（2026-12-23） */
+  .sao-racks { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .sheet .sao-rack {
+    display: flex; flex-direction: column; gap: 4px; width: 100%; height: 100%; padding: 10px; text-align: left; font: inherit; color: inherit;
+    background: #fff; border: 1px solid #dde3ec; border-radius: 14px; cursor: pointer;
+  }
+  .sao-rack:focus-visible, .sao-day:focus-visible { outline: 2px solid var(--color-pricing-blue); outline-offset: 2px; }
+  .sao-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 6px; }
+  .sao-rack .value, .sao-day .value { font-weight: 700; }
+  .sheet .sao-rack .small, .sheet .sao-day .small, .sao-pair .small { font-size: 12px; line-height: 16px; color: var(--color-slate); }
+  .sao-graph { display: block; width: 100%; height: auto; margin: 4px 0; background: #fafbfd; border-radius: 8px; }
+  .sao-zero { stroke: #94a3b8; stroke-width: 1; }
+  .sao-line { fill: none; stroke: #d42a2a; stroke-width: 2.5; stroke-linejoin: round; }
+  .sao-setting { font-size: 13px; } .sao-setting strong { font-size: 16px; } .sao-setting .small { display: block; } .sao-pair .small { margin-left: 6px; }
+  .sao-fit { margin-top: 22px; } .sao-fit h3 { margin: 0 0 6px; }
+  .sao-pair { margin: 0; font-size: 16px; } .sao-pair strong { font-size: 24px; }
+  .sao-table { overflow-x: auto; margin-top: 8px; }
+  .sao-table table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: center; }
+  .sao-table th, .sao-table td { padding: 7px 4px; border-bottom: 1px solid #e6ecf3; }
+  .sheet .sao-day {
+    display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; width: 100%; padding: 10px 4px;
+    font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left;
+  }
+  .sheet .sao-day.current { background: #f0f6ff; }
   .rack-trend-chev { flex: none; font-size: 18px; line-height: 1; color: #94a3b8; }
 
   /* 共有カレンダー専用のイベント・特定日参考メモ（2026-12-03）。採点・候補とは独立した淡い補助カード。 */

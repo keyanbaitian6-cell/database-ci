@@ -1,0 +1,256 @@
+"""設定付きパチンコ「eソードアート・オンライン ファントムMJ6」（4円）の記録（2026-12-23 利用者「共有カレンダーにもSAOっていう
+項目で追加してもらいたい」「スロットと一緒で設定つきなのでデータを保存していきたい」）。
+
+- スロットの記録・採点・勝率・翌日候補・日次学習にも、今までの「パチンコの記録」（pachinko.py）にも混ぜない。
+  data/sao.sqlite3 に店・日・台番号ごとに1行。保存のたびに sao-records.json を書き、同期フォルダへ写す（共有カレンダーが読む）。
+- P-STATION（台データオンライン）の差玉はページに数字が無いので、グラフの高さから幅つきで求める（net_ranges）。
+"""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+JST = timezone(timedelta(hours=9))
+DB_NAME = 'sao.sqlite3'
+EXPORT_NAME = 'sao-records.json'
+EXPORT_FORMAT = 'database-sao'
+METHOD = 'sao-graph-v1'
+PSTATION = 'pscube:c740601:20'
+# 店の鍵（共有カレンダーと同じ）と、記録を始める日（この機種が入った日。12/21 導入は利用者の確認、2026-12-23）。
+FIRST_DAY = {PSTATION: '2026-12-21'}
+NUMBERS = ('starts', 'hits', 'first_hits', 'chain_hits', 'max_hold', 'last_start')
+FINAL_AT = timedelta(hours=23, minutes=30)
+
+# ---- 差玉（グラフの高さ → 玉） ----
+# 台データオンラインの目盛りの規則はスロットと同じ（daidata_net.py）。日別は振れの最大が 1000(k-1)〜1000k なら 500(k+1) を90px、
+# 週間は 1000n を180px。単位が玉でも同じ規則で、12/21 の4台が矛盾なく説明できることを確かめた（本当の差玉との照合はまだ）。
+HALF = 180.0
+DAY_WIDTH = 370.0
+WEEK_WIDTH = 340.0
+MAX_STEP = 200          # 日別（1日±20万玉まで）
+MAX_WEEK_STEP = 1600    # 週間は8日分の積み重ね
+PAIR_GAP = 3.0          # 日別と週間で同じ点とみなす時刻のずれ（日別の px。点の間隔は 7px 以上）
+MIN_PAIRS = 4
+FIT_RMS = 0.6           # 1px 単位の丸めどうしのずれ
+# 「最大持ち玉」は細かく数えた谷から山まで。グラフの点は約1時間おきなので、谷と山のそれぞれで最大1時間分
+# （1分100玉で6,000玉）だけ線より大きくなりうる。
+BETWEEN_POINTS = 12000
+
+
+def now_stamp():
+    return datetime.now(JST).isoformat(timespec='seconds')
+
+
+def is_final(row) -> bool:
+    """その日の23:30以降に取り込んだ記録か（サイトの最後の更新は23:30）。"""
+    try:
+        return datetime.fromisoformat(row['captured_at']) >= datetime.fromisoformat(row['day'] + 'T00:00:00+09:00') + FINAL_AT
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _heights(curve):
+    return [(float(x), float(curve['zero_y']) - float(y)) for x, y in curve['points']]
+
+
+def _rise(ys):
+    low, best = ys[0], 0.0
+    for y in ys:
+        low = min(low, y)
+        best = max(best, y - low)
+    return best
+
+
+def _balls_per_px(k):
+    return 500 * (k + 1) / 90
+
+
+def _steps_of_day(row):
+    """その日のグラフと最大持ち玉だけで残る、日別の目盛りの段。"""
+    ys = [y for _, y in _heights(row['graph'])]
+    peak, rise, hold = max(abs(y) for y in ys), _rise(ys), row.get('max_hold')
+    steps = set()
+    for k in range(1, MAX_STEP + 1):
+        if peak > HALF * k / (k + 1) + 1:
+            continue
+        if type(hold) is int:
+            unit = _balls_per_px(k)
+            if (rise - 1) * unit > hold * 1.02 or hold > (rise + 1) * unit + BETWEEN_POINTS:
+                continue
+        steps.add(k)
+    return steps
+
+
+def _ratios(row, week):
+    """週間の高さ ÷ 日別の高さ（目盛りの比 (k+1)/n）として合う範囲。決められなければ None。"""
+    width = WEEK_WIDTH / len(week['days'])
+    left = week['days'].index(row['day']) * width
+    inside = [((x - left) * DAY_WIDTH / width, y) for x, y in _heights(week) if left - .05 <= x <= left + width + .05]
+    pairs = []
+    for x, y in _heights(row['graph']):
+        near = min(inside, key=lambda p: abs(p[0] - x), default=None)
+        if near and abs(near[0] - x) <= PAIR_GAP:
+            pairs.append((y, near[1]))
+    if len(pairs) < MIN_PAIRS:
+        return None
+    count = len(pairs)
+    md, mw = sum(d for d, _ in pairs) / count, sum(w for _, w in pairs) / count
+    dd = sum((d - md) ** 2 for d, _ in pairs)
+    dw = sum((d - md) * (w - mw) for d, w in pairs)
+    ww = sum((w - mw) ** 2 for _, w in pairs)
+    # ずれの二乗平均 (ww - 2ρdw + ρ²dd)/count が、丸めの分 FIT_RMS²(1+ρ²)/2 以下になる ρ の範囲。
+    limit = FIT_RMS ** 2 * count / 2
+    a, b, c = dd - limit, -2 * dw, ww - limit
+    if a <= 0 or b * b - 4 * a * c < 0:
+        return None
+    root = math.sqrt(b * b - 4 * a * c)
+    return max(0.0, (-b - root) / (2 * a)), (-b + root) / (2 * a)
+
+
+def net_ranges(rows):
+    """1台の何日分かの記録から {日: {'value','low','high','method'}}（玉）。
+
+    1日の線だけでは縮尺が決まらない。日別の段 k と週間の段 n の比、最大持ち玉で段を絞る。週間グラフは全部の日で同じ段 n
+    なので、日がたまるほど幅が狭くなる（そのため保存のたびに全部の日を計算し直す）。当てはまる段が無ければ付けない。
+    """
+    rows = {r['day']: r for r in rows if r.get('graph')}
+    steps = {day: _steps_of_day(r) for day, r in rows.items()}
+    weeks, linked = [], set()
+    for r in rows.values():
+        week = r.get('week')
+        if not week:
+            continue
+        ratios = {}
+        for day in week['days']:
+            found = _ratios(rows[day], week) if day in rows else None
+            if found:
+                ratios[day] = found
+        if ratios:
+            weeks.append(ratios)
+            linked |= set(ratios)
+    for _ in range(4):
+        for ratios in weeks:
+            kept = {day: set() for day in ratios}
+            for n in range(1, MAX_WEEK_STEP + 1):
+                fits = {day: {k for k in steps[day] if low <= (k + 1) / n <= high} for day, (low, high) in ratios.items()}
+                if all(fits.values()):
+                    for day, found in fits.items():
+                        kept[day] |= found
+            steps.update(kept)
+    result = {}
+    for day in linked:
+        if not steps[day]:
+            continue
+        end = _heights(rows[day]['graph'])[-1][1]
+        values = [end * _balls_per_px(k) for k in steps[day]]
+        low, high = int(round(min(values), -1)), int(round(max(values), -1))
+        result[day] = {'value': int(round((low + high) / 2, -1)), 'low': low, 'high': high, 'method': METHOD}
+    return result
+
+
+class SaoStore:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.db = sqlite3.connect(str(self.path), timeout=30)
+        self.db.execute('CREATE TABLE IF NOT EXISTS racks (store TEXT NOT NULL, day TEXT NOT NULL, rack INTEGER NOT NULL,'
+                        ' payload TEXT NOT NULL, PRIMARY KEY(store, day, rack))')
+        self.db.commit()
+
+    def close(self):
+        self.db.close()
+
+    def rows(self, store=None):
+        found = self.db.execute('SELECT payload FROM racks WHERE ? IS NULL OR store=? ORDER BY store, day, rack', (store, store))
+        return [json.loads(p) for (p,) in found]
+
+    def save(self, rows):
+        """台をまとめて保存する。確定した記録は、確定前の取り込みや、グラフの無い取り込みで置き換えない。
+        そのあと、その台の全部の日の差玉を計算し直す。保存した台数を返す。"""
+        saved = 0
+        with self.db:
+            for row in rows:
+                key = (row['store'], row['day'], int(row['rack']))
+                old = self.db.execute('SELECT payload FROM racks WHERE store=? AND day=? AND rack=?', key).fetchone()
+                old = json.loads(old[0]) if old else None
+                if old and ((is_final(old) and not is_final(row)) or (old.get('graph') and not row.get('graph'))):
+                    continue
+                self._put(row)
+                saved += 1
+            for store, rack in sorted({(r['store'], int(r['rack'])) for r in rows if r.get('site') == 'daidata'}):
+                history = [json.loads(p) for (p,) in self.db.execute(
+                    'SELECT payload FROM racks WHERE store=? AND rack=? ORDER BY day', (store, rack))]
+                nets = net_ranges(history)
+                for r in history:
+                    if r.get('net') != nets.get(r['day']):
+                        self._put({**r, 'net': nets.get(r['day'])})
+        return saved
+
+    def _put(self, row):
+        self.db.execute('INSERT OR REPLACE INTO racks(store, day, rack, payload) VALUES (?,?,?,?)',
+                        (row['store'], row['day'], int(row['rack']), json.dumps(row, ensure_ascii=False)))
+
+    def missing_days(self, store, days):
+        """[days] のうち、まだ取り終えていない日（記録が無い・確定前・グラフの無い台がある）。古い順。"""
+        by_day = {}
+        for r in self.rows(store):
+            by_day.setdefault(r['day'], []).append(r)
+        return [d for d in sorted(days) if d >= FIRST_DAY.get(store, '')
+                and not (by_day.get(d) and all(is_final(r) and r.get('graph') for r in by_day[d]))]
+
+
+def export_document(rows):
+    """共有カレンダー用。出典のURLや週間グラフは入れない。"""
+    keys = ('store', 'day', 'rack', 'machine', *NUMBERS, 'hit_rate', 'first_rate', 'net', 'captured_at')
+    records = []
+    for r in rows:
+        item = {k: r[k] for k in keys if r.get(k) is not None}
+        if r.get('graph'):
+            item['graph'] = r['graph']
+        item['final'] = is_final(r)
+        records.append(item)
+    return {'format': EXPORT_FORMAT, 'version': 1, 'updated_at': now_stamp(), 'records': records}
+
+
+def write_export(store, data_dir):
+    """sao-records.json を書き、同期フォルダへ写す。書けなかったときの一言（書けたら None）。保存は止めない。"""
+    from core import resolve_sync_dir
+    from file_io import atomic_copy, atomic_writer
+    local = Path(data_dir) / EXPORT_NAME
+    try:
+        with atomic_writer(local) as out:
+            json.dump(export_document(store.rows()), out, ensure_ascii=False, separators=(',', ':'))
+        folder = resolve_sync_dir(data_dir)
+        if folder and Path(folder).is_dir():
+            atomic_copy(local, Path(folder) / EXPORT_NAME)
+    except (OSError, ValueError) as error:
+        return f'記録は保存済みですが、共有カレンダー用の {EXPORT_NAME} を書けませんでした（{type(error).__name__}）。次の保存で書き直します'
+    return None
+
+
+def save_rows(data_dir, rows):
+    """保存して書き出す。(保存した台数, 書き出しの一言か None)。"""
+    store = SaoStore(Path(data_dir) / DB_NAME)
+    try:
+        saved = store.save(rows)
+        return saved, write_export(store, data_dir)
+    finally:
+        store.close()
+
+
+def missing_days(data_dir, store, days):
+    path = Path(data_dir) / DB_NAME
+    if not path.is_file():
+        return [d for d in sorted(days) if d >= FIRST_DAY.get(store, '')]
+    db = SaoStore(path)
+    try:
+        return db.missing_days(store, days)
+    finally:
+        db.close()
+
+
+def short(day):
+    d = date.fromisoformat(day)
+    return f'{d.month}/{d.day}'

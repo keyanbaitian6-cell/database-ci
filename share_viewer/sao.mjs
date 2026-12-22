@@ -1,0 +1,154 @@
+// 設定付きパチンコ「SAO」（eソードアート・オンライン ファントム、4円）の記録（2026-12-23 利用者の依頼）。
+// PC の database/sao.py が書く sao-records.json を、閲覧用スクリプトの ?file=sao で読む。スロットの集計・候補には混ぜない。
+import {displayMachineName, signed, storeLabel} from './data.mjs';
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+const count = (n) => n.toLocaleString('en-US');
+const tone = (n) => (n > 0 ? 'plus' : n < 0 ? 'minus' : 'zero');
+const whole = (n, max = 10_000_000) => (Number.isSafeInteger(n) && Math.abs(n) <= max ? n : null);
+const natural = (n) => (whole(n) != null && n >= 0 ? n : null);
+
+// 利用者から受け取った設定差の表（2026-12-23）：通常時実質大当り確率の分母・LT突入率（%）・出玉率（%）。設定3は無い。
+export const SAO_SPECS = [
+  {setting: '1', hit: 229, lt: 50.0, payout: 97.5},
+  {setting: '2', hit: 225, lt: 50.8, payout: 100.1},
+  {setting: '4', hit: 219, lt: 52.2, payout: 107.2},
+  {setting: '5', hit: 208, lt: 54.4, payout: 114.9},
+  {setting: '6', hit: 189, lt: 57.5, payout: 133.3},
+];
+export const SAO_FEW_STARTS = 500;
+
+/**
+ * 初当り確率だけから、合う順の設定（ノーマルタイプの推定設定と同じ計算・同じ注記。どの設定も同じだけありうるとして比べる）。
+ * LT突入率は、突入した回数が記録に無いので使わない。計算できなければ null。
+ */
+export function saoSetting(starts, firstHits) {
+  if (natural(starts) == null || natural(firstHits) == null || starts <= 0 || firstHits > starts || starts > 20000) return null;
+  const logs = SAO_SPECS.map(({hit}) => firstHits * Math.log(1 / hit) + (starts - firstHits) * Math.log1p(-1 / hit));
+  const peak = Math.max(...logs), raw = logs.map(v => Math.exp(v - peak)), total = raw.reduce((a, b) => a + b, 0);
+  const fits = SAO_SPECS.map((s, i) => ({...s, weight: raw[i] / total}));
+  const ranked = [...fits].sort((a, b) => b.weight - a.weight);
+  const topTwo = ranked[0].weight + ranked[1].weight;
+  return {fits, pair: `${ranked[0].setting}／${ranked[1].setting}`, topTwo,
+    caution: starts <= SAO_FEW_STARTS ? '少数回転・参考' : topTwo <= .5 ? '候補外も大きい' : '参考'};
+}
+
+function graphOf(raw) {
+  if (!raw || !Number.isFinite(raw.zero_y) || !Array.isArray(raw.points) || raw.points.length < 2 || raw.points.length > 5000) return null;
+  const points = raw.points.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  return points.length === raw.points.length ? {zero: raw.zero_y, points} : null;
+}
+
+/** ?file=sao の応答を {店: {日: [台…]}} に。形が違えば null（まだ対応していない古いスクリプトの応答も null）。 */
+export function parseSao(raw) {
+  if (!raw || typeof raw !== 'object' || raw.error || raw.format !== 'database-sao' || raw.version !== 1 || !Array.isArray(raw.records)) return null;
+  const stores = {};
+  for (const r of raw.records) {
+    if (!r || typeof r.store !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.day) || natural(r.rack) == null || typeof r.machine !== 'string') continue;
+    const net = r.net && whole(r.net.value) != null
+      ? {value: r.net.value, low: whole(r.net.low) ?? r.net.value, high: whole(r.net.high) ?? r.net.value} : null;
+    ((stores[r.store] ??= {})[r.day] ??= []).push({
+      store: r.store, day: r.day, rack: r.rack, machine: r.machine, final: r.final === true, net, graph: graphOf(r.graph),
+      starts: natural(r.starts), hits: natural(r.hits), first: natural(r.first_hits), chain: natural(r.chain_hits),
+      hold: natural(r.max_hold), last: natural(r.last_start),
+    });
+  }
+  for (const days of Object.values(stores)) for (const rows of Object.values(days)) rows.sort((a, b) => a.rack - b.rack);
+  return stores;
+}
+
+/** SAOの記録がある日（新しい順）。台番号を渡すと、その台の記録がある日だけ。 */
+export function saoDays(sao, store, rack = null) {
+  return Object.keys(sao?.[store] ?? {}).filter(day => rack == null || sao[store][day].some(r => r.rack === rack)).sort().reverse();
+}
+
+const odds = (starts, hits) => (starts > 0 && hits > 0 ? `1/${(starts / hits).toFixed(1)}` : '—');
+const show = (n, unit = '') => (n == null ? '—' : `${count(n)}${unit}`);
+const round100 = (n) => Math.round(n / 100) * 100;
+const netText = (net) => (net ? `約${signed(round100(net.value))}` : '—');
+const rangeText = (net) => (net && net.low !== net.high ? `${signed(round100(net.low))}〜${signed(round100(net.high))}` : '');
+const unfinished = (r) => (r.final ? '' : '<span class="small">営業中の記録</span>');
+
+function graphSvg(r) {
+  if (!r.graph) return '<p class="caption">グラフなし</p>';
+  const {zero, points} = r.graph;
+  const line = points.map(([x, y]) => `${x},${y}`).join(' ');
+  return `<svg class="sao-graph" viewBox="0 0 370 ${zero * 2}" role="img" aria-label="${r.rack}番台の差玉グラフ">
+    <line x1="0" y1="${zero}" x2="370" y2="${zero}" class="sao-zero"/><polyline points="${line}" class="sao-line"/></svg>`;
+}
+
+// 店名だけ（スロットの貸玉「20スロ」は付けない）。
+const shop = (store) => esc(storeLabel(store).replace(/（[^）]*）$/, ''));
+
+const NET_NOTE = '差玉はサイトに数字が無いため、グラフの高さと最大持ち玉から計算した「約」の値です。入った直後は幅が広く、日がたまるほど狭くなります。本当の差玉との照合はまだできていません。';
+const SETTING_NOTE = '推定設定は、初当り確率（累計スタート÷初当り）だけを設定差の表と比べ、合う順に2つ並べたものです（左が1位）。1日の初当りは10〜20回ほどで設定ごとの差が小さいため、1日分ではほとんど絞り込めません。確定ではありません。';
+
+function sum(rows, key) {
+  const values = rows.map(r => r[key]).filter(v => v != null);
+  return values.length === rows.length && rows.length ? values.reduce((a, b) => a + b, 0) : null;
+}
+
+/** 日ごとの画面：その日の全台。 */
+export function saoDayHtml(sao, store, day, dateText) {
+  const rows = sao?.[store]?.[day] ?? [];
+  if (!rows.length) return '<h2 id="sheet-title">SAO</h2><p class="note">この日の記録はありません。</p>';
+  const nets = rows.filter(r => r.net);
+  const total = nets.length ? nets.reduce((a, r) => a + r.net.value, 0) : null;
+  const low = nets.reduce((a, r) => a + r.net.low, 0), high = nets.reduce((a, r) => a + r.net.high, 0);
+  const all = total == null ? null : {value: total, low, high};
+  return `
+      <p class="store">${shop(store)}　${esc(dateText)}</p>
+      <h2 id="sheet-title">SAO</h2>
+      <p class="event-line">${esc(displayMachineName(rows[0].machine))}</p>
+      <p class="total total-card total-${all ? tone(all.value) : 'zero'}"><span class="label">合計差玉（${nets.length}/${rows.length}台）</span>
+        <span class="value num ${all ? tone(all.value) : 'zero'}">${netText(all)}</span>
+        ${rangeText(all) ? `<span class="sub num">${rangeText(all)}</span>` : ''}</p>
+      <p class="caption num">初当り ${show(sum(rows, 'first'), '回')}・確率 ${odds(sum(rows, 'starts'), sum(rows, 'first'))}（${show(sum(rows, 'starts'), '回転')}）</p>
+      <ul class="sao-racks">${rows.map(r => {
+        const fit = saoSetting(r.starts, r.first);
+        return `<li><button type="button" class="row sao-rack" data-sao-rack="${r.rack}">
+          <span class="sao-head"><strong class="num">${r.rack}番</strong>${unfinished(r)}<span class="value num ${r.net ? tone(r.net.value) : 'zero'}">${netText(r.net)}</span></span>
+          ${graphSvg(r)}
+          <span class="small num">大当り ${show(r.hits, '回')}（初当り ${show(r.first)}）／${show(r.starts, '回転')}</span>
+          <span class="small num">初当り確率 ${odds(r.starts, r.first)}</span>
+          <span class="sao-setting">推定設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</span>
+        </button></li>`; }).join('')}</ul>
+      <p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}</p>`;
+}
+
+function settingSection(r) {
+  const fit = saoSetting(r.starts, r.first);
+  return `<section class="sao-fit" aria-labelledby="sao-fit-title"><h3 id="sao-fit-title">推定設定</h3>
+      <p class="sao-pair">設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</p>
+      <p class="caption num">${fit ? `この日の初当り確率 ${odds(r.starts, r.first)}（${show(r.starts)}回転・${show(r.first)}回）` : '初当りの回数が分からないため、推定できません。'}</p>
+      <div class="sao-table"><table><thead><tr><th scope="col">設定</th><th scope="col">初当り</th><th scope="col">LT突入率</th><th scope="col">出玉率</th><th scope="col">合う割合</th></tr></thead>
+      <tbody>${SAO_SPECS.map((s, i) => `<tr><th scope="row">${s.setting}</th><td class="num">1/${s.hit}</td><td class="num">${s.lt.toFixed(1)}%</td><td class="num">${s.payout.toFixed(1)}%</td>
+        <td class="num">${fit ? `${(fit.fits[i].weight * 100).toFixed(1)}%` : '—'}</td></tr>`).join('')}</tbody></table></div>
+      <p class="note">${SETTING_NOTE}LT突入率と出玉率は表の値を載せているだけで、推定には使っていません（LTに入った回数が記録に無いため）。累計スタートに電サポ中の回転が含まれている場合は、低めの設定に寄ります。</p></section>`;
+}
+
+/** 台ごとの画面：その日の数字・グラフ・推定設定と、日ごとの推移。 */
+export function saoRackHtml(sao, store, rack, day, dateText, shortDate) {
+  const r = (sao?.[store]?.[day] ?? []).find(x => x.rack === rack);
+  if (!r) return `<h2 id="sheet-title">${rack}番台</h2><p class="note">この日の記録はありません。</p>`;
+  const history = saoDays(sao, store, rack).map(d => sao[store][d].find(x => x.rack === rack));
+  const stats = [['累計スタート', show(r.starts)], ['大当り', show(r.hits, '回')], ['初当り', show(r.first, '回')], ['初当り確率', odds(r.starts, r.first)],
+    ['確変当り', show(r.chain, '回')], ['大当り確率', odds(r.starts, r.hits)], ['最大持ち玉', show(r.hold)], ['最終スタート', show(r.last)]];
+  const nets = history.filter(h => h.net);
+  return `
+      <p class="store">${shop(store)}　${esc(dateText)}</p>
+      <h2 id="sheet-title">${rack}番台</h2>
+      <p class="event-line">${esc(displayMachineName(r.machine))}</p>${unfinished(r)}
+      <p class="total total-card total-${r.net ? tone(r.net.value) : 'zero'}"><span class="label">差玉</span>
+        <span class="value num ${r.net ? tone(r.net.value) : 'zero'}">${netText(r.net)}</span>
+        ${rangeText(r.net) ? `<span class="sub num">${rangeText(r.net)}</span>` : r.net ? '' : '<span class="sub">差玉はわかりません。</span>'}</p>
+      ${graphSvg(r)}
+      <dl class="stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${v}</dd></div>`).join('')}</dl>
+      ${settingSection(r)}
+      <section class="rack-trend"><h3>日ごとの推移（${history.length}日）</h3>
+        <p class="rack-trend-summary num">初当り確率 ${odds(sum(history, 'starts'), sum(history, 'first'))}${nets.length ? ` ・ 差玉の合計 約${signed(round100(nets.reduce((a, h) => a + h.net.value, 0)))}（${nets.length}日）` : ''}</p>
+        <ol class="rack-trend-list">${history.map(h => `<li><button type="button" class="row sao-day${h.day === day ? ' current' : ''}" data-sao-day="${h.day}">
+          <span class="num">${esc(shortDate(h.day))}</span><span class="small num">初当り ${show(h.first)}・${odds(h.starts, h.first)}</span>
+          <span class="value num ${h.net ? tone(h.net.value) : 'zero'}">${netText(h.net)}</span></button></li>`).join('')}</ol></section>
+      <p class="note">${NET_NOTE}</p>`;
+}
