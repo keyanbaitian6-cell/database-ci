@@ -2945,3 +2945,17 @@
 | 閲覧ページ・共有カレンダーの P-STATION 台番リンク切替 | 済 | `rack_site_link_test.dart`・`daily_learning_page_test.dart`・`test_daily_learning.mjs`・`test_event_candidates.mjs` 通過 |
 | 全体回帰ゲート（PC・Flutter・静的解析・Webビルド・JS全114本） | 済 | `check_before_build.sh`（`C:\w\cbw-daidata2`）**ALL PASSED**（PC 1,682件・UTC 32件・Flutter 1,008件・analyze 0エラー・JS 114ファイル） |
 | 実サイトでの通し自動取り込み・Google同期反映・iPhone表示 | 未確認 | PC再起動・Google同期貼替・Web公開後に利用者環境で確認 |
+
+## 2026-12-22 夜：Googleスクリプトの貼り替え（P-STATION自動同期・メルヘン用、Claude）
+
+- 依頼：利用者「GOOGLE_SCRIPTS.md の手順に従って Apps Script の貼り替え」。貼った版はコミット `97317ce`（P-STATION の取り込み元・台番リンクを台データオンライン(101200)へ対応）。
+- 手順：Chrome の「dev」（`Profile 1`）で `script.google.com/u/1/home` を開き、各プロジェクトの `コード.gs` を `Set-Clipboard`（UTF-8）→ ctrl+a → ctrl+v で貼り、ctrl+s で保存（「ドライブに保存しました」を確認）。開き直してハッシュを再確認。デプロイ・トリガーは作っていない・更新していない（どちらもトリガー実行のみのため保存まで）。後片付けとしてクリップボードを空にし、開いたタブを閉じた。設定行は 12/17 版（`6cae1e1`）から手で変えられておらず、リポジトリの版をそのまま貼った（設定の値はここに書かない）。
+
+| 要件 | 結果 | 証拠（改行をそろえた SHA-256 先頭12文字） |
+|---|---|---|
+| P-STATION自動同期のApps Script：貼る前が 12/17 版 | 済 | エディタ `880325ad9d6a` ＝ `git show 6cae1e1:database_android/tool/pscube_cloud_sync.gs` |
+| 同：貼った後・保存して開き直した後が `97317ce` 版 | 済 | 貼付直後・開き直し後とも `5061e894f49a` ＝ 手元ファイル |
+| メルヘン用：貼る前が 12/17 版 | 済 | エディタ `028a90952257` ＝ `git show 6cae1e1:database_android/tool/meruhen_cloud_sync.gs` |
+| 同：貼った後・保存して開き直した後が `97317ce` 版 | 済 | 貼付直後・開き直し後とも `7de2055ad27c` ＝ 手元ファイル |
+| `viewer_drive_script.gs`・`viewer_drive_script_readonly.gs` | 対象外 | 今回変更なし（利用者の指定） |
+| 次のトリガー実行で同期が正常に動くか | 未確認 | 実行ログ・閲覧ページの反映は次の同期後に確かめる |
