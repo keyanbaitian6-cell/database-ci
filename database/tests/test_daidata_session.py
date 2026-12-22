@@ -225,6 +225,83 @@ class DaidataSessionTest(unittest.TestCase):
             self.assertIn('グラフを読み取れない台が3台', result['error'])
             self.assertFalse((Path(tmp) / 'pscube.sqlite3').is_file())
 
+    def test_machines_already_taken_are_not_opened_again_when_the_index_has_no_counts(self):
+        # 2026-12-22 利用者「対象の日付で取り込んだ機種については読み込まないように」。実サイトの機種一覧には台数が無く
+        # （60機種すべて不明）、続きから取り込むと済んだ22機種の台一覧を全部開き直していた。
+        def url(name, extra=''):
+            from urllib.parse import quote
+            return f'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00{extra}&model={quote(name)}&ps=S'
+        index = json.dumps({'kind': 'index', 'url': INDEX_URL, 'index_url': INDEX_URL, 'machines': [
+            {'name': n, 'model_id': n, 'url': url(n)} for n in ('試験A', '試験B', '試験C')]})
+        days = [{'hist_num': '0', 'day': '2026-12-22', 'selected': False}, {'hist_num': '1', 'day': '2026-12-21', 'selected': True}]
+
+        def unit(rack, games):
+            return {'rack': str(rack), 'games': str(games), 'bb': '10', 'rb': '8', 'at_art': '0', 'my': '900'}
+
+        def listed(name, units):
+            return json.dumps({'kind': 'list', 'url': url(name, '&hist_num=1'), 'index_url': INDEX_URL, 'model_id': name,
+                               'machine': name, 'selected_day': '2026-12-21', 'hist_num': 1, 'days': days,
+                               'has_graph_tab': True, 'units': units})
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            self.assertEqual(session.capture(index, ep)['action']['url'], url('試験A'))
+            units = [unit(101, 3000), unit(102, 100)]
+            self.assertEqual(session.capture(listed('試験A', units), ep)['action']['type'], 'tab_graph')
+            graph = {'kind': 'graphs', 'url': url('試験A', '&hist_num=1').replace('&ps=S', '&ps=S&tab=graph'), 'index_url': INDEX_URL,
+                     'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21', 'hist_num': 1,
+                     'graph_racks': [101, 102], 'units': units, 'graphs': [{'rack': 101, 'svg': SVG_OK}]}
+            self.assertEqual(session.capture(json.dumps(graph), ep)['action']['url'], url('試験B'))
+            # 試験Bは台一覧を開いただけ（グラフの前）で止まる。
+            session.capture(listed('試験B', [unit(201, 3000), unit(202, 3000)]), ep)
+            # 窓を開き直して続きから：全台が済んだ試験Aは開かず、途中の試験Bへ進む。
+            again, notes, _ = self.make_session(tmp, window_id='w2')
+            ep = again.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            self.assertEqual(again.capture(index, ep)['action']['url'], url('試験B'))
+            self.assertIn(('machines_skipped', {'day': '2026-12-21', 'skipped': 1}), notes)
+            status = again.machine_status(json.dumps({'machines': [{'model_id': n, 'name': n} for n in ('試験A', '試験B', '試験C')]}))
+            self.assertEqual([(s['done'], s['total']) for s in status['status']], [(2, 2), (0, 2), (0, None)])
+            # 別の日は、その日の控えが無いので飛ばさない。
+            ep = again.configure(True, '2026-12-20', None, 'top', False)['epoch']
+            self.assertEqual(again.capture(index, ep)['action']['url'], url('試験A'))
+
+    def test_next_machine_is_opened_on_the_target_day_directly(self):
+        # 2026-12-22：当日の一覧→対象日の一覧→グラフと1機種3回開いていた（同じ夜に HTTP 429）。2機種目からは対象日を直接開く。
+        def url(name):
+            from urllib.parse import quote
+            return f'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&model={quote(name)}&ps=S'
+
+        def page(name, selected, days):
+            return json.dumps({'kind': 'list', 'url': url(name), 'index_url': INDEX_URL, 'model_id': name, 'machine': name,
+                               'selected_day': selected, 'hist_num': 0, 'has_graph_tab': True,
+                               'days': [{'hist_num': str(i), 'day': d, 'selected': d == selected} for i, d in enumerate(days)],
+                               'units': [{'rack': '101', 'games': '100', 'bb': '0', 'rb': '0', 'at_art': '0', 'my': '0'}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            first = session.capture(json.dumps({'kind': 'index', 'url': INDEX_URL, 'index_url': INDEX_URL, 'machines': [
+                {'name': n, 'model_id': n, 'url': url(n)} for n in ('試験A', '試験B', '試験C')]}), ep)
+            self.assertEqual(first['action'], {'type': 'listed', 'url': url('試験A')}, '日付の並びが分かるまでは今までどおり')
+            before = ['2026-12-22', '2026-12-21', '2026-12-20']
+            self.assertEqual(session.capture(page('試験A', '2026-12-22', before), ep)['action'], {'type': 'select_day', 'hist_num': '1'})
+            moved = session.capture(page('試験A', '2026-12-21', before), ep)
+            self.assertEqual(moved['action'], {'type': 'listed', 'url': url('試験B'), 'hist_num': '1'})
+            # 0時をまたいで番号が1つずれたとき：違う日のまま保存せず、日付を切り替えてから続ける。
+            after = ['2026-12-23', *before]
+            self.assertEqual(session.capture(page('試験B', '2026-12-22', after), ep)['action'], {'type': 'select_day', 'hist_num': '2'})
+            moved = session.capture(page('試験B', '2026-12-21', after), ep)
+            self.assertEqual(moved['action'], {'type': 'listed', 'url': url('試験C'), 'hist_num': '2'})
+
+    def test_racks_of_an_unfinished_day_are_not_remembered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, clock = self.make_session(tmp, now='2026-12-22T22:00:00+09:00')
+            session.configure(False, '2026-12-22', None, 'top', True)
+            session._remember_known('試験A', [101, 102])
+            self.assertEqual(session._known_racks(), {}, '確定前は台数が増えうる')
+            clock[0] = datetime.fromisoformat('2026-12-22T23:40:00+09:00')
+            session._remember_known('試験A', [101, 102])
+            self.assertEqual(session._known_racks(), {'試験A': {101, 102}})
+
     def test_absent_racks_from_both_sites_are_counted_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             session, _, _ = self.make_session(tmp)

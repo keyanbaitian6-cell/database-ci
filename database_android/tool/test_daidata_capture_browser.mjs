@@ -113,6 +113,26 @@ test('台データオンライン：一覧・リスト・31台遅延SVGグラフ
     const graphUrl = await page.evaluate(() => window.databaseDaidata.read(true).url);
     assert.doesNotMatch(graphUrl, /hist_num/);
 
+    // 4b. 次の機種は対象日の台一覧を直接開く（2026-12-22。当日の一覧を経由すると1機種3回の読み込みになる）
+    await page.goto(fixture.indexUrl);
+    await page.evaluate(reader);
+    const next = await page.evaluate(() => window.databaseDaidata.read().machines[1].url);
+    const open = async action => {
+      await Promise.all([page.waitForNavigation(), page.evaluate(a => { window.databaseDaidata.go(a); }, action)]);
+      await page.evaluate(reader);
+      return new URL(page.url()).searchParams;
+    };
+    for (const from of [fixture.indexUrl, fixture.graphUrl]) {
+      await page.goto(from);
+      await page.evaluate(reader);
+      const opened = await open({type: 'listed', url: next, hist_num: '1'});
+      assert.equal(opened.get('hist_num'), '1', from);
+      assert.equal(opened.get('model'), new URL(next).searchParams.get('model'));
+    }
+    await page.goto(fixture.graphUrl);
+    await page.evaluate(reader);
+    assert.equal((await open({type: 'listed', url: next})).get('hist_num'), null, '並びが分からないときは元のリンク');
+
     // 5. 読み込み済みの印だけで中身が空の台は「出ていない」とみなし、空のまま先へ進めない（2026-12-22）
     await page.addInitScript(() => { window.EMPTY_RACK = 1003; });
     await page.goto(fixture.graphUrl);

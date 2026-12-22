@@ -265,6 +265,13 @@
     return result;
   };
 
+  // 機種のリンクに対象日（hist_num）を足す。日付の切り替えボタンが開くのと同じURL。当日（0）は元のリンクのまま。
+  const dated = action => {
+    const url = new URL(clean(action.url));
+    if (/^[1-7]$/.test(String(action.hist_num ?? ''))) url.searchParams.set('hist_num', String(action.hist_num));
+    return url.href;
+  };
+
   const go = action => {
     if (!action || typeof action !== 'object') throw new Error('移動指示が不正です。');
     if (action.type === 'select_day' && /^[0-7]$/.test(String(action.hist_num))) {
@@ -292,12 +299,13 @@
     }
     if ((action.type === 'link' || action.type === 'listed') && clean(action.url)) {
       let target = Array.from(document.querySelectorAll('a[href]')).find(a => samePage(a.href, action.url));
-      if (!target && action.type === 'listed') {
-        let known = [];
-        try { known = JSON.parse(sessionStorage.getItem('database-daidata-links') || '[]'); } catch (_) {}
+      const withDay = action.type === 'listed' && dated(action) !== new URL(clean(action.url)).href;
+      if ((!target || withDay) && action.type === 'listed') {
+        let known = target ? [clean(action.url)] : [];
+        if (!target) try { known = JSON.parse(sessionStorage.getItem('database-daidata-links') || '[]'); } catch (_) {}
         if (Array.isArray(known) && known.includes(clean(action.url))) {
           target = document.createElement('a');
-          target.href = clean(action.url);
+          target.href = dated(action);
           target.target = '_self';
           document.body.appendChild(target);
           target.click();

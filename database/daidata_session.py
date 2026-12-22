@@ -271,6 +271,7 @@ class Session(Bridge):
         self._epoch = 0
         self._pace = DaidataRandomCapture()
         self._direction = 'top'
+        self._day_hist = {}   # 日 → サイトの日付の番号（hist_num。当日が0）。最後に開いた台一覧のもの
         self._enabled = False
         self._days = recent_business_days(self._now(), count=8)
         self._day = next((d for d in self._days if d < self._unfinished_from()), self._days[-1])
@@ -382,7 +383,7 @@ class Session(Bridge):
         removed = 0
         try:
             for path in (self._folder / STAGING_FOLDER).glob('*.json'):
-                match = re.fullmatch(r'(\d{4}-\d{2}-\d{2})-(?:[0-9a-f]{16}|low)\.json', path.name)
+                match = re.fullmatch(r'(\d{4}-\d{2}-\d{2})-(?:[0-9a-f]{16}|low|racks)\.json', path.name)
                 if match and match[1] < cutoff:
                     path.unlink()
                     removed += 1
@@ -858,6 +859,38 @@ class Session(Bridge):
         except OSError:
             return False   # 書けなくても取り込みは続ける（次にその機種を開き直すだけ）
 
+    def _known_path(self, day=None):
+        return self._folder / STAGING_FOLDER / f'{day or self._day}-racks.json'
+
+    def _known_racks(self, day=None):
+        """その日に台一覧を開いた機種の、全台の台番号（機種ID → 集合）。
+
+        このサイトの機種一覧には台数が無い（2026-12-22、60機種すべて不明）。台数が分からないと「済み」を判断できず、
+        続きから取り込むたびに保存済みの機種も全部開き直していたので、1度開いた機種の台番号を控える。"""
+        try:
+            data = json.loads(self._known_path(day).read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                return {str(k): {int(r) for r in v} for k, v in data.items() if isinstance(v, list) and v}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {}
+
+    def _remember_known(self, model, racks, at=None):
+        # 確定前の日は台数が増えうるので控えない（確定後に開き直す）。
+        if not racks or self._day >= self._unfinished_from(at or self._now()):
+            return
+        path, racks = self._known_path(), sorted({int(r) for r in racks})
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with _file_lock(self._folder, 'daidata-low.lock', _low_thread_lock):
+                data = self._known_racks()
+                if sorted(data.get(model, ())) == racks:
+                    return
+                data[model] = racks
+                self._write(path, {k: sorted(v) for k, v in data.items()})
+        except OSError:
+            pass   # 書けなくても取り込みは続ける（次にその機種を開き直すだけ）
+
     def _remember_absent(self, model, machine, racks, at=None):
         if self._day >= self._unfinished_from(at or self._now()):
             return
@@ -915,6 +948,7 @@ class Session(Bridge):
         rows = [r for r in rows if self._counts_as_saved(r) and not is_excluded_machine(r.get('machine'))]
         by_name = {}
         racks = {}
+        known, saved = self._known_racks(), {r['rack'] for r in rows}
         for r in rows:
             by_name.setdefault(r.get('machine'), set()).add(r['rack'])
             if r.get('source_site') == 'daidata':
@@ -926,13 +960,18 @@ class Session(Bridge):
                     racks.setdefault(model, set()).add(r['rack'])
         for model, low in self._low_racks().items():
             racks.setdefault(model, set()).update(low)
+            saved |= low
         catalog = read_catalog(self._db_path) if by_name else []
         result = {}
         for model, m in models.items():
             name = suggestions(m['name'], catalog)['automatic'] or m['name']
+            done, total = racks.get(model, set()) | by_name.get(name, set()), m.get('count')
+            if type(total) is not int and model in known:
+                # 台一覧を開いたときの全台が、保存済みか500G未満・データなしなら済み（_build_job の「取り込む台なし」と同じ）。
+                done, total = known[model] & saved, len(known[model])
             result[model] = (
-                len(racks.get(model, set()) | by_name.get(name, set())),
-                m.get('count'),
+                len(done),
+                total,
                 is_excluded_machine(name) or is_excluded_machine(m['name']),
             )
         return result
@@ -977,7 +1016,7 @@ class Session(Bridge):
 
     def _skip_complete_days(self):
         while True:
-            counts = [m.get('count') for m in self._models.values()]
+            counts = [total for _, total, _ in self._machine_counts(self._models).values()]
             known = [c for c in counts if type(c) is int and c >= 1]
             total, saved = sum(known), len(self._saved_racks())
             covered = self._covered_models() if counts and len(known) == len(counts) else {}
@@ -1023,7 +1062,11 @@ class Session(Bridge):
                 order = listed[start:] + listed[:start]
                 pick = next((self._models[key] for key in order
                              if key in self._models and key not in self._done), pick)
-            return {'action': {'type': 'listed', 'url': pick['url']}}
+            # 直前に見た日付の並びから、対象日の台一覧を直接開く（2026-12-22）。当日の一覧を経由すると1機種3回の
+            # 読み込みになり、サイトの負担が増える（同じ夜に HTTP 429）。0時で並びがずれたら _switch_day が直す。
+            hist = self._day_hist.get(self._day)
+            return {'action': {'type': 'listed', 'url': pick['url'],
+                               **({'hist_num': str(hist)} if hist is not None else {})}}
         if not self._models and index_url:
             return {'action': {'type': 'link', 'url': index_url}}
         with self._state_lock:
@@ -1106,6 +1149,7 @@ class Session(Bridge):
                             racks=sorted(absent), total=payload.get('count'))
         low = [r['rack'] for r in rows if r['games'] < MIN_SAVED_GAMES]
         self._remember_absent(model, payload.get('machine'), absent, table_at)
+        self._remember_known(model, [r['rack'] for r in rows] + absent, table_at)
         if self._remember_low(model, low + absent, table_at):
             self._own_saves += 1
         wanted = [r for r in rows if r['rack'] not in occupied and r['games'] >= MIN_SAVED_GAMES]
@@ -1220,6 +1264,7 @@ class Session(Bridge):
                 raise ValueError('掲載日付がありません。')
             with self._state_lock:
                 self._days = sorted(days_map, reverse=True)
+                self._day_hist = days_map
                 self._day = self._day or self._days[0]
             if self._day not in days_map:
                 raise ValueError('指定した日付はこの機種のページにありません。')
