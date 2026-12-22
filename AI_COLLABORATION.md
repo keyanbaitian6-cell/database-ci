@@ -3023,3 +3023,11 @@
 | Android APK | 未更新 | 利用者の指示待ち。古いアプリは推定差枚付きの台データオンラインの記録を読めない |
 
 - 本番の初回は、前日分を1日・1窓で、窓を最小化せずに流す。「グラフ不明」の台数を見る。規約の画面が出たら利用者が同意する。「アクセスを断った」で止まったら窓を閉じて時間を置く。PCアプリは `start.cmd` で起動し直してから。
+
+### 送信・公開の結果（2026-12-22 夜、ソース `105bab1`・記録 `641aa82`）
+
+- **GitHub**：`python tools/push_ci.py` で `database-ci` へ `b6cc2da..641aa82`。CI は [51066755434](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51066755434)（結果は下に追記。この記録を書いた時点では実行中）。
+- **閲覧ページ（`keyanbaitian6-cell/database-viewer`）**：`a11eedf..ad6a708`（`main.dart.js`・`pscube/data.mjs` の2ファイル）。`stage_viewer.py` の出力は全体ゲート（`C:\w\cbw-dd1\viewer`）と `diff -rq` で一致。Pages `51066914606` 成功。配信中の2ファイルは公開物と SHA-256 一致（`6831ae6c42d2`・`a89fa8453e5f`、改行をそろえて比較）。
+- **共有カレンダー（`keyanbaitian6-cell/database-share`）**：`f5d3228..fc003d4`（9ファイル、版 `209f0a77da16`）。ゲートの `share` と一致。Pages `51066927255` 成功。配信中の `app.mjs`・`data.mjs`・`index.html`・`sw.js`・`event_candidates.mjs` は公開物と SHA-256 一致。
+- **元に戻す手順**：`database-viewer` は `git revert ad6a708`、`database-share` は `git revert fc003d4`、本体は `git revert 105bab1`。Google スクリプトは `97317ce` 版（`5061e894f49a`）へ貼り戻す。ただし推定差枚付きの記録を取り込んだあとに戻すと、古い版はその記録を読めない。
+- 未確認：利用者のiPhoneでの表示、次のGoogle自動同期、機種一覧からの通しの自動取り込み。Android APK は未更新（利用者の指示待ち）。
