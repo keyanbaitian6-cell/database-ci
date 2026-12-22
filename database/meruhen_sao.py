@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from pathlib import Path
+from urllib.parse import quote_plus
 
 import pachinko
 import sao
@@ -23,6 +24,18 @@ BETWEEN_POINTS = 1500   # 最大持玉が、線の上り幅より大きくなり
 # 通常時1回転に減る玉。縦軸が1つに決まった43台では 4.1〜13.4玉（2026-10〜11月の幸町）。余裕を見た範囲。
 USE_PER_SPIN = (3.5, 18.0)
 DAY_WIDTH = 370.0       # 共有カレンダーのグラフの幅（sao.DAY_WIDTH）にそろえる
+
+
+# 幸町のこの機種の台一覧（2026-12-23 に利用者が開いたページ）。
+LIST_URL = ('https://meruhenworld.pt.teramoba2.com/saiwaichou/standlist_pachi?kind_code=4&machine_name='
+            + quote_plus('eSAO ファントム・バレットMJ6') + '&target_date=')
+
+
+def open_url(data_dir):
+    """まだ取り終えていない一番古い日の台一覧。全部済んでいれば、確定したいちばん新しい日。"""
+    days = sao.past_days(sao.SAIWAICHOU)
+    pending = sao.missing_days(data_dir, sao.SAIWAICHOU, days)
+    return LIST_URL + (pending or days[-1:] or [sao.now_stamp()[:10]])[0]
 
 
 def is_sao(machine) -> bool:

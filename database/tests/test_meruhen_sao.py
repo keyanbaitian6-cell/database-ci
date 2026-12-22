@@ -175,6 +175,24 @@ class MeruhenSaoTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 3)
         self.assertFalse(pachinko.db_path_for(slot_db).exists())
 
+    def test_button_opens_the_first_day_left(self):
+        """「幸町のSAOを開く」：まだの一番古い日 → 全部済んだら一番新しい日。日付の固定と「表だけ」は外す。"""
+        bridge = browser_import._Bridge(str(self.data / 'database.sqlite3'), str(self.data), 'x.py')
+        bridge.set_target_day(browser_import.recent_days()[1])
+        bridge.set_tables_only(True)
+        self.assertTrue(bridge.open_sao().endswith('&target_date=2026-12-21'))
+        self.assertEqual([bridge.get_auto_capture()[k] for k in ('target_day', 'tables_only')], [None, False])
+        self.assertTrue(meruhen_sao.is_sao(parse_qs(urlparse(bridge.open_sao()).query)['machine_name'][0]))
+        self.assertTrue(browser_import.is_allowed_url(bridge.open_sao()))
+        one = (('51', '9', '1/300.0', '2700'),)
+        for day, following in (('2026-12-21', '2026-12-22'), ('2026-12-22', '2026-12-22')):
+            meruhen_sao.save_list(list_payload(day, one), self.data)
+            meruhen_sao.save_rack(rack_payload(51, day), self.data)
+            self.assertTrue(bridge.open_sao().endswith(following))
+        bridge.set_auto_capture(True)
+        with self.assertRaises(ValueError):
+            bridge.open_sao()
+
     def test_past_days(self):
         self.assertEqual(sao.past_days('saiwaichou'), ['2026-12-21', '2026-12-22'])
 

@@ -628,6 +628,17 @@ OVERLAY_JS = (
     "    btn.onclick = () => { location.href = STORE_URLS[shop]; };\n"
     "    switchBtn.append(btn);\n"
     "  }\n"
+    # 幸町のSAO（meruhen_sao.py）の、まだ取り込んでいない日の台一覧へ（2026-12-23 利用者「幸町のsaoを、開く。ボタンを追加して」）。
+    "  const saoBtn = document.createElement('button');\n"
+    "  saoBtn.type = 'button';\n"
+    "  saoBtn.textContent = '幸町のSAOを開く';\n"
+    "  saoBtn.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#3a4a63;"
+    "color:#fff;cursor:pointer;font-size:12px;width:100%';\n"
+    "  saoBtn.onclick = async () => {\n"
+    "    try { location.href = await window.pywebview.api.open_sao(); }\n"
+    "    catch (error) { status.textContent = String(error && error.message || error); }\n"
+    "  };\n"
+    "  switchBtn.append(saoBtn);\n"
     # A person presses this one button on each page.  It chooses only the
     # matching operation for that displayed page (table, graph, or moving
     # from the machine list to the next needed machine); it never captures
@@ -2028,6 +2039,15 @@ class _Bridge:
             self._pending_advance = None
             self._auto.loaded()
             return self.get_auto_capture()
+
+    def open_sao(self):
+        """幸町のSAOの台一覧のURL。日をまたいで全台のグラフまで進めるよう、取り込み日は「指定なし」、表だけの設定は外す。"""
+        if self._auto.state()['enabled'] or any(c.poll() is None for c in self._children):
+            raise ValueError('自動取り込みをOFFにし、保存の完了後に押してください。')
+        if self._tables_only:
+            self.set_tables_only(False)
+        self.set_target_day('')
+        return meruhen_sao.open_url(Path(self._db_path).parent)
 
     def set_target_day(self, day=None, direction=None):
         """取り込み日・向きを決める。day: None＝変えない、''＝指定なし。ONの間は変えられない。"""
