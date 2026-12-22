@@ -2959,3 +2959,11 @@
 | 同：貼った後・保存して開き直した後が `97317ce` 版 | 済 | 貼付直後・開き直し後とも `7de2055ad27c` ＝ 手元ファイル |
 | `viewer_drive_script.gs`・`viewer_drive_script_readonly.gs` | 対象外 | 今回変更なし（利用者の指定） |
 | 次のトリガー実行で同期が正常に動くか | 未確認 | 実行ログ・閲覧ページの反映は次の同期後に確かめる |
+
+### 2026-12-22 夜 追記（Antigravity）：`97317ce` の GitHub 送信・CI 成功・閲覧ページ／共有カレンダー公開と配信確認
+
+- **GitHub 送信・CI**：`python tools/push_ci.py` で `keyanbaitian6-cell/database-ci` の `main` へ送信（`3a8f0b8..97317ce`）。Regression checks（実行 ID `51048292728`）は **success**（14m7s）。
+- **閲覧ページ公開（`keyanbaitian6-cell/database-viewer`）**：`e0d659a..a11eedf`（4ファイル：`assets/NOTICES`・`capture_health.mjs`・`main.dart.js`・`pscube/data.mjs`）。`stage_viewer.py` の出力は全体ゲート（`C:\w\cbw-daidata2\viewer`）と `diff -rq` で全ファイル一致。Pages 実行 `51056290914` **success**（51s）。配信URLで `main.dart.js`（`487001f3b921`）・`pscube/data.mjs`（`6239c0bf5482`）・`capture_health.mjs`（`f1ff1a475dd1`）の SHA-256 一致、および `assets/database_seed.json`・`assets/assets/database_seed.json` の HTTP 404 を確認。
+- **共有カレンダー公開（`keyanbaitian6-cell/database-share`）**：`0afca65..f5d3228`（10ファイル、版 `43543ea0b418`）。`stage_share_viewer.py` の出力は全体ゲート（`C:\w\cbw-daidata2\share`）と `diff -rq` で全ファイル一致。Pages 実行 `51056351882` **success**（46s）。配信URLで `daily_learning.mjs?v=43543ea0b418`（`6afbbce514e4`）・`capture_health.mjs?v=43543ea0b418`（`3e96f4147459`）・`sw.js`（`6f62c68d7a42`）の SHA-256 一致を確認。
+- **元に戻す手順**：`database-viewer` は `git revert a11eedf`、`database-share` は `git revert f5d3228`、本体は `git revert 97317ce`（Google スクリプトは 12/17 版へ戻す）。
+- **残る確認（未確認）**：①PCアプリを `database/start.cmd` で再起動して実サイトでの初回自動取り込み確認 ②次の Google トリガー同期・iPhone 実機での表示と台番リンク確認 ③Android APK は未更新（利用者の指示待ち）。
