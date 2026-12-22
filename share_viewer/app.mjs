@@ -776,7 +776,7 @@ function daysOfView(view) {
     return storeDays(byDay, r.store).filter(d => has(r.store, d, x => sameMachineName(x.machine, r.machine) && x.rack === r.rack));
   }
   if (view.kind === 'summary') return summaryDays(state.store);
-  if (view.kind === 'sao') return saoDays(state.sao, state.store, view.rack);
+  if (view.kind === 'sao') return saoDays(state.sao, view.store, view.rack);
   if (view.kind === 'birthday') return [view.day];
   const all = storeDays(byDay, state.store);
   if (view.kind === 'historyMachine') return all.filter(d => has(state.store, d, x => x.machine === view.machine));
@@ -1001,7 +1001,7 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
       return;
     }
     // 画面の中の切り替え（例：バラエティ🌈の表・空き順、検索の期間・並べ替え）。描き直す。
-    const action = e.target.closest('[data-variety-mode], [data-history-type], [data-history-week-step], [data-history-latest], [data-recommendation-retry], [data-search-period], [data-search-sort], [data-search-clear]');
+    const action = e.target.closest('[data-variety-mode], [data-history-type], [data-history-week-step], [data-history-latest], [data-recommendation-retry], [data-search-period], [data-search-sort], [data-search-clear], [data-sao-store]');
     if (action && onAction) {
       const focusSearch = action.matches('[data-search-clear]');
       view.scroll = 0;
@@ -1819,12 +1819,19 @@ function openSao() {
   const [latest] = saoDays(state.sao, state.store);
   if (!latest) return;
   openSheet({
-    first: {kind: 'sao', rack: null, day: latest},
-    body: (view) => (view.rack == null ? saoDayHtml(state.sao, state.store, view.day, dateLabel(view.day))
-      : saoRackHtml(state.sao, state.store, view.rack, view.day, dateLabel(view.day), shortDateWeek)),
+    first: {kind: 'sao', store: state.store, rack: null, day: latest},
+    body: (view) => (view.rack == null ? saoDayHtml(state.sao, view.store, view.day, dateLabel(view.day), shortDate(view.day))
+      : saoRackHtml(state.sao, view.store, view.rack, view.day, dateLabel(view.day), shortDateWeek)),
     onRow: (row, push, view) => {
-      if (row.dataset.saoRack) push({kind: 'sao', rack: Number(row.dataset.saoRack), day: view.day});
+      if (row.dataset.saoRack) push({kind: 'sao', store: view.store, rack: Number(row.dataset.saoRack), day: view.day});
       else if (row.dataset.saoDay && row.dataset.saoDay !== view.day) push({...view, day: row.dataset.saoDay, scroll: 0});
+    },
+    // 3店舗別のまとめの店：同じ日があればその日、無ければその店のいちばん新しい日。
+    onAction: (button, view) => {
+      const days = saoDays(state.sao, button.dataset.saoStore);
+      if (!days.length) return;
+      view.store = button.dataset.saoStore;
+      if (!days.includes(view.day)) [view.day] = days;
     },
   });
 }

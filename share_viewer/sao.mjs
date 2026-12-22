@@ -103,7 +103,9 @@ function graphSvg(r) {
 }
 
 // 店名だけ（スロットの貸玉「20スロ」は付けない）。
-const shop = (store) => esc(storeLabel(store).replace(/（[^）]*）$/, ''));
+const shop = (store, short = false) => esc(storeLabel(store, short).replace(/（[^）]*）$/, ''));
+/** SAOを記録する店（2026-12-23 利用者「名掛丁もデータ追加候補にいれて、3店舗別にまとめる」）。記録の無い店も、無いと分かるように並べる。 */
+export const SAO_STORES = ['pscube:c740601:20', 'saiwaichou', 'vegasnakakecho'];
 
 const NET_NOTE = '差玉はサイトに数字が無いため、グラフの高さと最大持ち玉から計算した「約」の値です。P-STATIONは入った直後は幅が広く、日がたまるほど狭くなります。本当の差玉との照合はまだできていません。';
 const SETTING_NOTE = '推定設定は、初当り確率（通常時の回転数÷初当り）だけを設定差の表と比べ、合う順に2つ並べたものです（左が1位）。1日の初当りは10〜20回ほどで設定ごとの差が小さいため、1日分ではほとんど絞り込めません。確定ではありません。';
@@ -113,8 +115,28 @@ function sum(rows, key) {
   return values.length === rows.length && rows.length ? values.reduce((a, b) => a + b, 0) : null;
 }
 
-/** 日ごとの画面：その日の全台。 */
-export function saoDayHtml(sao, store, day, dateText) {
+// 1店分の数字：台数・差玉の合計（分かる台だけ。足りなければ台数を添える）・初当り確率。
+function storeLine(label, rows) {
+  const nets = rows.filter(r => r.net);
+  const total = nets.length ? nets.reduce((a, r) => a + r.net.value, 0) : null;
+  return `<span class="sao-store-line"><span class="small num">${label}・初当り ${oddsOf(basisSum(rows))}</span>
+    <span class="value num ${total == null ? 'zero' : tone(total)}">${netText(total == null ? null : {value: total})}${nets.length && nets.length < rows.length ? `<span class="small">（${nets.length}/${rows.length}台）</span>` : ''}</span></span>`;
+}
+
+/** 3店舗別のまとめ：店ごとに「この日」と「これまで」。店を押すと、下の台がその店に替わる。店どうしは足し合わせない。 */
+export function saoStoresHtml(sao, store, day, dayText) {
+  return `<div class="sao-stores" role="group" aria-label="3店舗別のまとめ">${SAO_STORES.map(s => {
+    const days = saoDays(sao, s);
+    if (!days.length) return `<div class="sao-store empty"><strong>${shop(s, true)}</strong><span class="small">まだ記録がありません</span></div>`;
+    const today = sao[s][day] ?? [], all = days.flatMap(d => sao[s][d]);
+    return `<button type="button" class="sao-store" data-sao-store="${esc(s)}" aria-pressed="${s === store}"><strong>${shop(s, true)}</strong>
+      ${today.length ? storeLine(`${esc(dayText)} ${today.length}台`, today) : `<span class="small">${esc(dayText)}の記録なし</span>`}
+      ${storeLine(`これまで${days.length}日`, all)}</button>`;
+  }).join('')}</div>`;
+}
+
+/** 日ごとの画面：3店舗別のまとめと、選んだ店のその日の全台。 */
+export function saoDayHtml(sao, store, day, dateText, dayText = day) {
   const rows = sao?.[store]?.[day] ?? [];
   if (!rows.length) return '<h2 id="sheet-title">SAO</h2><p class="note">この日の記録はありません。</p>';
   const nets = rows.filter(r => r.net);
@@ -122,6 +144,7 @@ export function saoDayHtml(sao, store, day, dateText) {
   const low = nets.reduce((a, r) => a + r.net.low, 0), high = nets.reduce((a, r) => a + r.net.high, 0);
   const all = total == null ? null : {value: total, low, high};
   return `
+      ${saoStoresHtml(sao, store, day, dayText)}
       <p class="store">${shop(store)}　${esc(dateText)}</p>
       <h2 id="sheet-title">SAO</h2>
       <p class="event-line">${esc(displayMachineName(rows[0].machine))}</p>

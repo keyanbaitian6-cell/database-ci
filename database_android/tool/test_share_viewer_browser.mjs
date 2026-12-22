@@ -95,6 +95,9 @@ responses['event-candidates'] = {error: '指定できないファイルです。
 responses.sao = {format: 'database-sao', version: 1, records: [prev, d2].flatMap(day => [308, 310, 321, 322].map((rack, i) => ({
   store: 'pscube:c740601:20', day, rack, machine: 'eｿｰﾄﾞｱｰﾄ･ｵﾝﾗｲﾝ ﾌｧﾝﾄﾑMJ6', starts: 1421 + i, hits: 68, first_hits: 7, chain_hits: 61, max_hold: 47770,
   last_start: 46, final: true, net: {value: 34080, low: 28980, high: 39170}, graph: {zero_y: 190, points: [[0, 190], [120, 230], [340, 60]]}})))};
+// 3店舗別のまとめ（2026-12-23）：幸町は新しい日だけ。ベガス名掛丁はまだ無い。
+responses.sao.records.push(...[306, 307].map(rack => ({store: 'saiwaichou', day: d2, rack, machine: 'eSAO ファントム・バレットMJ6', total_starts: 1918, normal_starts: 1320,
+  normal_hits: 10, hits: 44, first_hits: 13, chain_hits: 31, final: true, net: {value: 13110, low: 13110, high: 13110}, graph: {zero_y: 200.5, points: [[0, 200.5], [340, 60]]}})));
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox']});
 try {
   for (const width of [320, 393, 1280]) {
@@ -401,6 +404,19 @@ try {
     assert.equal(await page.locator('.sao-day.current').getAttribute('data-sao-day'), prev);
     await page.getByRole('button', {name: '‹ 戻る'}).click();
     assert.equal(await page.locator('.sao-rack').count(), 4);
+    // 3店舗別のまとめから幸町へ切り替える。その日の無い店へは、その店のいちばん新しい日で。
+    assert.equal(await page.locator('.sao-store').count(), 3);
+    assert.match(await page.locator('.sao-store.empty').innerText(), /ベガス名掛丁[\s\S]*まだ記録がありません/);
+    await page.getByRole('combobox', {name: '表示する日付'}).selectOption(prev);
+    assert.match(await page.locator('[data-sao-store="saiwaichou"]').innerText(), /の記録なし/);
+    await page.locator('[data-sao-store="saiwaichou"]').click();
+    assert.equal(await page.locator('.sao-rack').count(), 2);
+    assert.equal(await page.locator('[data-sao-store="saiwaichou"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('combobox', {name: '表示する日付'}).inputValue(), d2);
+    assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `SAOの幸町の画面が横にはみ出す（${width}px）`);
+    await page.locator('[data-sao-rack="306"]').click();
+    assert.match(await page.locator('.sheet').innerText(), /スーパーメルヘンワールド幸町[\s\S]*通常時約1,881回転・13回/);
+    await page.getByRole('button', {name: '‹ 戻る'}).click();
     await page.keyboard.press('Escape');
     await page.waitForSelector('.sheet', {state: 'detached'});
     assert.deepEqual([...new Set(methods)], ['GET'], '読むだけ（POSTしない）');
