@@ -78,6 +78,35 @@ class Site777BrowserTest(unittest.TestCase):
         core.WebResourceRequested.handlers[0](core,request)
         self.assertEqual(request.Response,403)
 
+    def test_blocked_page_parts_are_counted_instead_of_logged_one_by_one(self):
+        # 2026-12-22：台データオンラインで広告・飾り・スクリプトを1件ずつ記録し、約5分で5,262行。診断ログが入れ替わり、
+        # HTTP 429 で止まった前後が残らなかった。止める動きは変えず、対象サイトのページ以外は数だけ残す。
+        browser=SimpleNamespace(on_new_window_request=lambda *args:None)
+        core=FakeCore(browser.on_new_window_request)
+        core.WebResourceRequested=FakeEvent()
+        core.AddWebResourceRequestedFilter=lambda *args:None
+        core.Environment=SimpleNamespace(CreateWebResourceResponse=lambda stream,status,reason,headers:status)
+        window=SimpleNamespace(native=SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core),browser=browser))
+        notes=[]
+        site777_browser.keep_popups_here(window,SimpleNamespace(write=lambda kind,**data:notes.append((kind,data))),
+            document_guard=lambda raw:False,document_filter='https://daidata.goraggio.com/*',document_context='Document')
+        request,done=core.WebResourceRequested.handlers[0],core.NavigationCompleted.handlers[0]
+        site='https://daidata.goraggio.com'
+        for uri,context in ((site+'/build/a.js','Script'),(site+'/build/a.css','Stylesheet'),(site+'/build/a.png','Image'),
+                            ('https://ad.example/frame','Document'),('https://ad.example/bid','XmlHttpRequest')):
+            args=SimpleNamespace(Request=SimpleNamespace(Uri=uri),ResourceContext=context,Response=None)
+            request(core,args)
+            self.assertEqual(args.Response,403,'止める動きは変えない')
+        self.assertEqual(notes,[])
+        for uri,context in ((site+'/100000/list','Document'),(site+'/100000/unit_list/graph','Fetch')):
+            request(core,SimpleNamespace(Request=SimpleNamespace(Uri=uri),ResourceContext=context,Response=None))
+        self.assertEqual([n for n in notes if n[0]=='document_blocked'],
+                         [('document_blocked',{'href':site+'/100000/list'}),('document_blocked',{'href':site+'/100000/unit_list/graph'})])
+        done(core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200))
+        done(core,SimpleNamespace(IsSuccess=True,HttpStatusCode=200))
+        self.assertEqual([data for kind,data in notes if kind=='loaded'],
+                         [{'ok':True,'status':200,'error':None,'blocked':5},{'ok':True,'status':200,'error':None}])
+
     def test_a_failed_page_load_is_reported_to_the_session_and_logged(self):
         # 2026-11-08：読み込めなかったページ（HTTP 403・通信エラー）は、自動取り込みを止めるためセッションへ知らせる。
         browser=SimpleNamespace(on_new_window_request=lambda *args:None)

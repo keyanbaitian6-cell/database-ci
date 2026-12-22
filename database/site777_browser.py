@@ -245,6 +245,10 @@ def webview_storage(data_dir) -> Path:
     return folder
 
 
+# ページそのものではない部品（WebView2 の CoreWebView2WebResourceContext の名前）。
+PART_CONTEXTS = frozenset({'Stylesheet', 'Image', 'Media', 'Font', 'Script'})
+
+
 def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=None,
                      document_filter='https://m.site777.jp/f/*', document_context=None, navigation_done=None,
                      content_loaded=None):
@@ -259,6 +263,11 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
     # いちばん新しく始まった移動の番号（2026-12-07 洗い出し#6）。それより前の移動の失敗は「次の移動に置き換わった
     # だけ」（同じリンクの移動が2回続いて前が ConnectionAborted になる、など）なので、記録に replaced を付ける。
     latest_navigation = [None]
+    # 止めた部品の数（2026-12-22）。pywebview が全部の通信を見る設定（'*'・All）を先に足しているので、document_filter に
+    # 関係なく広告・飾り・スクリプトもここを通る。台データオンラインで1件ずつ記録したら約5分で5,262行になり、診断ログが
+    # 入れ替わって止まった前後が消えた。対象サイトのページ以外は数だけ数え、次の loaded に blocked として残す。
+    blocked_parts = [0]
+    guarded_host = urlsplit(document_filter).hostname
 
     def popup(sender, args):
         # ページの中の処理（PAGE_SCRIPT）で拾えなかった新しい窓。URLだけでこの窓を移動する。
@@ -277,7 +286,11 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
     def document_requested(sender, args):
         if not document_guard(str(args.Request.Uri)):
             args.Response = sender.Environment.CreateWebResourceResponse(None, 403, 'Capture scope blocked', '')
-            note('document_blocked', href=str(args.Request.Uri))
+            href = str(args.Request.Uri)
+            if urlsplit(href).hostname == guarded_host and str(getattr(args, 'ResourceContext', '')) not in PART_CONTEXTS:
+                note('document_blocked', href=href)
+            else:
+                blocked_parts[0] += 1
 
     def content(sender, args):
         navigation = getattr(args, 'NavigationId', None)
@@ -292,7 +305,9 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
         error = None if ok else str(getattr(args, 'WebErrorStatus', '') or '')[:60] or None
         number = getattr(args, 'NavigationId', None)
         replaced = not ok and None not in (number, latest_navigation[0]) and number != latest_navigation[0]
-        note('loaded', ok=ok, status=status, error=error, **({'replaced': True} if replaced else {}))
+        blocked, blocked_parts[0] = blocked_parts[0], 0
+        note('loaded', ok=ok, status=status, error=error, **({'replaced': True} if replaced else {}),
+             **({'blocked': blocked} if blocked else {}))
         if navigation_done is not None:
             try:
                 navigation_done(ok, status if type(status) is int else None, error)
