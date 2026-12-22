@@ -21,6 +21,7 @@ import power
 import daily_learning_archive
 import daily_learning_blind
 import daily_learning_blind_ahead
+import daily_learning_daidata
 import daily_learning_fixed
 from daily_learning import (JST, VERSION, RULE_VERSION, MATURITY, STORE_COUNT, STORE_MODEL, VARIETY_MODEL, History,
                             BLEND_STORES, Journal, LateError, blend_weights, candidate_rates, comparison,
@@ -336,11 +337,15 @@ def method_signature(store):
         # 2026-11-21：分析用JSONの古い形式のゼロ線を直した（daily_learning_archive.start_at_zero）。学習の正解が変わるので、
         # 直す前の日とは別の方式として数える（採用判定で直す前の日と混ぜない）。
         learned += '+' + daily_learning_archive.ZERO_FIX
+        if store in BLIND_STORES:
+            # 2026-12-22：台データオンラインのグラフの縮尺をそろえて盲検モデルへ渡す（daily_learning_daidata）。
+            learned += '+' + daily_learning_daidata.SCALE_FIX
     return f'{learned}|{base}'
 
 
 def _blind_row(row):
-    """BlindModel へ渡す前に P-STATION の機種名変更（daily_learning_names）をそろえる。"""
+    """BlindModel へ渡す前に P-STATION の機種名変更（daily_learning_names）と、台データオンラインのグラフの縮尺をそろえる。"""
+    row = daily_learning_daidata.learning_row(row)
     name = learning_machine(row['store'], row['machine'])
     return row if name == row['machine'] else {**row, 'machine': name}
 
@@ -352,6 +357,17 @@ def _group_name_from_key(key):
         return decoded[2] if isinstance(decoded, list) and len(decoded) >= 3 else None
     except (TypeError, ValueError):
         return None
+
+
+def counted_method(store, day, method):
+    """比較・切り戻しで数えるときの方式の版。台データオンラインの行がまだ無かった対象日は、縮尺をそろえる前と後で
+    計算が同じなので、同じ方式として数える（版が変わっただけで28日の監視の日数を捨てない。2026-12-22）。"""
+    before = '+' + daily_learning_archive.ZERO_FIX
+    after = before + '+' + daily_learning_daidata.SCALE_FIX
+    if (store == 'pscube:c740601:20' and method and day <= daily_learning_daidata.SAME_UNTIL
+            and f'+{daily_learning_blind.VERSION}{before}|' in method):
+        return method.replace(before + '|', after + '|', 1)
+    return method
 
 
 def effective_state(journal, store, method, *, as_of):
@@ -762,7 +778,7 @@ def build_prediction(rows, pscube, target, journal, node=None, history_rows=None
                               status=status,
                               pool=pool_items))
     sources = [Path(__file__), Path(__file__).with_name('daily_learning.py'),
-               Path(daily_learning_blind.__file__), Path(core.__file__),
+               Path(daily_learning_blind.__file__), Path(daily_learning_daidata.__file__), Path(core.__file__),
                Path(__file__).with_name('normal_next_day_model.py'),
                Path(__file__).with_name('daily_learning_pscube.mjs'), SCORING_MJS,
                SCORING_MJS.with_name('data.mjs')]
@@ -891,7 +907,7 @@ def store_days(journal, store, first, last, *, exclude_groups=()):
         groups = body['groups']
         if excluded:
             groups = [g for g in groups if _group_name_from_key(g.get('key')) not in excluded]
-        versions = {g.get('method') for g in groups if g.get('trained')}
+        versions = {counted_method(store, body['target'], g.get('method')) for g in groups if g.get('trained')}
         day = store_day(body['target'], with_candidates(journal, key, groups))
         day['method'] = versions.pop() if len(versions) == 1 else ('混在' if versions else None)
         days.append(day)

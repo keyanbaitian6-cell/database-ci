@@ -116,7 +116,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.method_signature(NAGA).split('|')[0], d.VERSION)
         # 2026-11-28（v6）：幸町・P-STATION は盲検モデルへ移行。BLIND_STORES を空にしたフォールバック時は混合の版。
         self.assertEqual(runtime.method_signature('pscube:c740601:20').split('|')[0],
-                         d.VERSION + '+' + runtime.daily_learning_blind.VERSION + '+' + runtime.daily_learning_archive.ZERO_FIX)
+                         d.VERSION + '+' + runtime.daily_learning_blind.VERSION + '+' + runtime.daily_learning_archive.ZERO_FIX
+                         + '+' + runtime.daily_learning_daidata.SCALE_FIX)
         self.assertEqual(runtime.method_signature(SAI).split('|')[0],
                          d.VERSION + '+' + runtime.daily_learning_blind.VERSION)
         with patch.object(runtime, 'BLIND_STORES', {}):
