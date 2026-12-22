@@ -31,7 +31,7 @@ const PSCUBE_CLOUD_FAILED = 'pscubeCloudFailed';
 const PSCUBE_CLOUD_FAILED_MAX = 120;
 // 取り込みの規則の版。規則を直して貼り替えた最初の実行で、前に取り込めなかった入力をもう一度読む
 // （2026-10-18、アナスロの出典リンクを拒んでPCの閲覧用ファイルが処理されないままだった。版が同じだと再試行されない）。
-const PSCUBE_CLOUD_RULES = '2026-11-10-site777-final-2330';
+const PSCUBE_CLOUD_RULES = '2026-12-22-daidata';
 // 書き出しの一時的な失敗（429・5xx・通信の例外）は、同じ実行の中でこの回数まで少し待って試す（1秒・2秒）。
 const PSCUBE_CLOUD_WRITE_TRIES = 3;
 
@@ -39,7 +39,7 @@ const PSCUBE_CLOUD_WRITE_TRIES = 3;
 class PscubeCloudTransient extends Error {}
 
 // Google Apps ScriptにはブラウザのURLクラスがないため、共通パーサーが使う部分を実装する。
-// P’s CUBEのページ、アナスロの出典、サイトセブンのP-STATION全台表の出典だけを検証する。
+// P’s CUBEのページ、アナスロの出典、サイトセブン・台データオンラインのP-STATION全台表の出典だけを検証する。
 // 出典URLをここから取得する処理はない。
 // 出典を拒むと、アナスロの記録を含むPCの閲覧用ファイル全体が取り込めなくなる（2026-10-18、10/17以降が共有に出なかった）。
 class PscubeCloudUrl {
@@ -47,23 +47,25 @@ class PscubeCloudUrl {
     if (typeof raw !== 'string') throw new Error('P’s CUBEのリンクが不正です。');
     const anaslo = raw.match(/^https:\/\/ana-slo\.com(\/[^?#\s]*)(?:\?([^#]*))?(#.*)?$/);
     const site777 = raw.match(/^https:\/\/m\.site777\.jp(\/f\/D3300\.do)(?:\?([^#]*))?(#.*)?$/);
-    const match = anaslo || site777 || raw.match(/^https:\/\/www\.pscube\.jp(\/dedamajyoho-P-townDMMpachi\/c\d+\/cgi-bin\/nc-v(?:03-001|05-011|06-001)\.php)(?:\?([^#]*))?(#.*)?$/);
+    const daidata = raw.match(/^https:\/\/daidata\.goraggio\.com(\/101200\/unit_list)(?:\?([^#]*))?(#.*)?$/);
+    const match = anaslo || site777 || daidata || raw.match(/^https:\/\/www\.pscube\.jp(\/dedamajyoho-P-townDMMpachi\/c\d+\/cgi-bin\/nc-v(?:03-001|05-011|06-001)\.php)(?:\?([^#]*))?(#.*)?$/);
     if (!match) throw new Error('P’s CUBEのリンクが不正です。');
-    this.origin = anaslo ? 'https://ana-slo.com' : site777 ? 'https://m.site777.jp' : 'https://www.pscube.jp';
+    this.origin = anaslo ? 'https://ana-slo.com' : site777 ? 'https://m.site777.jp' : daidata ? 'https://daidata.goraggio.com' : 'https://www.pscube.jp';
     this.username = this.password = '';
     this.pathname = match[1]; this.hash = match[3] || ''; this.href = raw;
-    const params = new Map(), all = new Map();
+    const params = new Map(), all = new Map(), rawKeys = [];
     for (const pair of (match[2] || '').split('&')) {
       if (!pair) continue;
       const at = pair.indexOf('=');
       const decode = s => decodeURIComponent(s.replace(/\+/g, ' '));
       const key = decode(at < 0 ? pair : pair.slice(0, at));
       const value=decode(at < 0 ? '' : pair.slice(at + 1));
+      rawKeys.push(key);
       if (!params.has(key)) params.set(key, value);
       if (!all.has(key)) all.set(key,[]);
       all.get(key).push(value);
     }
-    this.searchParams = {get: key => params.has(key) ? params.get(key) : null, has: key => params.has(key),getAll:key=>all.get(key)||[]};
+    this.searchParams = {get: key => params.has(key) ? params.get(key) : null, has: key => params.has(key), getAll: key => all.get(key) || [], keys: () => rawKeys.slice()};
   }
 }
 const URL = PscubeCloudUrl;
@@ -610,7 +612,7 @@ function viewerNetCapture(value) {
 function netCaptureLabel(record) {
   if (Number.isSafeInteger(record.net_medals)) return record.net_medals === 0 ? '取得済み（0枚）' : '取得済み';
   // グラフから推定差枚を付けた台は、正確な差枚とは分けて「推定あり」（PC net_capture_label と同じ）。
-  if (['anaslo','site777'].includes(record.source_site)) return record.net_estimate != null ? '出典に差枚なし（推定あり）' : '出典に差枚なし';
+  if (['anaslo','site777','daidata'].includes(record.source_site)) return record.net_estimate != null ? '出典に差枚なし（推定あり）' : '出典に差枚なし';
   const reason = record.net_capture?.reason;
   return ({missing_series:'日別の系列なし',empty:'元数値が空',short_series:'元数値の点が不足',
     invalid_points:'元数値の形式不正',invalid_net:'差枚の範囲不正',invalid_response:'応答の形式不正',
@@ -892,9 +894,9 @@ function site777Final(r) {
   return !Number.isFinite(captured) || !Number.isFinite(start) || captured >= start + (23 * 60 + 30) * 60000;
 }
 
-// 確定前のサイトセブンの台を、あとで取り込んだサイトセブンの台で置き換えるか（PC site777_supersedes・Dart site777Supersedes と同じ）。
+// 確定前のサイトセブン・台データオンラインの台を、あとで取り込んだ台で置き換えるか（PC site777_supersedes・Dart site777Supersedes と同じ）。
 function site777Supersedes(old, fresh) {
-  if (!old || old.source_site !== 'site777' || fresh?.source_site !== 'site777' || site777Final(old)) return false;
+  if (!old || !['site777', 'daidata'].includes(old.source_site) || !['site777', 'daidata'].includes(fresh?.source_site) || site777Final(old)) return false;
   const before = Date.parse(old.source_captured_at), after = Date.parse(fresh.source_captured_at);
   return Number.isFinite(before) && Number.isFinite(after) && after > before;
 }
@@ -935,6 +937,39 @@ function validateSite777Record(r) {
     fail('サイトセブンの画像とグラフ座標が一致しません。');
 }
 
+/** 台データオンラインはP-STATION（101200）の20スロ補完専用。差枚・ART欠損を0に変えない。 */
+function validateDaidataRecord(r) {
+  let u; try {u=new URL(r.source_url);} catch {fail('台データオンラインの出典が不正です。');}
+  const seenKeys = new Set();
+  for (const k of u.searchParams.keys()) {
+    if (seenKeys.has(k)) fail('台データオンラインの出典URLに重複項目があります。');
+    seenKeys.add(k);
+  }
+  const model = u.searchParams.get('model') || '';
+  const hist = u.searchParams.get('hist_num');
+  if (u.origin!=='https://daidata.goraggio.com' || u.username || u.password || u.pathname!=='/101200/unit_list' ||
+      u.searchParams.get('ps')!=='S' || u.searchParams.get('ballPrice')!=='20.00' || u.searchParams.get('tab')!=='graph' ||
+      !model.trim() || model.length>200 || (hist!==null && !/^[0-7]$/.test(hist)) ||
+      r.store!=='c740601' || r.rate!=='20' || !validDay(r.day) ||
+      typeof r.source_machine!=='string' || !r.source_machine.trim() ||
+      typeof r.source_sha256!=='string' || !/^[0-9a-f]{64}$/.test(r.source_sha256) ||
+      ['my','at_art','graph','detail_url','observed_at','net_medals'].some(k=>!Object.hasOwn(r,k)) ||
+      ['detail_url','observed_at','net_medals'].some(k=>r[k]!==null) || Object.hasOwn(r,'net_estimate') || r.net_capture!=null ||
+      ['my','at_art'].some(k=>r[k]!==null&&(!integer(r[k])||r[k]>1000000))) fail('台データオンラインの出典・数値・欠損値が不正です。');
+  const captured=Date.parse(r.source_captured_at);
+  const age=Number.isFinite(captured)?(Date.parse(new Date(captured+9*3600000).toISOString().slice(0,10))-Date.parse(r.day))/86400000:NaN;
+  if (r.source_day_label!==r.day || typeof r.source_captured_at!=='string' || !r.source_captured_at.endsWith('+09:00') || !(age>=0&&age<=9))
+    fail('台データオンラインの採取日と営業日が不正です。');
+  const s=r.source_graph,g=r.graph;
+  if (!s || s.format!=='daidata-svg-v1' || s.width!==370 || s.height!==400 ||
+      typeof s.svg_sha256!=='string' || !/^[0-9a-f]{64}$/.test(s.svg_sha256)) fail('台データオンラインの原グラフ情報が不正です。');
+  if (g===null && ['zero_line_unknown','curve_unknown'].includes(s.error)) return;
+  if (!g || g.kind!=='daily' || !Number.isFinite(g.zero_y) || g.zero_y<0 || g.zero_y>400 ||
+      !Array.isArray(g.points) || g.points.length<2 || g.points.length>5000 ||
+      g.points.some(p=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)||p[0]<0||p[0]>370||p[1]<0||p[1]>400))
+    fail('台データオンラインのグラフ座標が不正です。');
+}
+
 function validateData(raw) {
   if (raw?.format !== FORMAT || raw.version !== 1 || !Array.isArray(raw.machines) || !Array.isArray(raw.records) || (raw.history !== true && raw.records.length > 200000) || raw.machines.length > 10000) fail('P’s CUBEの保存ファイルではありません。');
   if (raw.history === true) {
@@ -947,7 +982,7 @@ function validateData(raw) {
     return { store: r.store, rate: r.rate, machine: r.machine.trim() };
   };
   const machines = raw.machines.map(m => {
-    const base = basic(m), external = ['anaslo','site777'].includes(m.source_site) && m.url == null;
+    const base = basic(m), external = ['anaslo','site777','daidata'].includes(m.source_site) && m.url == null;
     const url = external ? null : sameStore(m.url, base.store);
     if ((!external && (!url.pathname.endsWith('nc-v05-011.php') || url.searchParams.get('bai') !== base.rate ||
         (url.searchParams.has('cd_ps') && url.searchParams.get('cd_ps') !== '2'))) ||
@@ -957,13 +992,14 @@ function validateData(raw) {
       ...(external ? {source_site: m.source_site} : {}) };
   });
   const records = raw.records.map(r => {
-    const base = basic(r), anaslo = r.source_site === 'anaslo', site777 = r.source_site === 'site777', external = anaslo || site777;
+    const base = basic(r), anaslo = r.source_site === 'anaslo', site777 = r.source_site === 'site777', daidata = r.source_site === 'daidata', external = anaslo || site777 || daidata;
     const url = external ? null : sameStore(r.detail_url, base.store);
     if (!integer(r.rack) || r.rack < 1 || !validDay(r.day) || (!external && (!url.pathname.endsWith('nc-v06-001.php') ||
         url.searchParams.get('cd_dai') !== String(r.rack) || url.hash !== `#${r.day.replaceAll('-', '')}`))) fail('台番号・営業日・リンクが一致しません。');
     if (anaslo) validateAnasloRecord(r);
     if (site777) validateSite777Record(r);
-    for (const k of site777 ? ['bb','rb','games'] : external ? ['bb', 'rb', 'at_art', 'games'] : ['bb', 'rb', 'at_art', 'games', 'my']) if (!integer(r[k])) fail('台の数値が不正です。');
+    if (daidata) validateDaidataRecord(r);
+    for (const k of (site777 || daidata) ? ['bb','rb','games'] : external ? ['bb', 'rb', 'at_art', 'games'] : ['bb', 'rb', 'at_art', 'games', 'my']) if (!integer(r[k])) fail('台の数値が不正です。');
     if (r.net_medals != null && (!Number.isSafeInteger(r.net_medals) || Math.abs(r.net_medals) > 1000000)) fail('差枚の数値が不正です。');
     if (r.net_estimate != null && !(anaslo ? validNetEstimate(r.net_estimate) : site777 && validSite777NetEstimate(r.net_estimate))) fail('推定差枚の形式が不正です。');
     let graph = null;
@@ -982,7 +1018,7 @@ function validateData(raw) {
       ...(external ? {source_site:r.source_site, source_url:r.source_url, source_sha256:r.source_sha256,
         source_machine:r.source_machine, source_graph:r.source_graph,
         ...(anaslo ? {source_probabilities:r.source_probabilities} : {})} : {}),
-      ...(site777 ? {source_day_label:r.source_day_label, source_captured_at:r.source_captured_at} : {}),
+      ...((site777 || daidata) ? {source_day_label:r.source_day_label, source_captured_at:r.source_captured_at} : {}),
       ...(external ? {net_medals:null} : r.net_medals == null ? {} : {net_medals: r.net_medals}),
       ...(external && r.net_estimate != null ? {net_estimate: {value: r.net_estimate.value, sure: r.net_estimate.sure, method: r.net_estimate.method}} : {}),
       ...(netCapture ? {net_capture:netCapture} : {}) };
@@ -1005,14 +1041,14 @@ function mergeData(stored, incoming) {
   const machines = new Map(old.machines.map(m => [machineKey(m), m]));
   for (const m of fresh.machines) {
     const previous = machines.get(machineKey(m));
-    if (previous && ['anaslo','site777'].includes(m.source_site)) continue;
+    if (previous && ['anaslo','site777','daidata'].includes(m.source_site)) continue;
     machines.set(machineKey(m), { ...m, expected_count: m.expected_count ?? previous?.expected_count ?? null,
       machine_type: m.machine_type ?? previous?.machine_type ?? null });
   }
   const completeDays = new Set(fresh.history_days || []), freshKeys = new Set(fresh.records.map(recordKey));
   const records = new Map(old.records.filter(r => !completeDays.has(r.day) || freshKeys.has(recordKey(r))).map(r => [recordKey(r), r]));
   const rackDayKey = r => JSON.stringify([r.store, r.rate, r.rack, r.day]);
-  // 台・日 → Map(記録の鍵 → 記録)。補完と正規記録・サイトセブン更新の衝突を、機種名の表記違いや取り込み順によらず同じ規則で解決する。
+  // 台・日 → Map(記録の鍵 → 記録)。補完と正規記録・サイトセブン/台データオンライン更新の衝突を、機種名の表記違いや取り込み順によらず同じ規則で解決する。
   const occupied = new Map();
   for (const [key, r] of records) {
     const id = rackDayKey(r);
@@ -1024,23 +1060,24 @@ function mergeData(stored, incoming) {
     const id = rackDayKey(r);
     let occupants = occupied.get(id);
     if (!occupants) { occupants = new Map(); occupied.set(id, occupants); }
-    const isSupplement = ['anaslo', 'site777'].includes(r.source_site);
+    const isSupplement = ['anaslo', 'site777', 'daidata'].includes(r.source_site);
     // 正規記録は同じ店・貸玉・営業日・台番号の補完記録（別表記を含む）を置き換える。正規記録同士の別名衝突は自動削除しない。
-    // サイトセブンはアナスロまたは確定前のサイトセブンだけを置き換え、正規記録・確定済みサイトセブンは置き換えない。
+    // サイトセブン・台データオンラインはアナスロまたは確定前記録だけを置き換え、正規記録・確定済み記録は置き換えない。
     if (!isSupplement) {
       for (const [oldKey, oldRec] of [...occupants]) {
-        if (['anaslo', 'site777'].includes(oldRec.source_site) && oldKey !== key) {
+        if (['anaslo', 'site777', 'daidata'].includes(oldRec.source_site) && oldKey !== key) {
           records.delete(oldKey);
           occupants.delete(oldKey);
         }
       }
-    } else if (r.source_site === 'site777') {
+    } else if (r.source_site === 'site777' || r.source_site === 'daidata') {
       const blocked = [...occupants.values()].some(oldRec => oldRec.source_site !== 'anaslo' && !site777Supersedes(oldRec, r));
       if (!blocked) {
         const prior = occupants.get(key);
-        // 画像とゼロ線が一致する簡略曲線だけ、既存の詳しい点列を保つ。不明の曲線は不明のままにする。
-        const keepGraph = prior?.source_site === 'site777' && prior.graph && r.graph &&
-          prior.source_graph.image_sha256 === r.source_graph.image_sha256 &&
+        // 原グラフ（画像またはSVG）とゼロ線が一致する簡略曲線だけ、既存の詳しい点列を保つ。不明の曲線は不明のままにする。
+        const keepGraph = prior?.source_site === r.source_site && prior.graph && r.graph &&
+          ((r.source_site === 'site777' && prior.source_graph?.image_sha256 === r.source_graph?.image_sha256) ||
+           (r.source_site === 'daidata' && prior.source_graph?.svg_sha256 === r.source_graph?.svg_sha256)) &&
           prior.graph.zero_y === r.graph.zero_y && prior.graph.points.length > r.graph.points.length;
         for (const oldKey of occupants.keys()) {
           if (oldKey !== key) records.delete(oldKey);
@@ -1074,7 +1111,7 @@ function mergeData(stored, incoming) {
       continue;
     }
     if (!previous) { records.set(key, r); occupants.set(key, r); continue; }
-    if (['anaslo','site777'].includes(previous.source_site) && !isSupplement) { records.set(key, r); occupants.set(key, r); continue; }
+    if (['anaslo','site777','daidata'].includes(previous.source_site) && !isSupplement) { records.set(key, r); occupants.set(key, r); continue; }
     const sameNumbers = ['bb', 'rb', 'at_art', 'games', 'my'].every(k => previous[k] === r[k]);
     const oldTime = Date.parse(previous.observed_at), newTime = Date.parse(r.observed_at);
     const older = Number.isFinite(oldTime) && Number.isFinite(newTime)
@@ -1109,7 +1146,7 @@ function mergeNetSupplement(stored, incoming, report = {}) {
   for (const value of fresh.records.filter(r=>r.net_medals!=null)) {
     const key=recordKey(value),r=records.get(key);
     if (!r) {report.unmatched++;continue;}
-    if (['anaslo','site777'].includes(r.source_site) || ['anaslo','site777'].includes(value.source_site) || !['bb','rb','at_art','games','my'].every(k=>r[k]===value[k])) {report.mismatched++;continue;}
+    if (['anaslo','site777','daidata'].includes(r.source_site) || ['anaslo','site777','daidata'].includes(value.source_site) || !['bb','rb','at_art','games','my'].every(k=>r[k]===value[k])) {report.mismatched++;continue;}
     if (r.net_medals!=null) {report.known++;continue;}
     report.applied++;
     records.set(key,{...r,net_medals:value.net_medals,...(value.net_capture ? {net_capture:value.net_capture} : {})});
@@ -1891,8 +1928,8 @@ function vhPscube(folder, base, props, startedAt) {
         const previous = new Map(old.data.records.map(r => [recordKey(r), r]));
         fresh = {...fresh, records: fresh.records.map(r => {
           const prior = previous.get(recordKey(r));
-          // サイトセブンの曲線は画像の出典も照合する共通の統合処理に任せる。
-          if (prior?.source_site === 'site777' || r.source_site === 'site777') return r;
+          // サイトセブン・台データオンラインの曲線は原グラフの出典も照合する共通の統合処理に任せる。
+          if (['site777', 'daidata'].includes(prior?.source_site) || ['site777', 'daidata'].includes(r.source_site)) return r;
           const same = prior && ['bb', 'rb', 'at_art', 'games', 'my'].every(k => prior[k] === r[k]);
           // 新旧ともグラフなしならkindも両方undefinedになる。点列のある原本だけを保護する。
           const previousPoints = prior?.graph?.points;

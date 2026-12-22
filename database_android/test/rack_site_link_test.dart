@@ -25,45 +25,49 @@ void main() {
     );
   });
 
-  test('P-STATIONはサイトセブンの出玉詳細（共有カレンダーと同じ値）', () {
-    const models = {1286: '120141'};
-    String? site777(String day, [DateTime? at]) =>
-        rackSiteUrl('pscube:c740601:20', 1286, day, at ?? now, models: models);
-    const base = 'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141';
-    expect(site777('2026-11-14'), '$base&dtdd=0&dn=1286');
-    expect(site777('2026-11-13'), '$base&dtdd=1&dn=1286');
+  test('P-STATIONは台データオンラインの台別詳細（共有カレンダーと同じ値・機種コード不要）', () {
+    String? daidata(String day, [DateTime? at]) =>
+        rackSiteUrl('pscube:c740601:20', 1286, day, at ?? now);
+    const base = 'https://daidata.goraggio.com/101200/detail?unit=1286';
+    expect(daidata('2026-11-14'), '$base&target_date=2026-11-14');
+    expect(daidata('2026-11-13'), '$base&target_date=2026-11-13');
     expect(
-      site777('2026-11-15'),
-      '$base&dtdd=0&dn=1286',
-      reason: '翌日の分は今日の分を開く',
+      daidata('2026-11-15'),
+      '$base&target_date=2026-11-14',
+      reason: '翌日の分は当営業日の分を開く',
     );
     expect(
-      site777('2026-11-13', DateTime.parse('2026-11-14T02:30:00+09:00')),
-      '$base&dtdd=0&dn=1286',
+      daidata('2026-11-13', DateTime.parse('2026-11-14T02:30:00+09:00')),
+      '$base&target_date=2026-11-13',
       reason: '3時までは前の営業日',
     );
-    expect(site777('2026-11-08'), '$base&dtdd=6&dn=1286');
-    expect(site777('2026-11-07'), '$base&dtdd=7&dn=1286');
-    expect(site777('2026-11-06'), isNull, reason: 'サイトが見せる8日分より古い日はリンクにしない');
+    expect(
+      daidata('2026-11-14', DateTime.parse('2026-11-14T02:30:00+09:00')),
+      '$base&target_date=2026-11-13',
+      reason: '3時前は翌営業日扱いのため当営業日（前日）を開く',
+    );
+    expect(daidata('2026-11-08'), '$base&target_date=2026-11-08');
+    expect(daidata('2026-11-07'), '$base&target_date=2026-11-07');
+    expect(daidata('2026-11-06'), isNull, reason: 'サイトが見せる8日分より古い日はリンクにしない');
     for (final day in [
       '2026-13-01',
       '2026-11-00',
       '2026-00-10',
       '2026-11-31',
     ]) {
-      expect(site777(day), isNull, reason: day);
+      expect(daidata(day), isNull, reason: day);
     }
     expect(
-      rackSiteUrl('pscube:c740601:20', 1287, '2026-11-14', now, models: models),
-      isNull,
-      reason: '機種の番号が分からない台はリンクにしない',
+      rackSiteUrl('pscube:c740601:20', 1287, '2026-11-14', now),
+      'https://daidata.goraggio.com/101200/detail?unit=1287&target_date=2026-11-14',
+      reason: '台データオンラインは機種コード不要で全台リンクできる',
     );
     expect(
-      rackSiteUrl('pscube:c999999:20', 1286, '2026-11-14', now, models: models),
+      rackSiteUrl('pscube:c999999:20', 1286, '2026-11-14', now),
       isNull,
     );
     expect(
-      site777('2026-11-14')!.contains('pscube.jp'),
+      daidata('2026-11-14')!.contains('pscube.jp'),
       isFalse,
       reason: 'P’s CUBEへは飛ばさない',
     );

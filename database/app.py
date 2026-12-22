@@ -167,6 +167,17 @@ def site777_browser_command(window_id=None):
     return command, here
 
 
+def daidata_browser_command(window_id=None):
+    """台データオンライン（P-STATION 101200）をAndroidスマホとして開くブラウザ（daidata_browser.py）を別の窓で開くコマンド。"""
+    if getattr(sys, 'frozen', False):
+        raise OSError('配布版（EXE）からは開けません。database/start.cmd から開いてください。')
+    here = Path(__file__).resolve().parent
+    command = [sys.executable, str(here / 'daidata_browser.py'), str(here / 'data')]
+    if window_id:
+        command.append(str(window_id))
+    return command, here
+
+
 def decode_machine_token(token):
     if not token:
         return None
@@ -961,14 +972,18 @@ def _main_window():
     ttk.Button(imports, text='アナスロから補う（P-STATION・幸町）',
                command=lambda: open_anaslo_converter()).grid(row=1, column=1, sticky='ew', ipadx=22, ipady=9,
                                                              padx=(14, 0), pady=(9, 0))
+    # 台データオンライン（P-STATION 101200）をスマホとして開く取り込み（2026-12-22）。
+    ttk.Button(imports, text='台データオンラインを開く（P-STATION・スマホ）',
+               command=lambda: open_daidata_browser()).grid(row=2, column=0, columnspan=2, sticky='ew',
+                                                            ipadx=22, ipady=9, pady=(9, 0))
     # メルヘン2店舗の一括取り込み（2026-11-28）。上の「メルヘンワールドを取り込む」は1窓ずつの操作用に残す。
     bulk_button = ttk.Button(imports, text='メルヘン2店舗を一括取り込み（長町南・幸町 × 上・下・10機種目からの6窓）',
                              command=lambda: open_meruhen_bulk())
-    bulk_button.grid(row=2, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(9, 0))
+    bulk_button.grid(row=3, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(6, 0))
     # ベガスベガス名掛丁店の一括取り込み（2026-12-10 利用者「別ボタンで3窓」）。
     vegas_bulk_button = ttk.Button(imports, text='ベガス名掛丁を一括取り込み（上・下・10機種目からの3窓）',
                                    command=lambda: open_vegas_bulk())
-    vegas_bulk_button.grid(row=3, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(6, 0))
+    vegas_bulk_button.grid(row=4, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(6, 0))
     bulk_rows = ttk.Frame(tab_home)
     bulk_rows.pack(anchor='w', fill='x', pady=(6, 0))
     # よく使うボタン（まとめ・記録・取り消し・パチンコ）を取り込みのすぐ下に。窓が小さいときに見切れても困らない
@@ -1805,6 +1820,56 @@ def _main_window():
                              poll_notice=lambda: site777_browser.take_wait_message(DATA_DIR, window_id))
         logbox.insert('end', 'サイトセブンをスマホとして、クレジットカード会員のログイン画面から開きました。'
                       'ログインしたら、P-STATIONの20スロを表示し、取り込みカードの日付（から・まで）を確認して開始してください。\n')
+        logbox.see('end')
+
+    daidata_process = []
+
+    def open_daidata_browser():
+        daidata_process[:] = [p for p in daidata_process if p.poll() is None]
+        import uuid
+        window_id = uuid.uuid4().hex[:12]
+        try:
+            command, folder = daidata_browser_command(window_id)
+            process = subprocess.Popen(command, cwd=str(folder))
+        except OSError as exc:
+            messagebox.showerror('起動できません', f'台データオンラインを開けません：{exc}', parent=root)
+            return
+        daidata_process.append(process)
+        import daidata_browser
+
+        def daidata_backup_note():
+            try:
+                note = daidata_browser.take_backup_message(DATA_DIR, window_id)
+            except Exception as error:  # noqa: BLE001
+                error_log.record(DATA_DIR, 'daidata.backup_note', error)
+                return
+            if note:
+                logbox.insert('end', f'台データオンライン：{note}。\n')
+                logbox.see('end')
+                return
+            try:
+                import daidata_session
+                left = daidata_session.backup_left_due(DATA_DIR)
+                serial = daidata_session.current_save_serial(DATA_DIR) if left else None
+            except Exception as error:  # noqa: BLE001
+                error_log.record(DATA_DIR, 'daidata.backup_left', error)
+                return
+            if left:
+                def written(result):
+                    if not result.error and not any('未設定' in n for n in result.value.get('notices', [])):
+                        daidata_session.finish_backup(DATA_DIR, serial)
+                logbox.insert('end', '台データオンライン：まだ書き出していない保存があり、取り込み中の窓も無いため、'
+                              'PC本体でバックアップ・閲覧用ファイルを書き出します。\n')
+                logbox.see('end')
+                schedule_outputs(reason='台データオンラインの窓を閉じたあと', pscube=True, done=written)
+
+        watch_capture_window(process, '台データオンライン', lambda: daidata_browser.take_finished_message(DATA_DIR, window_id),
+                             after_auto=lambda message: save_forward_after('台データオンライン', message),
+                             take_stop=lambda: daidata_browser.take_stop_message(DATA_DIR, window_id),
+                             after_close=daidata_backup_note,
+                             poll_notice=lambda: daidata_browser.take_wait_message(DATA_DIR, window_id))
+        logbox.insert('end', '台データオンライン（P-STATION 20スロ）をスマホとして開きました。'
+                      '利用規約の確認画面が出たら内容を確認して同意し、取り込みカードの日付（から・まで）を確認して開始してください。\n')
         logbox.see('end')
 
     def open_pscube_import():

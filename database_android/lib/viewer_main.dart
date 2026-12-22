@@ -1635,7 +1635,7 @@ class _ViewerHomeState extends State<ViewerHome> {
             onTapRack: (rk) {
               final u = urlFor(rk);
               if (u != null && !opener(u)) {
-                final site = isPscubeStore(calStore) ? 'サイトセブン' : 'メルヘン';
+                final site = isPscubeStore(calStore) ? '台データオンライン' : 'メルヘン';
                 _say('$rk番の$siteのページを開けませんでした。');
               }
             },

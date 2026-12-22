@@ -210,18 +210,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('L MHRサンブレイクXA'), findsOneWidget);
     expect(find.text('1290番'), findsOneWidget);
-    expect(find.byTooltip('1290番の11月11日（水）のデータをサイトセブンで開く'), findsNothing);
+    expect(
+      find.byTooltip('1290番の11月11日（水）のデータを台データオンラインで開く'),
+      kIsWeb ? findsOneWidget : findsNothing,
+    );
     expect(opened, isEmpty, reason: '表示だけではリンク先を開かない');
 
     Finder link(String day) =>
-        find.byTooltip('1286番の${dailyDateLabel(day)}のデータをサイトセブンで開く');
+        find.byTooltip('1286番の${dailyDateLabel(day)}のデータを台データオンラインで開く');
     final current = link('2026-11-11');
     if (kIsWeb) {
       expect(current, findsOneWidget, reason: '日本時間3時前の翌日候補は当営業日を開く');
       await tester.ensureVisible(current);
       await tester.tap(current);
       expect(opened, [
-        'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=0200&dtdd=0&dn=1286',
+        'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-11',
       ]);
     } else {
       expect(current, findsNothing);
@@ -235,7 +238,10 @@ void main() {
     if (kIsWeb) {
       await tester.ensureVisible(recent);
       await tester.tap(recent);
-      expect(opened.last, contains('&dtdd=7&dn=1286'));
+      expect(
+        opened.last,
+        'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-04',
+      );
     }
     await pickDay(tester, '${dailyDateLabel('2026-11-03')}・過去日');
     expect(link('2026-11-03'), findsNothing, reason: '8日前はリンクの対象外');
@@ -246,7 +252,7 @@ void main() {
     await tester.tap(find.text('長町南').last);
     await tester.pumpAndSettle();
     expect(find.text('101番'), findsOneWidget);
-    expect(find.byTooltip('101番の11月3日（火）のデータをサイトセブンで開く'), findsNothing);
+    expect(find.byTooltip('101番の11月3日（火）のデータを台データオンラインで開く'), findsNothing);
   });
 
   // 2026-11-12：4画面で同じ順・意味にそろえた表示。

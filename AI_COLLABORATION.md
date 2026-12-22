@@ -2915,3 +2915,33 @@
 - 判断：サイト側の保護（アクセス集中によるものと推測。サイトは理由を出さないので未確認）。すり抜けない。0:56 に幸町の窓をすべて閉じた。残りは Lゴッドイーターリザレクション 1/9台・SマイジャグラーⅥ 11/19台（12/21分）。
 - 次に気をつけること：1店に5窓（17・28機種目からの普通の窓を足した形）は、ふだんの一括（1店3窓）よりアクセスが多い。保護ページに転送されたら、窓をすべて閉じて時間を置く。残りは時間を置いてから1窓で取り込む（利用者の判断待ち）。
 - 同じ夜の別件：12/21 23:47 に全窓の WebView2 の GPU プロセスが一斉に落ちた（`process_failed GpuProcessExited`）。ベガス名掛丁・上が `cookies_permission`（Cookie を有効にしての案内、ボタン無し）で止まり、窓を閉じて1窓だけ開き直して進んだ。名掛丁 12/21 は 256/256台で完了。
+
+## 2026-12-22 夜 Antigravity：P-STATION（20円スロット）の取り込み元・台番リンクを台データオンライン（101200）へ対応（未送信・未公開・Google同期未貼替）
+
+- 依頼：利用者「`https://daidata.goraggio.com/101200` サイトセブンが閲覧できなくなったのでピーステーションはここからになります。スマホからのアクセスでとりこめるようにおねがいします」。基準 `3a8f0b8`。
+- 方針（利用者と合意済み）：
+  1. PC版アプリ（`database/`）からサイトセブンと同じ Android スマホの名乗り（User-Agent・Client Hints・タッチ操作）で WebView2 ブラウザ窓を開き、表示済み DOM と遅延読み込みの SVG グラフを自動取り込みする（独自 HTTP 通信・URL 推測なし）。初回利用規約（`/101200/accept`）は利用者が確認用ブラウザ窓で同意済み（Cookie は `database/data/daidata-webview` に独立保持）。
+  2. 全画面（PC・Google同期 `pscube_cloud_sync.gs`・閲覧ページ `database-viewer`・共有カレンダー `database-share`・Android ソース `database_android`）へ反映し、P-STATION の台番リンクもサイトセブンから台データオンライン（`https://daidata.goraggio.com/101200/detail?unit=<台番>&target_date=<営業日>`、機種コード不要で全308台対応・当日〜7日前の8日分）へ切り替える。
+  3. グラフ縦軸ラベルがホール設定で非表示・動的縮尺のため、差枚は `net_medals: null`（根拠のない推定差枚は付けない）。採点・翌日候補・日次学習・前向き検証は BB・RB・AT/ART・G数・MY・SVGグラフ（終点・維持）で従来どおり動作する。
+- 主な変更：
+  - PC 新規：`database/daidata_import.py`・`database/daidata_session.py`・`database/daidata_browser.py`・`database/daidata_samples.py`・`database/assets/daidata_capture.js`・`database/assets/daidata_overlay.js`・`database/assets/daidata_waiting.js`
+  - PC 既存：`database/app.py`（ホーム画面ボタン「台データオンラインを開く（P-STATION・スマホ）」）・`database/pscube_import.py`（`source_site='daidata'` 検証・マージ・23:30確定前後上書き規則・同SVGハッシュ簡略曲線保護）・`database/pscube_report.py`・`database/pscube_health.py`・`database/pscube_validation_export.py`・`database/forward_validation.py`・`database/daily_learning_runtime.py`（`daidata-staging/<day>-low.json` 連携）
+  - Android / 閲覧ページ：`database_android/lib/pscube_viewer_data.dart`・`pscube_store.dart`・`capture_health.dart`・`rack_site_link.dart`・`daily_learning_page.dart`・`viewer_main.dart`・`pscube_validation_page.dart`
+  - Web / Google同期 / 共有カレンダー：`database_android/web/pscube/data.mjs`・`web/capture_health.mjs`・`tool/pscube_cloud_sync_runtime.js`・`tool/viewer_history_adapters.js`・`tool/pscube_cloud_sync.gs`（再生成、LF SHA-256 先頭12文字 `5061e894f49a`）・`tool/meruhen_cloud_sync.gs`（共通生成部追従、`7de2055ad27c`）・`share_viewer/capture_health.mjs`・`share_viewer/daily_learning.mjs`
+  - 試験新規・更新：`database/tests/test_daidata_browser.py`・`test_daidata_import.py`・`test_daidata_session.py`・`smoke_daidata_session.py`、`database_android/test/fixtures/daidata_backup.json`、`database_android/test/daidata_import_test.dart`・`rack_site_link_test.dart`・`daily_learning_page_test.dart`・`pscube_validation_page_test.dart`、`database_android/tool/test_daidata_import.mjs`・`test_daidata_capture_browser.mjs`・`test_daily_learning.mjs`・`test_event_candidates.mjs`・`test_pscube_browser.mjs`
+- 未実施・確認待ち（利用者の指示待ち）：
+  - **GitHub 送信（`python tools/push_ci.py`）**：未送信（後半月のため送信先は `database-ci`）
+  - **閲覧ページ（`database-viewer`）・共有カレンダー（`database-share`）の公開**：未公開
+  - **Google スクリプト（`pscube_cloud_sync.gs`）の貼り替え**：未貼替（**貼り替えが必要**。`GOOGLE_SCRIPTS.md` 準拠・設定の引き継ぎ必須）
+  - **Android APK**：未更新（利用者の指示待ち）
+  - **PC アプリ**：`database/start.cmd` で起動し直してから、実サイトでの初回自動取り込みを確認する。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 保存済み実画面HTML（6ページ）の読み取り・SVG解析・検証 | 済 | ローカル保存HTMLに対し `daidata_capture.js` → `daidata_import.py` 全6ページ（一覧62機種・マイジャグV・ゴージャグ3の31台）通過 |
+| PC・Android・Web・Google同期の `daidata` 検証・マージ規則統一 | 済 | `test_daidata_import.py`（6件）・`test_daidata_session.py`（5件）・`test_daidata_browser.py`（6件）・`daidata_import_test.dart`（4件）・`test_daidata_import.mjs`（4件）すべて通過 |
+| 実 WebView2 での31台リスト・遅延SVGグラフ・共通カード枠動作 | 済 | `database/tests/smoke_daidata_session.py`（localhost模擬、`ok: true`, `list_rows: 31`, `parsed_graphs: 31`） |
+| Playwright での一覧バッジ・カード操作・遅延読込検証 | 済 | `database_android/tool/test_daidata_capture_browser.mjs` 通過 |
+| 閲覧ページ・共有カレンダーの P-STATION 台番リンク切替 | 済 | `rack_site_link_test.dart`・`daily_learning_page_test.dart`・`test_daily_learning.mjs`・`test_event_candidates.mjs` 通過 |
+| 全体回帰ゲート（PC・Flutter・静的解析・Webビルド・JS全114本） | 済 | `check_before_build.sh`（`C:\w\cbw-daidata2`）**ALL PASSED**（PC 1,682件・UTC 32件・Flutter 1,008件・analyze 0エラー・JS 114ファイル） |
+| 実サイトでの通し自動取り込み・Google同期反映・iPhone表示 | 未確認 | PC再起動・Google同期貼替・Web公開後に利用者環境で確認 |

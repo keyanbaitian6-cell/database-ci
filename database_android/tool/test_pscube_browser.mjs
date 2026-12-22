@@ -202,7 +202,7 @@ try {
   assert.ok(driveRequests.some(url=>url.includes('file=pscube')));
   await page.getByRole('button',{name:'検証候補',exact:true}).click();
   await page.getByText('保存時刻 08:30:00（日本時間）',{exact:true}).waitFor();
-  await page.getByText(/確定前のサイトセブン記録が1台分/).waitFor();
+  await page.getByText(/確定前の記録が1台分/).waitFor();
   assert.ok(driveRequests.some(url=>new URL(url).searchParams.get('file')==='pscube-validation'));
   // 共有イベントの知らせは画面に帯として重ねない（2026-12-17、帯が「戻る」をふさいだ）。
   assert.equal(await page.locator('[data-role="pscube-shared-events-notice"]').count(),0,'shared-events notice must not overlay the screen');

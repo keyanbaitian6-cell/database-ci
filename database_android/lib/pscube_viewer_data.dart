@@ -310,6 +310,108 @@ void validateSite777Record(Map<dynamic, dynamic> row) {
   }
 }
 
+/// PCで採取した台データオンライン（P-STATION：101200）の出典・日付・未知値。追加通信は行わない。
+void validateDaidataRecord(Map<dynamic, dynamic> row) {
+  final url = Uri.tryParse(row['source_url']?.toString() ?? '');
+  final day = row['day'];
+  final model = url?.queryParameters['model'] ?? '';
+  final hist = url?.queryParameters['hist_num'];
+  if (url == null ||
+      url.scheme != 'https' ||
+      url.host != 'daidata.goraggio.com' ||
+      url.userInfo.isNotEmpty ||
+      url.hasPort ||
+      url.path != '/101200/unit_list' ||
+      url.queryParametersAll.values.any((v) => v.length > 1) ||
+      url.queryParameters['ps'] != 'S' ||
+      url.queryParameters['ballPrice'] != '20.00' ||
+      url.queryParameters['tab'] != 'graph' ||
+      model.trim().isEmpty ||
+      model.length > 200 ||
+      (hist != null && !RegExp(r'^[0-7]$').hasMatch(hist)) ||
+      row['store'] != 'c740601' ||
+      row['rate'] != '20' ||
+      day is! String ||
+      !isValidRecordDay(day) ||
+      row['source_sha256'] is! String ||
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(row['source_sha256']) ||
+      row['source_machine'] is! String ||
+      (row['source_machine'] as String).trim().isEmpty ||
+      [
+        'my',
+        'at_art',
+        'graph',
+        'detail_url',
+        'observed_at',
+        'net_medals',
+      ].any((k) => !row.containsKey(k)) ||
+      ['detail_url', 'observed_at', 'net_medals'].any((k) => row[k] != null) ||
+      row.containsKey('net_estimate') ||
+      row['net_capture'] != null ||
+      ['my', 'at_art'].any(
+        (k) =>
+            row[k] != null &&
+            (row[k] is! int || row[k] < 0 || row[k] > 1000000),
+      )) {
+    throw const FormatException('台データオンラインの出典・数値・欠損値が不正です。');
+  }
+  final rawCaptured = row['source_captured_at'];
+  final captured = rawCaptured is String
+      ? DateTime.tryParse(rawCaptured)
+      : null;
+  if (row['source_day_label'] != day ||
+      captured == null ||
+      rawCaptured is! String ||
+      !rawCaptured.endsWith('+09:00')) {
+    throw const FormatException('台データオンラインの採取日と営業日が不正です。');
+  }
+  final local = captured.toUtc().add(const Duration(hours: 9));
+  final age = DateTime.utc(
+    local.year,
+    local.month,
+    local.day,
+  ).difference(DateTime.parse('${day}T00:00:00Z')).inDays;
+  if (age < 0 || age > 9) {
+    throw const FormatException('台データオンラインの掲載期間が不正です。');
+  }
+  final source = row['source_graph'], graph = row['graph'];
+  if (source is! Map ||
+      source['format'] != 'daidata-svg-v1' ||
+      source['width'] != 370 ||
+      source['height'] != 400 ||
+      source['svg_sha256'] is! String ||
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(source['svg_sha256'])) {
+    throw const FormatException('台データオンラインの原グラフ情報が不正です。');
+  }
+  if (graph == null) {
+    if (['zero_line_unknown', 'curve_unknown'].contains(source['error'])) {
+      return;
+    }
+    throw const FormatException('台データオンラインのグラフ欠損理由がありません。');
+  }
+  if (graph is! Map ||
+      graph['kind'] != 'daily' ||
+      graph['zero_y'] is! num ||
+      !(graph['zero_y'] as num).isFinite ||
+      graph['zero_y'] < 0 ||
+      graph['zero_y'] > 400 ||
+      graph['points'] is! List ||
+      (graph['points'] as List).length < 2 ||
+      (graph['points'] as List).length > 5000 ||
+      (graph['points'] as List).any(
+        (p) =>
+            p is! List ||
+            p.length != 2 ||
+            p.any((v) => v is! num || !v.isFinite) ||
+            p[0] < 0 ||
+            p[0] > 370 ||
+            p[1] < 0 ||
+            p[1] > 400,
+      )) {
+    throw const FormatException('台データオンラインのグラフ座標が不正です。');
+  }
+}
+
 List<SlotRecord> pscubeViewerRecords(Map<dynamic, dynamic> data) {
   if (data['format'] != 'pscube-viewer' ||
       data['version'] != 1 ||
@@ -347,11 +449,13 @@ List<SlotRecord> pscubeViewerRecords(Map<dynamic, dynamic> data) {
     if (['沖ドキ', '沖ﾄﾞｷ', 'オキドキ', 'ｵｷﾄﾞｷ'].any(name.contains)) continue;
     final anaslo = item['source_site'] == 'anaslo';
     final site777 = item['source_site'] == 'site777';
-    final external = anaslo || site777;
+    final daidata = item['source_site'] == 'daidata';
+    final external = anaslo || site777 || daidata;
     if (anaslo) validateAnasloRecord(item);
     if (site777) validateSite777Record(item);
+    if (daidata) validateDaidataRecord(item);
     for (final field
-        in site777
+        in (site777 || daidata)
             ? ['rack', 'games', 'bb', 'rb']
             : external
             ? ['rack', 'games', 'bb', 'rb', 'at_art']
@@ -440,10 +544,10 @@ List<SlotRecord> pscubeViewerRecords(Map<dynamic, dynamic> data) {
         if (external) 'source_site': item['source_site'],
         if (external) 'source_url': item['source_url'],
         if (external) 'source_machine': item['source_machine'],
-        if (site777) 'source_sha256': item['source_sha256'],
-        if (site777) 'source_day_label': item['source_day_label'],
-        if (site777) 'source_captured_at': item['source_captured_at'],
-        if (site777) 'source_graph': item['source_graph'],
+        if (site777 || daidata) 'source_sha256': item['source_sha256'],
+        if (site777 || daidata) 'source_day_label': item['source_day_label'],
+        if (site777 || daidata) 'source_captured_at': item['source_captured_at'],
+        if (site777 || daidata) 'source_graph': item['source_graph'],
         'source_store': item['store'],
         'rate': item['rate'],
         'my': item['my'],

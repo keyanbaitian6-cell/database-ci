@@ -410,7 +410,7 @@ class _DailyLearningPageState extends State<DailyLearningPage> {
                         final u = eventRackUrlFor(rk);
                         if (u != null && !siteOpener(u)) {
                           final site = _store == _pstationStore
-                              ? 'サイトセブン'
+                              ? '台データオンライン'
                               : 'メルヘン';
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
@@ -724,14 +724,14 @@ class _DailyRackNumber extends StatelessWidget {
     );
     if (target == null) return text;
     return Tooltip(
-      message: '$rack番の${dailyDateLabel(linkDay)}のデータをサイトセブンで開く',
+      message: '$rack番の${dailyDateLabel(linkDay)}のデータを台データオンラインで開く',
       child: Semantics(
         link: true,
         child: InkWell(
           onTap: () {
             if (openSite(target)) return;
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('$rack番のサイトセブンのページを開けませんでした。')),
+              SnackBar(content: Text('$rack番の台データオンラインのページを開けませんでした。')),
             );
           },
           child: text,

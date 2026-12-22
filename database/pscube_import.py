@@ -335,7 +335,7 @@ def _validate_machine(m):
         raise ValueError('店舗・貸玉を確認できません。')
     if not isinstance(m.get('machine'), str) or not m['machine'].strip():
         raise ValueError('機種名を確認できません。')
-    if not (m.get('source_site') in ('anaslo', 'site777') and m.get('url') is None):
+    if not (m.get('source_site') in ('anaslo', 'site777', 'daidata') and m.get('url') is None):
         u = site_url(m.get('url'), 'nc-v05-011.php')
         if parse_qs(u.query).get('bai') != [m['rate']] or parse_qs(u.query).get('cd_ps') not in (None, ['2']):
             raise ValueError('機種リンクの貸玉が一致しません。')
@@ -363,16 +363,20 @@ def _validate_record(r):
         raise ValueError('営業日が不正です。') from e
     external = r.get('source_site') == 'anaslo'
     site777 = r.get('source_site') == 'site777'
+    daidata = r.get('source_site') == 'daidata'
     if external:
         _validate_external_record(r)
     elif site777:
         from site777_import import validate_record
         validate_record(r)
+    elif daidata:
+        from daidata_import import validate_record as validate_daidata_record
+        validate_daidata_record(r)
     else:
         u = site_url(r.get('detail_url'), 'nc-v06-001.php')
         if parse_qs(u.query).get('cd_dai') != [str(r['rack'])] or u.fragment != r['day'].replace('-', ''):
             raise ValueError('台番号または日付とリンクが一致しません。')
-    for name in (('bb', 'rb', 'games') if site777 else
+    for name in (('bb', 'rb', 'games') if (site777 or daidata) else
                  ('bb', 'rb', 'at_art', 'games') if external else ('bb', 'rb', 'at_art', 'games', 'my')):
         _number(r.get(name), name)
     if r.get('net_medals') is not None and (type(r['net_medals']) is not int or abs(r['net_medals']) > 1000000):
@@ -459,8 +463,9 @@ def site777_final(r: dict) -> bool:
 
 
 def site777_supersedes(old: dict | None, fresh: dict) -> bool:
-    """確定前のサイトセブンの台を、あとで取り込んだサイトセブンの台で置き換えるか。"""
-    if not old or old.get('source_site') != 'site777' or fresh.get('source_site') != 'site777' or site777_final(old):
+    """確定前のサイトセブン・台データオンラインの台を、あとで取り込んだ台で置き換えるか。"""
+    if (not old or old.get('source_site') not in ('site777', 'daidata')
+            or fresh.get('source_site') not in ('site777', 'daidata') or site777_final(old)):
         return False
     before, after = _instant(old.get('source_captured_at')), _instant(fresh.get('source_captured_at'))
     return before is not None and after is not None and after > before
@@ -469,16 +474,23 @@ def site777_supersedes(old: dict | None, fresh: dict) -> bool:
 def _merge(old: dict | None, fresh: dict) -> dict:
     if old is None:
         return fresh
-    if fresh.get('source_site') == 'site777' and old.get('source_site') == 'anaslo':
-        return fresh  # サイトセブンはアナスロの補完を置き換える（2026-11-07、import_backup の説明を参照）。
+    if fresh.get('source_site') in ('site777', 'daidata') and old.get('source_site') == 'anaslo':
+        return fresh  # サイトセブン・台データオンラインはアナスロの補完を置き換える（import_backup と同じ）。
     if site777_supersedes(old, fresh):
-        # 画像とゼロ線が一致する簡略曲線だけ、既存の詳しい点列を保つ。不明の曲線は不明のままにする。
+        # 同じ原グラフ（画像またはSVG）とゼロ線が一致する簡略曲線だけ、既存の詳しい点列を保つ。不明の曲線は不明のままにする。
         old_graph, graph = old.get('graph'), fresh.get('graph')
-        if (old_graph and graph
-                and old['source_graph']['image_sha256'] == fresh['source_graph']['image_sha256']
-                and old_graph['zero_y'] == graph['zero_y'] and len(old_graph['points']) > len(graph['points'])):
+        same_source_graph = (
+            old.get('source_site') == fresh.get('source_site')
+            and old_graph and graph
+            and ((old.get('source_site') == 'site777'
+                  and (old.get('source_graph') or {}).get('image_sha256') == (fresh.get('source_graph') or {}).get('image_sha256'))
+                 or (old.get('source_site') == 'daidata'
+                     and (old.get('source_graph') or {}).get('svg_sha256') == (fresh.get('source_graph') or {}).get('svg_sha256')))
+            and old_graph['zero_y'] == graph['zero_y'] and len(old_graph['points']) > len(graph['points'])
+        )
+        if same_source_graph:
             return {**fresh, 'graph': old_graph}
-        return fresh  # 確定前のサイトセブンの台は、あとで取ったサイトセブンの台で置き換える（2026-11-08）。
+        return fresh  # 確定前の台は、あとで取ったサイトセブン・台データオンラインの台で置き換える。
     if fresh.get('source_site') == 'site777':
         # サイトセブンは既存の出典・数値・グラフを補完で上書きしない。ただし、同じ表・同じグラフ画像から
         # 後で推定差枚を付けた（作り直した）ときだけ、推定差枚を移す（2026-11-07。既に保存した日にも届けるため）。
@@ -492,6 +504,8 @@ def _merge(old: dict | None, fresh: dict) -> dict:
                 and estimate != old_estimate):
             return {**old, 'net_estimate': estimate}
         return old
+    if fresh.get('source_site') == 'daidata':
+        return old
     # External HTML is fill-only, including later restores of exported backups.
     # A real capture always replaces a source-only record regardless of game count.
     if fresh.get('source_site') == 'anaslo':
@@ -502,7 +516,7 @@ def _merge(old: dict | None, fresh: dict) -> dict:
                 and fresh.get('net_estimate') != old.get('net_estimate')):
             return {**old, 'net_estimate': fresh['net_estimate']}
         return old
-    if old.get('source_site') in ('anaslo', 'site777'):
+    if old.get('source_site') in ('anaslo', 'site777', 'daidata'):
         return fresh
     same = all(old[k] == fresh[k] for k in ('bb', 'rb', 'at_art', 'games', 'my'))
     old_time = old.get('observed_at') or ''
@@ -835,7 +849,7 @@ def installation_count(db_path, current_url):
             machine = json.loads(row[0])
             # アナスロだけにある補完機種はP’s CUBEの機種URLを持たない。
             # 表示中の機種の台数確認へ混ぜず、補完記録はそのまま保持する。
-            if machine.get('source_site') in ('anaslo', 'site777') and machine.get('url') is None:
+            if machine.get('source_site') in ('anaslo', 'site777', 'daidata') and machine.get('url') is None:
                 continue
             stored = site_url(machine['url'])
             if (stored.path, parse_qs(stored.query)) == identity:
@@ -1403,7 +1417,7 @@ class PscubeStore:
                 previous = self._read('machines', key) or {}
                 if previous and data.get('import_mode') == 'fill_missing':
                     continue
-                if previous and m.get('source_site') in ('anaslo', 'site777'):
+                if previous and m.get('source_site') in ('anaslo', 'site777', 'daidata'):
                     continue
                 saved = {**m, 'expected_count': m.get('expected_count') or previous.get('expected_count'),
                          'machine_type': previous.get('machine_type') or m.get('machine_type')}
@@ -1414,15 +1428,15 @@ class PscubeStore:
                 source_site = r.get('source_site')
                 occupants = occupied.setdefault(identity, {})
                 # 同じ店・貸玉・営業日・台番号で機種名だけが異なる補完と正規記録の衝突を、取り込み順によらず同じ規則で解決する。
-                # 正規記録は既存の補完記録（anaslo / site777）を別表記でも置き換え、正規記録同士の別名衝突は自動削除しない。
-                # サイトセブンは正規記録・確定済みサイトセブンを置き換えず、アナスロまたは確定前サイトセブンだけを置き換える。
-                if source_site not in ('anaslo', 'site777'):
+                # 正規記録は既存の補完記録（anaslo / site777 / daidata）を別表記でも置き換え、正規記録同士の別名衝突は自動削除しない。
+                # サイトセブン・台データオンラインは正規記録・確定済み記録を置き換えず、アナスロまたは確定前記録だけを置き換える。
+                if source_site not in ('anaslo', 'site777', 'daidata'):
                     for old_key, old_rec in list(occupants.items()):
-                        if old_rec.get('source_site') in ('anaslo', 'site777') and old_key != key:
+                        if old_rec.get('source_site') in ('anaslo', 'site777', 'daidata') and old_key != key:
                             self.db.execute('DELETE FROM records WHERE key=?', (old_key,))
                             self.db.execute('DELETE FROM rack_captures WHERE key=?', (old_key,))
                             occupants.pop(old_key, None)
-                elif source_site == 'site777':
+                elif source_site in ('site777', 'daidata'):
                     blocked = any(
                         old_rec.get('source_site') != 'anaslo' and not site777_supersedes(old_rec, r)
                         for old_rec in occupants.values()
@@ -1433,7 +1447,7 @@ class PscubeStore:
                             if old_key != key:
                                 self.db.execute('DELETE FROM records WHERE key=?', (old_key,))
                                 self.db.execute('DELETE FROM rack_captures WHERE key=?', (old_key,))
-                if source_site in ('anaslo', 'site777') and occupants:
+                if source_site in ('anaslo', 'site777', 'daidata') and occupants:
                     # 既にある台・日は補完で上書きしない。ただし同じアナスロのページの補完に、後で推定差枚を
                     # 付けたときは推定差枚だけ移す（_merge、2026-11-06）。
                     previous = self._read('records', key)

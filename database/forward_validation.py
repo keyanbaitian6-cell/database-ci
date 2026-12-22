@@ -200,7 +200,7 @@ class ForwardWindowGate:
 
 def window_source(label: str) -> str:
     """取り込み窓の表示名から、対象の原本DBの種別（pscube / meruhen / other）を返す。"""
-    if label in ('サイトセブン', 'P’s CUBE'):
+    if label in ('サイトセブン', '台データオンライン', 'P’s CUBE'):
         return 'pscube'
     # 一括取り込みの窓は「メルヘン（幸町・下）」のように店・向きを付ける（2026-11-28）。同じメルヘンの原本DBの窓。
     if label == 'メルヘン' or label.startswith('メルヘン（'):
@@ -267,7 +267,7 @@ def _covers_day(label: str, message, day: dt.date) -> bool:
     if not message:
         return False
     text = str(message)
-    if label == 'サイトセブン':
+    if label in ('サイトセブン', '台データオンライン'):
         return _message_has_day(text, day)
     if label == 'P’s CUBE':
         if re.search(r'\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}', text):
@@ -319,8 +319,8 @@ def finished(label: str, message) -> bool:
     """取り込み窓が自分で閉じたときの知らせが「最後まで取り込めた」ものか。"""
     if not message:
         return False
-    if label == 'サイトセブン':
-        # サイトセブンの窓は自動取り込みが最後まで終わったときだけ知らせを残して閉じる（site777_browser.close_when_finished）。
+    if label in ('サイトセブン', '台データオンライン'):
+        # サイトセブン・台データオンラインの窓は自動取り込みが最後まで終わったときだけ知らせを残して閉じる。
         return True
     if label == 'P’s CUBE':
         return pscube_import.capture_complete(message)
@@ -333,7 +333,7 @@ def decide(label: str, message, now: dt.datetime, plan) -> str | None:
         return '最後まで取り込めたときだけ動かします'
     if not in_window(now):
         return '0時〜9時の間だけ動かします（その日の分は9時が締切）'
-    if label == 'サイトセブン' and not covers_target_day(label, message, now):
+    if label in ('サイトセブン', '台データオンライン') and not covers_target_day(label, message, now):
         # 古い別の日だけを取り直して完了したときは、前日分が未完了のまま固定しない（2026-11-24）
         return '前日の営業日の取り込みが含まれていないため動かしません'
     if isinstance(plan, str):

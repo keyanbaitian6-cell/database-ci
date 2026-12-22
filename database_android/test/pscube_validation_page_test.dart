@@ -45,7 +45,7 @@ void main() {
     expect(find.text('保存時刻 00:21:30（日本時間）'), findsOneWidget);
     expect(find.text('マイジャグラーV'), findsOneWidget);
     expect(find.textContaining('ﾏｲｼﾞｬｸﾞﾗｰ'), findsNothing);
-    expect(find.textContaining('確定前のサイトセブン記録が1台分'), findsOneWidget);
+    expect(find.textContaining('確定前の記録が1台分'), findsOneWidget);
     expect(find.textContaining('日付と下2桁が一致（探索）\n1009'), findsOneWidget);
   });
 }

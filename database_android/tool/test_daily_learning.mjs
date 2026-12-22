@@ -42,24 +42,23 @@ test('台番号はサイトのその台・対象日のページへのリンク',
   const now=Date.parse('2026-11-14T10:00:00+09:00');
   assert.equal(dailyRackUrl('nagamachiminami',1162,'2026-11-14',now),'https://meruhenworld.pt.teramoba2.com/nagamachiminami/standgraph/?rack_no=1162&target_date=2026-11-14');
   assert.equal(dailyRackUrl('saiwaichou','710','2026-11-13',now),'https://meruhenworld.pt.teramoba2.com/saiwaichou/standgraph/?rack_no=710&target_date=2026-11-13');
-  // P-STATION：サイトセブンの台の「出玉詳細」（2026-11-15 利用者「P-STATIONのリンクはP'SCUBEではなくサイトセブンにしてほしい」）。
-  // 形は利用者の窓の大当り一覧の控え（D4000.do?pmc=04034001&mdc=120141&dtdd=0&dn=1286）と同じ。dtdd は日本時間3時切り替えの何日前。
-  const models=new Map([[1286,'120141']]);
-  const site777=(day,at=now)=>dailyRackUrl('pscube:c740601:20',1286,day,at,models);
-  assert.equal(site777('2026-11-14'),'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141&dtdd=0&dn=1286');
-  assert.equal(site777('2026-11-13'),'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141&dtdd=1&dn=1286');
-  assert.equal(site777('2026-11-15'),'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141&dtdd=0&dn=1286','翌日の分は今日の分を開く');
-  assert.equal(site777('2026-11-13',Date.parse('2026-11-14T02:30:00+09:00')),'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141&dtdd=0&dn=1286','3時までは前の営業日');
-  assert.equal(site777('2026-11-08'),'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141&dtdd=6&dn=1286');
-  // サイトが見せるのは8日分（0〜7日前。2026-11-07 に利用者の窓で 10/30〜11/6 を確認。PCの取り込みと同じ）。2026-11-15 レビューで7日分から直した。
-  assert.equal(site777('2026-11-07'),'https://m.site777.jp/f/D4000.do?pmc=04034001&mdc=120141&dtdd=7&dn=1286');
-  assert.equal(site777('2026-11-06'),null,'サイトが見せる8日分より古い日はリンクにしない');
-  // 形だけ合う実在しない日は、dtdd=NaN のリンクにしない（2026-11-15 レビュー）。
-  for(const day of ['2026-13-01','2026-11-00','2026-00-10']) assert.equal(site777(day),null,day);
-  assert.equal(dailyRackUrl('pscube:c740601:20',1287,'2026-11-14',now,models),null,'機種の番号が分からない台はリンクにしない');
-  assert.equal(dailyRackUrl('pscube:c740601:20',1286,'2026-11-14',now),null);
-  assert.ok(!site777('2026-11-14').includes('pscube.jp'),'P’s CUBEへは飛ばさない');
-  // 機種の番号は、その台のいちばん新しいサイトセブンの記録の出典URLから引く（入れ替えた台は新しい機種）。
+  // P-STATION：台データオンラインの台別詳細（2026-12-22 サイトセブン閲覧不可に伴い切替。機種コード不要で全台へリンク）。
+  const daidata=(day,at=now)=>dailyRackUrl('pscube:c740601:20',1286,day,at);
+  assert.equal(daidata('2026-11-14'),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-14');
+  assert.equal(daidata('2026-11-13'),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-13');
+  assert.equal(daidata('2026-11-15'),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-14','翌日の分は当営業日の分を開く');
+  assert.equal(daidata('2026-11-13',Date.parse('2026-11-14T02:30:00+09:00')),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-13','3時までは前の営業日');
+  assert.equal(daidata('2026-11-14',Date.parse('2026-11-14T02:30:00+09:00')),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-13','3時前の翌営業日は当営業日を開く');
+  assert.equal(daidata('2026-11-08'),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-08');
+  // サイトが見せるのは8日分（当日〜7日前）。
+  assert.equal(daidata('2026-11-07'),'https://daidata.goraggio.com/101200/detail?unit=1286&target_date=2026-11-07');
+  assert.equal(daidata('2026-11-06'),null,'サイトが見せる8日分より古い日はリンクにしない');
+  // 形だけ合う実在しない日はリンクにしない。
+  for(const day of ['2026-13-01','2026-11-00','2026-00-10','2026-11-31']) assert.equal(daidata(day),null,day);
+  assert.equal(dailyRackUrl('pscube:c740601:20',1287,'2026-11-14',now),'https://daidata.goraggio.com/101200/detail?unit=1287&target_date=2026-11-14','機種コード不要で全台リンクできる');
+  assert.equal(dailyRackUrl('pscube:c999999:20',1286,'2026-11-14',now),null);
+  assert.ok(!daidata('2026-11-14').includes('pscube.jp'),'P’s CUBEへは飛ばさない');
+  // 旧サイトセブンの機種の番号抽出ヘルパーも互換のため維持。
   const {site777ModelCode}=await import('../../share_viewer/data.mjs');
   const src=mdc=>`https://m.site777.jp/f/D3300.do?pmc=04034001&urt=2000&mdc=${mdc}&bn=1&soc=1&sw=1&pan=1&dtdd=0`;
   assert.equal(site777ModelCode({source_site:'site777',source_url:src('120141')}),'120141');
@@ -71,13 +70,13 @@ test('台番号はサイトのその台・対象日のページへのリンク',
     {store:'saiwaichou',rack:1286,day:'2026-11-13',model_code:'999'}];
   assert.deepEqual([...rackModelCodes(rows,'pscube:c740601:20')],[[1286,'120141']]);
   const pstation=fixture();pstation.days[0].groups[0].store='pscube:c740601:20';pstation.days[0].groups[0].selected=[['pscube:c740601:20','20','試験',1286]];
-  const linked=dailyPanel(pstation,'pscube:c740601:20','2026-11-11',now,undefined,[{store:'pscube:c740601:20',rack:1286,day:'2026-11-12',model_code:'120141'}]);
-  assert.ok(linked.includes('href="https://m.site777.jp/f/D4000.do?pmc=04034001&amp;mdc=120141&amp;dtdd=3&amp;dn=1286"'),linked);
+  const linked=dailyPanel(pstation,'pscube:c740601:20','2026-11-11',now,undefined,[]);
+  assert.ok(linked.includes('href="https://daidata.goraggio.com/101200/detail?unit=1286&amp;target_date=2026-11-11"'),linked);
   assert.ok(linked.includes('aria-label="1286番の11月11日（水）のデータをサイトで開く"'),linked);
-  // 翌日候補（対象日が今日より先）は今日の分を開くので、読み上げの文も今日の日付にする（2026-11-15 レビュー）。
+  // 翌日候補（対象日が今日より先）は当営業日の分を開くので、読み上げの文も当営業日にする。
   Object.assign(pstation.days[0],{target:'2026-11-15',input_day:'2026-11-14',saved_at:'2026-11-14T23:45:00+09:00'});
-  const tomorrow=dailyPanel(pstation,'pscube:c740601:20','2026-11-15',now,undefined,[{store:'pscube:c740601:20',rack:1286,day:'2026-11-12',model_code:'120141'}]);
-  assert.ok(tomorrow.includes('dtdd=0&amp;dn=1286'),tomorrow);
+  const tomorrow=dailyPanel(pstation,'pscube:c740601:20','2026-11-15',now,undefined,[]);
+  assert.ok(tomorrow.includes('href="https://daidata.goraggio.com/101200/detail?unit=1286&amp;target_date=2026-11-14"'),tomorrow);
   assert.ok(tomorrow.includes('aria-label="1286番の11月14日（土）のデータをサイトで開く"'),tomorrow);
   const {dailyRackLinkDay}=await import('../../share_viewer/daily_learning.mjs');
   assert.equal(dailyRackLinkDay('pscube:c740601:20','2026-11-15',now),'2026-11-14');

@@ -1,0 +1,115 @@
+{
+  "format": "pscube-viewer",
+  "version": 1,
+  "kind": "backup",
+  "source": "daidata",
+  "import_mode": "fill_missing",
+  "machines": [
+    {
+      "store": "c740601",
+      "rate": "20",
+      "machine": "試験ジャグラー3",
+      "url": null,
+      "expected_count": 2,
+      "machine_type": null,
+      "source_site": "daidata"
+    }
+  ],
+  "records": [
+    {
+      "rack": 101,
+      "games": 3000,
+      "bb": 10,
+      "rb": 8,
+      "my": 900,
+      "at_art": null,
+      "store": "c740601",
+      "rate": "20",
+      "machine": "試験ジャグラー3",
+      "day": "2026-12-21",
+      "detail_url": null,
+      "observed_at": null,
+      "net_medals": null,
+      "graph": {
+        "kind": "daily",
+        "zero_y": 190.0,
+        "points": [
+          [
+            0.0,
+            190.0
+          ],
+          [
+            120.0,
+            160.0
+          ],
+          [
+            240.0,
+            210.0
+          ],
+          [
+            370.0,
+            145.0
+          ]
+        ]
+      },
+      "source_graph": {
+        "format": "daidata-svg-v1",
+        "svg_sha256": "1346f5d637b0c7f3497e8d8ecd287fc70b191ed1e14c51f50e3fb6eec58ff408",
+        "width": 370,
+        "height": 400
+      },
+      "source_site": "daidata",
+      "source_url": "https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&hist_num=1&model=%E8%A9%A6%E9%A8%93%E3%82%B8%E3%83%A3%E3%82%B0%E3%83%A9%E3%83%BC3&ps=S&tab=graph",
+      "source_sha256": "90c825effae981d71138bc5d9c40f8005511a3053fe773e3bbb2f730b5f70fbe",
+      "source_machine": "試験ジャグラー3",
+      "source_day_label": "2026-12-21",
+      "source_captured_at": "2026-12-22T01:30:00+09:00"
+    },
+    {
+      "rack": 102,
+      "games": 2800,
+      "bb": 9,
+      "rb": 5,
+      "my": 1234,
+      "at_art": 0,
+      "store": "c740601",
+      "rate": "20",
+      "machine": "試験ジャグラー3",
+      "day": "2026-12-21",
+      "detail_url": null,
+      "observed_at": null,
+      "net_medals": null,
+      "graph": {
+        "kind": "daily",
+        "zero_y": 190.0,
+        "points": [
+          [
+            0.0,
+            190.0
+          ],
+          [
+            180.0,
+            150.0
+          ],
+          [
+            370.0,
+            175.0
+          ]
+        ]
+      },
+      "source_graph": {
+        "format": "daidata-svg-v1",
+        "svg_sha256": "2446f5d637b0c7f3497e8d8ecd287fc70b191ed1e14c51f50e3fb6eec58ff408",
+        "width": 370,
+        "height": 400
+      },
+      "source_site": "daidata",
+      "source_url": "https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&hist_num=1&model=%E8%A9%A6%E9%A8%93%E3%82%B8%E3%83%A3%E3%82%B0%E3%83%A9%E3%83%BC3&ps=S&tab=graph",
+      "source_sha256": "90c825effae981d71138bc5d9c40f8005511a3053fe773e3bbb2f730b5f70fbe",
+      "source_machine": "試験ジャグラー3",
+      "source_day_label": "2026-12-21",
+      "source_captured_at": "2026-12-22T01:30:00+09:00"
+    }
+  ],
+  "rack_captures": []
+}

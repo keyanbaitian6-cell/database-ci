@@ -175,17 +175,17 @@ test('共有カレンダーの描画：半角カナ正規化・XSSエスケー�
   assert.equal(eventCandidatesEntry(doc, 'saiwaichou', '2026-12-04'), null);
   assert.equal(eventCandidatesCardHtml(doc, 'saiwaichou', '2026-12-04'), '');
 
-  // P-STATION：半角カナが全角になり、サイトセブンリンクが付き、collapsed=trueは折りたたみになる
+  // P-STATION：半角カナが全角になり、台データオンラインリンクが付き、collapsed=trueは折りたたみになる
   const now = Date.parse('2026-12-04T08:00:00+09:00');
   const psHtml = eventCandidatesCardHtml(doc, 'pscube:c740601:20', '2026-12-04', {
     now,
-    records: [{store: 'pscube:c740601:20', rack: 1233, day: '2026-12-03', model_code: '120999'}],
+    records: [],
     currentEventName: '整列ドリラー取材',
     headingPrefix: '今日',
   });
   assert.ok(psHtml.includes('L スマスロ東京リベンジャーズ ZF'));
   assert.ok(!/[｡-ﾟ]/.test(psHtml), '半角カナが残らないこと');
-  assert.ok(psHtml.includes('https://m.site777.jp/f/D4000.do?pmc=04034001&amp;mdc=120999&amp;dtdd=0&amp;dn=1233'));
+  assert.ok(psHtml.includes('https://daidata.goraggio.com/101200/detail?unit=1233&amp;target_date=2026-12-04'));
   assert.ok(psHtml.includes('<details class="more event-cand-more">'));
   assert.ok(!psHtml.includes('event-cand-stale'));
 

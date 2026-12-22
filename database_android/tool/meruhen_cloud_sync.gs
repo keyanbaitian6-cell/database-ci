@@ -995,7 +995,7 @@ function viewerNetCapture(value) {
 function netCaptureLabel(record) {
   if (Number.isSafeInteger(record.net_medals)) return record.net_medals === 0 ? '取得済み（0枚）' : '取得済み';
   // グラフから推定差枚を付けた台は、正確な差枚とは分けて「推定あり」（PC net_capture_label と同じ）。
-  if (['anaslo','site777'].includes(record.source_site)) return record.net_estimate != null ? '出典に差枚なし（推定あり）' : '出典に差枚なし';
+  if (['anaslo','site777','daidata'].includes(record.source_site)) return record.net_estimate != null ? '出典に差枚なし（推定あり）' : '出典に差枚なし';
   const reason = record.net_capture?.reason;
   return ({missing_series:'日別の系列なし',empty:'元数値が空',short_series:'元数値の点が不足',
     invalid_points:'元数値の形式不正',invalid_net:'差枚の範囲不正',invalid_response:'応答の形式不正',
@@ -1589,8 +1589,8 @@ function vhPscube(folder, base, props, startedAt) {
         const previous = new Map(old.data.records.map(r => [recordKey(r), r]));
         fresh = {...fresh, records: fresh.records.map(r => {
           const prior = previous.get(recordKey(r));
-          // サイトセブンの曲線は画像の出典も照合する共通の統合処理に任せる。
-          if (prior?.source_site === 'site777' || r.source_site === 'site777') return r;
+          // サイトセブン・台データオンラインの曲線は原グラフの出典も照合する共通の統合処理に任せる。
+          if (['site777', 'daidata'].includes(prior?.source_site) || ['site777', 'daidata'].includes(r.source_site)) return r;
           const same = prior && ['bb', 'rb', 'at_art', 'games', 'my'].every(k => prior[k] === r[k]);
           // 新旧ともグラフなしならkindも両方undefinedになる。点列のある原本だけを保護する。
           const previousPoints = prior?.graph?.points;

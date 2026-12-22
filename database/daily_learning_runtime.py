@@ -101,10 +101,13 @@ def _source_stamp(data_dir, source, target):
     except OSError:
         db_mtime = None
     if source == 'pscube':
-        try:
-            low_mtime = os.stat(data_dir / 'site777-staging' / f'{shift(target, -1)}-low.json').st_mtime
-        except OSError:
-            low_mtime = None
+        low_mtimes = []
+        for folder in ('site777-staging', 'daidata-staging'):
+            try:
+                low_mtimes.append(os.stat(data_dir / folder / f'{shift(target, -1)}-low.json').st_mtime)
+            except OSError:
+                pass
+        low_mtime = max(low_mtimes) if low_mtimes else None
         if low_mtime is not None:
             times = [t for t in (db_mtime, low_mtime) if t is not None]
             return (db_mtime, low_mtime), (max(times) if times else None)
@@ -586,11 +589,15 @@ def skipped_low_racks(data_dir, target):
     out = {}
     for n in range(1, 9):
         day = shift(target, -n)
-        try:
-            data = json.loads((Path(data_dir) / 'site777-staging' / f'{day}-low.json').read_text(encoding='utf-8'))
-            out[day] = {int(rack) for racks in data.values() for rack in racks}
-        except (OSError, ValueError, TypeError, AttributeError):
-            continue
+        merged = set()
+        for folder in ('site777-staging', 'daidata-staging'):
+            try:
+                data = json.loads((Path(data_dir) / folder / f'{day}-low.json').read_text(encoding='utf-8'))
+                merged.update(int(rack) for racks in data.values() for rack in racks)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        if merged:
+            out[day] = merged
     return out
 
 

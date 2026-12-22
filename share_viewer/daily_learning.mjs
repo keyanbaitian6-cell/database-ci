@@ -43,42 +43,47 @@ export async function loadDailyLearning(getJson, base) {
 const WEEK='日月火水木金土';
 // 台番号を押したときに開く、サイトのその台の対象日のページ（2026-11-14 利用者「各台番号をタップした際に当日のデータへ飛ぶように」）。
 // 押したときだけ開く（先読みしない）。サイトの確認画面は利用者が押す。知らない店舗・不正な台番号はリンクにしない。
-// メルヘン：台のグラフ（取り込みと同じ standgraph?rack_no=&target_date=）。
-// P-STATION：サイトセブンの台の「出玉詳細」（大当り一覧の台番号のリンクと同じ D4000.do?pmc=&mdc=&dtdd=&dn=。2026-11-15
-// 利用者「P-STATIONのリンクはP'SCUBEではなくサイトセブンにしてほしい。PscubeはCookieの問題でアクセス権限与えるのが
-// めんどくさすぎる」。形は利用者の窓の大当り一覧の控えで確かめた：dn は台番号、dtdd は何日前、mdc は機種の番号）。
-// 機種の番号は、その台のいちばん新しいサイトセブンの記録の出典URLから引く（models：台番号→機種の番号）。
-// 何日前は、サイトセブンの取り込みと同じく日本時間3時切り替えの営業日から数える。対象日が今日より先なら0（今日の分）。
-// サイトが見せる8日分（0〜7日前）より古い日、機種の番号が分からない台はリンクにしない（8日分は 2026-11-07 に利用者の窓で
-// 10/30〜11/6 を確認。PCの取り込み site777_session.py の recent_business_days(count=8) と同じ。2026-11-15 レビューで7日分から直した）。
+// メルヘン・ベガス名掛丁：台のグラフ（取り込みと同じ standgraph?rack_no=&target_date=）。
+// P-STATION：台データオンラインの台別詳細（https://daidata.goraggio.com/101200/detail?unit=&target_date=。
+// 2026-12-22 サイトセブン閲覧不可に伴い切替。機種コード不要で全308台へリンクできる）。
+// 何日前は日本時間3時切り替えの営業日から数え、当日〜7日前（8日分）が対象。対象日が今日より先なら当営業日の分を開く。
+// 8日分より古い日や実在しない日はリンクにしない。
 const MERUHEN='https://meruhenworld.pt.teramoba2.com/';
 const TERAMOBA_STORE_URLS={
   nagamachiminami:`${MERUHEN}nagamachiminami`,
   saiwaichou:`${MERUHEN}saiwaichou`,
   vegasnakakecho:'https://vegasmobile.pt.teramoba2.com/hl-117',
 };
-const SITE777_HALLS={'pscube:c740601:20':'04034001'};
+const DAIDATA_HALLS={'pscube:c740601:20':'101200'};
 const SITE777_DAYS=8;
-// サイトセブンの今の営業日（日本時間3時切り替え。PCの business_day と同じ）。
+// P-STATION（台データオンライン）の今の営業日（日本時間3時切り替え。PCの business_day と同じ）。
 const site777Today=now=>new Date(now+(9-3)*3600000).toISOString().slice(0,10);
-// 対象日がサイトセブンの何日前の分か。今日より先の日は今日の分（0）。実在しない日・サイトが見せない古い日は null。
+function isRealDay(day) {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(day))) return false;
+  const ms=Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===day;
+}
+// 対象日が何日前の分か。今日より先の日は今日の分（0）。実在しない日・サイトが見せない古い日は null。
 function site777DaysBack(day, now) {
+  if(!isRealDay(day)) return null;
   const back=Math.max(0,Math.round((Date.parse(site777Today(now))-Date.parse(day))/86400000));
   return Number.isFinite(back)&&back<SITE777_DAYS?back:null;
 }
 export function dailyRackUrl(store, rack, day, now=Date.now(), models=new Map()) {
   const n=Number(rack);
-  if(!Number.isInteger(n)||n<1||!/^\d{4}-\d{2}-\d{2}$/.test(String(day))) return null;
+  if(!Number.isInteger(n)||n<1||!isRealDay(day)) return null;
   if(TERAMOBA_STORE_URLS[store]) return `${TERAMOBA_STORE_URLS[store]}/standgraph/?rack_no=${n}&target_date=${day}`;
-  const hall=SITE777_HALLS[store], model=models?.get?.(n);
-  if(!hall||!/^\d{1,10}$/.test(String(model??''))) return null;
+  const hall=DAIDATA_HALLS[store];
+  if(!hall) return null;
   const back=site777DaysBack(day,now);
   if(back===null) return null;
-  return `https://m.site777.jp/f/D4000.do?pmc=${hall}&mdc=${model}&dtdd=${back}&dn=${n}`;
+  const today=site777Today(now);
+  const linkDay=day>today?today:day;
+  return `https://daidata.goraggio.com/${hall}/detail?unit=${n}&target_date=${linkDay}`;
 }
-/** リンクが開く日（読み上げの文に使う）。サイトセブンは対象日が今日より先なら今日の分を開く。 */
+/** リンクが開く日（読み上げの文に使う）。台データオンラインは対象日が今日より先なら当営業日の分を開く。 */
 export function dailyRackLinkDay(store, day, now=Date.now()) {
-  if(!SITE777_HALLS[store]) return day;
+  if(!DAIDATA_HALLS[store]) return day;
   const today=site777Today(now);
   return day>today?today:day;
 }

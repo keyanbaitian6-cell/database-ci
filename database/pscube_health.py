@@ -147,7 +147,7 @@ def viewer_net_capture(value):
 def net_capture_label(row):
     if type(row.get('net_medals')) is int:
         return '取得済み（0枚）' if row['net_medals'] == 0 else '取得済み'
-    if row.get('source_site') in ('anaslo', 'site777'):
+    if row.get('source_site') in ('anaslo', 'site777', 'daidata'):
         # グラフから推定差枚を付けた台（アナスロ・サイトセブン）は、正確な差枚とは分けて「推定あり」。
         return '出典に差枚なし（推定あり）' if row.get('net_estimate') else '出典に差枚なし'
     return {'missing_series': '日別の系列なし', 'empty': '元数値が空', 'short_series': '元数値の点が不足',

@@ -101,7 +101,7 @@ class _PscubeValidationPageState extends State<PscubeValidationPage> {
                   '保存時刻 ${(day['saved_at'] as String).substring(11, 19)}（日本時間）',
                 ),
                 if ((day['preliminary'] as int) > 0)
-                  Text('前日データに確定前のサイトセブン記録が${day['preliminary']}台分含まれます。'),
+                  Text('前日データに確定前の記録が${day['preliminary']}台分含まれます。'),
                 if ((day['machines'] as List).isEmpty)
                   const Text('対象機種の候補はありません。'),
                 for (final machine in day['machines'] as List)

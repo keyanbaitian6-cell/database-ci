@@ -50,7 +50,7 @@ def project_prediction(path, study_hash):
             },
         })
     records = prediction['input_snapshot']['records']
-    preliminary = sum(row['day'] == input_day and row.get('source_site') == 'site777'
+    preliminary = sum(row['day'] == input_day and row.get('source_site') in ('site777', 'daidata')
                       and not site777_final(row) for row in records)
     return {'target': target.isoformat(), 'input_day': input_day,
             'saved_at': saved.isoformat(timespec='seconds'), 'preliminary': preliminary,

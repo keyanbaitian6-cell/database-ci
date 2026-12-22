@@ -1,0 +1,227 @@
+"""台データオンライン自動取り込みセッション（daidata_session）と周辺連携の単体試験。"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import daidata_session as ds  # noqa: E402
+import daily_learning_runtime as dlr  # noqa: E402
+import forward_validation as fv  # noqa: E402
+from pscube_import import PscubeStore  # noqa: E402
+import site777_absent  # noqa: E402
+
+JST = timezone(timedelta(hours=9))
+SVG_OK = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0,0,370,400">'
+    '<line x1="0" y1="190" x2="370" y2="190" stroke="#808080"/>'
+    '<path d="M0,190 L180,150 L370,120" fill="none" stroke="#ff0000"/>'
+    '</svg>'
+)
+INDEX_URL = 'https://daidata.goraggio.com/101200/list?ballPrice=20.00&mode=psModelNameSearch&ps=S'
+LIST_A = 'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&model=%E8%A9%A6%E9%A8%93A&ps=S'
+LIST_A_D1 = 'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&hist_num=1&model=%E8%A9%A6%E9%A8%93A&ps=S'
+GRAPH_A_D1 = LIST_A_D1 + '&tab=graph'
+
+
+class DaidataSessionTest(unittest.TestCase):
+    def make_session(self, tmp, now='2026-12-22T01:30:00+09:00', window_id='w1'):
+        notes = []
+        log = SimpleNamespace(write=lambda kind, **kw: notes.append((kind, kw)))
+        clock = [datetime.fromisoformat(now)]
+        session = ds.Session(tmp, log, now=lambda: clock[0], window_id=window_id)
+        return session, notes, clock
+
+    def test_full_capture_flow_low_games_absent_staging_and_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, notes, _ = self.make_session(tmp)
+            st = session.configure(True, '2026-12-21', None, 'top', False)
+            ep = st['epoch']
+            self.assertTrue(st['enabled'])
+            self.assertEqual(st['day'], '2026-12-21')
+
+            # 1. 機種一覧（沖ドキは対象外）
+            res = session.capture(json.dumps({
+                'kind': 'index',
+                'url': INDEX_URL,
+                'index_url': INDEX_URL,
+                'machines': [
+                    {'name': '沖ドキGOLD', 'model_id': '沖ドキGOLD', 'count': 5,
+                     'url': 'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&model=%E6%B2%96%E3%83%89%E3%82%ADGOLD&ps=S'},
+                    {'name': '試験A', 'model_id': '試験A', 'count': 3, 'url': LIST_A},
+                ],
+            }), ep)
+            self.assertEqual(res['action'], {'type': 'listed', 'url': LIST_A})
+
+            # 2. リスト表示（当日選択中 -> 2026-12-21 へ select_day）
+            days = [{'hist_num': '0', 'day': '2026-12-22', 'selected': True},
+                    {'hist_num': '1', 'day': '2026-12-21', 'selected': False}]
+            res = session.capture(json.dumps({
+                'kind': 'list', 'url': LIST_A, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-22',
+                'hist_num': 0, 'days': days, 'count': 3, 'has_graph_tab': True, 'units': [],
+            }), ep)
+            self.assertEqual(res['action'], {'type': 'select_day', 'hist_num': '1'})
+
+            # 3. リスト表示（2026-12-21：101=3000G対象、102=200G低回転スキップ、103=データなし）
+            days_d1 = [{'hist_num': '0', 'day': '2026-12-22', 'selected': False},
+                       {'hist_num': '1', 'day': '2026-12-21', 'selected': True}]
+            units = [
+                {'rack': '101', 'games': '3000', 'bb': '10', 'rb': '8', 'at_art': '0', 'my': '900'},
+                {'rack': '102', 'games': '200', 'bb': '0', 'rb': '0', 'at_art': '0', 'my': '0'},
+                {'rack': '103', 'games': '-', 'bb': '-', 'rb': '-', 'at_art': '-', 'my': '-'},
+            ]
+            res = session.capture(json.dumps({
+                'kind': 'list', 'url': LIST_A_D1, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21',
+                'hist_num': 1, 'days': days_d1, 'count': 3, 'has_graph_tab': True, 'units': units,
+            }), ep)
+            self.assertEqual(res['action'], {'type': 'tab_graph'})
+
+            # 500G未満控えとデータなし控えが書かれ、daily_learning_runtime が読めること
+            low_path = Path(tmp) / 'daidata-staging' / '2026-12-21-low.json'
+            self.assertTrue(low_path.is_file())
+            self.assertEqual(dlr.skipped_low_racks(tmp, '2026-12-22'), {'2026-12-21': {102, 103}})
+            stamp, latest_mtime = dlr._source_stamp(tmp, 'pscube', '2026-12-22')
+            self.assertIsNotNone(latest_mtime)
+            self.assertIsInstance(stamp, tuple)
+            absent_days = site777_absent.read(tmp)
+            self.assertEqual(absent_days['2026-12-21']['dd:試験A']['racks'], [103])
+
+            # 4. グラフ表示（遅延確認 -> prepare_graphs -> 完了保存 -> 自動完了）
+            res = session.capture(json.dumps({
+                'kind': 'graphs', 'url': GRAPH_A_D1, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21',
+                'hist_num': 1, 'count': 3, 'graph_racks': [101, 102, 103],
+                'units': units, 'deferred_graphs': True,
+            }), ep)
+            self.assertTrue(res['prepare_graphs'])
+            self.assertEqual(res['wanted_racks'], [101])
+
+            res = session.capture(json.dumps({
+                'kind': 'graphs', 'url': GRAPH_A_D1, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21',
+                'hist_num': 1, 'count': 3, 'graph_racks': [101, 102, 103],
+                'units': units, 'graphs': [{'rack': 101, 'svg': SVG_OK}],
+            }), ep)
+            self.assertTrue(res['complete'])
+            self.assertIsNotNone(session._completed)
+
+            # DB に 101番台のみ daidata で保存され、machine_status が 3/3 済みになること
+            store = PscubeStore(Path(tmp) / 'pscube.sqlite3')
+            try:
+                recs = store.export_payload('backup')['records']
+                self.assertEqual(len(recs), 1)
+                self.assertEqual(recs[0]['rack'], 101)
+                self.assertEqual(recs[0]['source_site'], 'daidata')
+            finally:
+                store.close()
+            st_machines = session.machine_status(json.dumps({
+                'machines': [{'model_id': '試験A', 'name': '試験A', 'count': 3}],
+            }))
+            self.assertEqual(st_machines['status'][0]['done'], 3)
+            self.assertEqual(st_machines['status'][0]['total'], 3)
+
+    def test_unfinished_day_requires_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 2026-12-22 22:00 時点で 2026-12-22 は確定前
+            session, _, _ = self.make_session(tmp, now='2026-12-22T22:00:00+09:00')
+            with self.assertRaises(ValueError):
+                session.configure(True, '2026-12-22', None, 'top', False)
+            st = session.configure(False, '2026-12-22', None, 'top', False)
+            ep = st['epoch']
+            days = [{'hist_num': '0', 'day': '2026-12-22', 'selected': True}]
+            res = session.capture(json.dumps({
+                'kind': 'list', 'url': LIST_A, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-22',
+                'hist_num': 0, 'days': days, 'count': 1, 'has_graph_tab': True, 'units': [],
+            }), ep)
+            self.assertIn('まだ確定していない', res['error'])
+
+    def test_navigation_guard_blocks_external_and_stops_on_accept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            session.configure(True, '2026-12-21', None, 'top', False)
+            self.assertTrue(session._navigation_starting(LIST_A))
+            self.assertFalse(session._navigation_starting('https://example.com/ad'))
+            self.assertFalse(session.state()['enabled'])
+            session.configure(True, '2026-12-21', None, 'top', False)
+            self.assertFalse(session._navigation_starting('https://daidata.goraggio.com/999999/list?ps=S'))
+            session.configure(True, '2026-12-21', None, 'top', False)
+            self.assertFalse(session._document_allowed('https://example.com/ad'))
+            # /accept 遷移は同意のため通し、自動取り込みだけ止める
+            self.assertTrue(session._navigation_starting('https://daidata.goraggio.com/101200/accept'))
+            self.assertFalse(session.state()['enabled'])
+            self.assertIn('利用規約', session.state()['status'])
+
+    def test_skip_graph_limit_and_partial_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            st = session.configure(True, '2026-12-21', None, 'top', False)
+            ep = st['epoch']
+            # 機種一覧を先に登録しておく
+            session.capture(json.dumps({
+                'kind': 'index', 'url': INDEX_URL, 'index_url': INDEX_URL,
+                'machines': [{'name': '試験A', 'model_id': '試験A', 'count': 2, 'url': LIST_A}],
+            }), ep)
+            units = [
+                {'rack': '101', 'games': '3000', 'bb': '10', 'rb': '8', 'at_art': '0', 'my': '900'},
+                {'rack': '102', 'games': '2500', 'bb': '8', 'rb': '5', 'at_art': '0', 'my': '700'},
+            ]
+            # 1台だけ途中保存 -> もう1台を skip_graph -> 完了
+            res = session.capture(json.dumps({
+                'kind': 'graphs', 'url': GRAPH_A_D1, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21',
+                'hist_num': 1, 'count': 2, 'graph_racks': [101, 102],
+                'units': units, 'deferred_graphs': True,
+            }), ep)
+            self.assertEqual(res['wanted_racks'], [101, 102])
+            staged = session.capture(json.dumps({
+                'kind': 'graphs', 'url': GRAPH_A_D1, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21',
+                'hist_num': 1, 'count': 2, 'graph_racks': [101, 102],
+                'units': units, 'partial_graphs': True,
+                'graphs': [{'rack': 101, 'svg': SVG_OK}],
+            }), ep)
+            self.assertTrue(staged['partial_saved'])
+            skipped = session.skip_graph(102, ep)
+            self.assertTrue(skipped['ok'])
+            # 2台のうち上限1台を超えた追加スキップは拒否
+            self.assertFalse(session.skip_graph(101, ep)['ok'])
+            done = session.capture(json.dumps({
+                'kind': 'graphs', 'url': GRAPH_A_D1, 'index_url': INDEX_URL,
+                'model_id': '試験A', 'machine': '試験A', 'selected_day': '2026-12-21',
+                'hist_num': 1, 'count': 2, 'graph_racks': [101, 102],
+                'units': units, 'deferred_graphs': True,
+            }), ep)
+            self.assertTrue(done['complete'])
+
+    def test_auto_resume_and_forward_validation_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, clock = self.make_session(tmp)
+            session._window = SimpleNamespace(get_current_url=lambda: LIST_A_D1)
+            session.configure(True, '2026-12-21', None, 'top', False)
+            session._navigation_done(False, status=503, error='service unavailable')
+            self.assertIsNotNone(session.state()['resume_at'])
+            session._resume_at = ds.monotonic() - 1
+            url = session._resume_if_due()
+            self.assertEqual(url, LIST_A_D1)
+            self.assertTrue(session.state()['enabled'])
+
+            # forward_validation の台データオンライン判定
+            self.assertEqual(fv.window_source('台データオンライン'), 'pscube')
+            morning = datetime.fromisoformat('2026-12-22T01:30:00+09:00')
+            msg = '指定日（12/21）の取り込みが完了しました。'
+            self.assertTrue(fv.covers_target_day('台データオンライン', msg, morning))
+            self.assertIsNone(fv.decide('台データオンライン', msg, morning, [('dummy', ['echo'])]))
+
+
+if __name__ == '__main__':
+    unittest.main()

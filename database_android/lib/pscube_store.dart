@@ -212,7 +212,7 @@ class PscubeStore {
       // アナスロだけにある補完機種はP’s CUBEの機種URLを持たない（_machine と同じ扱い）。台数確認へ
       // 混ぜない。住所の検査で止めると、補完機種を取り込んだ端末ではどの全台一覧も「対象のP’s CUBE
       // ページではありません」で保存できなかった（2026-10-20）。PC版 installation_count と同じ。
-      if (['anaslo', 'site777'].contains(machine['source_site']) &&
+      if (['anaslo', 'site777', 'daidata'].contains(machine['source_site']) &&
           machine['url'] == null) {
         continue;
       }
@@ -281,7 +281,7 @@ class PscubeStore {
   static void _machine(Map<String, dynamic> row) {
     _base(row);
     final external =
-        ['anaslo', 'site777'].contains(row['source_site']) &&
+        ['anaslo', 'site777', 'daidata'].contains(row['source_site']) &&
         row['url'] == null;
     final uri = external
         ? null
@@ -315,9 +315,11 @@ class PscubeStore {
     }
     final anaslo = row['source_site'] == 'anaslo';
     final site777 = row['source_site'] == 'site777';
-    final external = anaslo || site777;
+    final daidata = row['source_site'] == 'daidata';
+    final external = anaslo || site777 || daidata;
     if (anaslo) validateAnasloRecord(row);
     if (site777) validateSite777Record(row);
+    if (daidata) validateDaidataRecord(row);
     final uri = external
         ? null
         : _site(row['detail_url'] as String?, 'nc-v06-001.php');
@@ -327,7 +329,7 @@ class PscubeStore {
       throw const FormatException('台番号・営業日とリンクが一致しません。');
     }
     for (final field
-        in site777
+        in (site777 || daidata)
             ? ['bb', 'rb', 'games']
             : external
             ? ['bb', 'rb', 'at_art', 'games']
@@ -926,12 +928,30 @@ class PscubeStore {
     Map<String, dynamic> fresh,
   ) {
     if (old == null) return fresh;
-    // サイトセブンはアナスロの補完を置き換える（PC `_merge` と同じ、2026-11-07）。
-    if (fresh['source_site'] == 'site777' && old['source_site'] == 'anaslo') {
+    // サイトセブン・台データオンラインはアナスロの補完を置き換える（PC `_merge` と同じ）。
+    if (['site777', 'daidata'].contains(fresh['source_site']) &&
+        old['source_site'] == 'anaslo') {
       return fresh;
     }
-    // 確定前のサイトセブンの台は、あとで取ったサイトセブンの台で置き換える（PC `_merge` と同じ、2026-11-08）。
-    if (site777Supersedes(old, fresh)) return fresh;
+    // 確定前のサイトセブン・台データオンラインの台は、あとで取った台で置き換える（PC `_merge` と同じ）。
+    if (site777Supersedes(old, fresh)) {
+      final oldGraph = old['graph'], freshGraph = fresh['graph'];
+      final sameSourceGraph =
+          old['source_site'] == fresh['source_site'] &&
+          oldGraph is Map &&
+          freshGraph is Map &&
+          ((old['source_site'] == 'site777' &&
+                  (old['source_graph'] as Map?)?['image_sha256'] ==
+                      (fresh['source_graph'] as Map?)?['image_sha256']) ||
+              (old['source_site'] == 'daidata' &&
+                  (old['source_graph'] as Map?)?['svg_sha256'] ==
+                      (fresh['source_graph'] as Map?)?['svg_sha256'])) &&
+          oldGraph['zero_y'] == freshGraph['zero_y'] &&
+          (oldGraph['points'] as List).length >
+              (freshGraph['points'] as List).length;
+      if (sameSourceGraph) return {...fresh, 'graph': oldGraph};
+      return fresh;
+    }
     if (fresh['source_site'] == 'site777') {
       // 同じ表・同じグラフ画像から後で推定差枚を付けたときだけ移す（PC `_merge` と同じ、2026-11-07）。
       final estimate = fresh['net_estimate'] as Map?;
@@ -949,6 +969,7 @@ class PscubeStore {
       }
       return old;
     }
+    if (fresh['source_site'] == 'daidata') return old;
     if (fresh['source_site'] == 'anaslo') {
       // 補完どうしで、同じアナスロのページから後で推定差枚を付けたときだけ移す（PC `_merge` と同じ、2026-11-06）。
       final estimate = fresh['net_estimate'];
@@ -960,7 +981,9 @@ class PscubeStore {
       }
       return old;
     }
-    if (['anaslo', 'site777'].contains(old['source_site'])) return fresh;
+    if (['anaslo', 'site777', 'daidata'].contains(old['source_site'])) {
+      return fresh;
+    }
     final same = [
       'bb',
       'rb',
@@ -1731,7 +1754,8 @@ class PscubeStore {
         final previous = oldMachines[key];
         if (previous != null &&
             (fillMissing ||
-                ['anaslo', 'site777'].contains(machine['source_site']))) {
+                ['anaslo', 'site777', 'daidata']
+                    .contains(machine['source_site']))) {
           continue;
         }
         batch.insert('machines', {
@@ -1751,10 +1775,11 @@ class PscubeStore {
         final sourceSite = record['source_site'];
         final occupants = occupied.putIfAbsent(identity, () => {});
         // PC `import_backup`・閲覧用 `mergeData` と同じ規則：正規記録は同じ台・日の補完記録を別表記でも置き換え、
-        // 正規記録同士の別名衝突は自動削除しない。サイトセブンはアナスロまたは確定前サイトセブンだけを置き換える。
-        if (!['anaslo', 'site777'].contains(sourceSite)) {
+        // 正規記録同士の別名衝突は自動削除しない。サイトセブン・台データオンラインはアナスロまたは確定前記録だけを置き換える。
+        const supplements = ['anaslo', 'site777', 'daidata'];
+        if (!supplements.contains(sourceSite)) {
           for (final entry in occupants.entries.toList()) {
-            if (['anaslo', 'site777'].contains(entry.value['source_site']) &&
+            if (supplements.contains(entry.value['source_site']) &&
                 entry.key != key) {
               batch.delete('records', where: 'key=?', whereArgs: [entry.key]);
               batch.delete(
@@ -1766,7 +1791,7 @@ class PscubeStore {
               occupants.remove(entry.key);
             }
           }
-        } else if (sourceSite == 'site777') {
+        } else if (sourceSite == 'site777' || sourceSite == 'daidata') {
           final blocked = occupants.values.any(
             (old) =>
                 old['source_site'] != 'anaslo' &&
@@ -1787,8 +1812,7 @@ class PscubeStore {
             }
           }
         }
-        if (['anaslo', 'site777'].contains(sourceSite) &&
-            occupants.isNotEmpty) {
+        if (supplements.contains(sourceSite) && occupants.isNotEmpty) {
           // 既にある台・日は補完で上書きしない。ただし同じアナスロのページの補完に、後で推定差枚を
           // 付けたときは推定差枚だけ移す（_merge、PC `import_backup` と同じ、2026-11-06）。
           final previous = oldRecords[key];
@@ -1900,11 +1924,11 @@ bool site777Final(Map<dynamic, dynamic> r) {
   }
 }
 
-/// 確定前のサイトセブンの台を、あとで取り込んだサイトセブンの台で置き換えるか。PC `site777_supersedes` と同じ。
+/// 確定前のサイトセブン・台データオンラインの台を、あとで取り込んだ台で置き換えるか。PC `site777_supersedes` と同じ。
 bool site777Supersedes(Map<dynamic, dynamic>? old, Map<dynamic, dynamic> fresh) {
   if (old == null ||
-      old['source_site'] != 'site777' ||
-      fresh['source_site'] != 'site777' ||
+      !['site777', 'daidata'].contains(old['source_site']) ||
+      !['site777', 'daidata'].contains(fresh['source_site']) ||
       site777Final(old)) {
     return false;
   }
