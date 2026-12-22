@@ -437,8 +437,24 @@ TABLE_EXTRACT_BODY = READ_DAY_JS + r'''
       const idx = rawRows.findIndex(row => row.length === want.length && row.every((c, i) => clean(c) === want[i]));
       if (idx !== -1) { headerIndex = idx; matchedHeaders = headerVariants[v]; break; }
     }
+    // ベガス名掛丁のパチンコの台一覧は10列（スタート・前日最終スタート・初当り・最大持玉などが混ざる。2026-12-23）。
+    // パチンコの4つの見出しが1つずつあれば、名前でその列だけを選ぶ。列の数が見出しと違う行があれば使わない。
+    let columns = null;
+    if (headerIndex === -1) {
+      const pachi = cleanedVariants[2];
+      headerIndex = rawRows.findIndex(row => pachi.every(want => row.filter(c => clean(c) === want).length === 1));
+      if (headerIndex !== -1) {
+        const names = rawRows[headerIndex].map(clean);
+        columns = pachi.map(want => names.indexOf(want));
+        matchedHeaders = headerVariants[2];
+      }
+    }
     if (headerIndex === -1) continue;
-    const dataRows = rawRows.slice(headerIndex + 1).filter(row => row.some(c => clean(c) !== ''));
+    let dataRows = rawRows.slice(headerIndex + 1).filter(row => row.some(c => clean(c) !== ''));
+    if (columns) {
+      if (dataRows.some(row => row.length !== rawRows[headerIndex].length)) continue;
+      dataRows = dataRows.map(row => columns.map(i => row[i]));
+    }
     const matrix = [matchedHeaders, ...dataRows];
     const anchors = Array.from(table.querySelectorAll('td a'));
     const links = anchors.map(a => a.href);

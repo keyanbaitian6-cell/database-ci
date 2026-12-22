@@ -90,6 +90,29 @@ test('PC: 4円パチンコの台一覧（台番号・大当り・大当り確率
   assert.equal(r.links.length, 2);
 });
 
+test('PC: 名掛丁のパチンコの台一覧（10列）は、見出しの名前で4つの列を選ぶ（2026-12-23）', async () => {
+  const read = (rows) => {
+    const context = fixture({day: '2026-12-21'});
+    const table = {querySelectorAll(selector) {
+      if (selector === 'tr') return rows.map(cells => ({querySelectorAll: () => cells.map(textContent => ({textContent}))}));
+      if (selector === 'td a') return rows.slice(1).map(r => ({href: `https://vegasmobile.pt.teramoba2.com/hl-117/standgraph?rack_no=${r[0]}`}));
+      return [];
+    }};
+    const query = context.document.querySelectorAll;
+    context.document.querySelectorAll = selector => selector === 'table' ? [table] : query(selector);
+    return JSON.parse(vm.runInNewContext(pcTable, context));
+  };
+  const head = ['台番号▲▼', '大当り▲▼', '大当り確率▲▼', 'スタート▲▼', '総回転数▲▼', '前日最終スタート▲▼', '初当り▲▼', '最大持玉▲▼', '列9', '列10'];
+  const row = ['274', '85', '1/26.2', '1', '2227', '380', '9', '40000', '', ''];
+  const r = read([head, row]);
+  assert.deepEqual(r.matrix, [['台番号', '大当り', '大当り確率', '総回転数'], ['274', '85', '1/26.2', '2227']]);
+  assert.equal(r.links.length, 1);
+  // 列の数がずれた行・見出しの重なり・スロットの表（大当り確率が無い）は、選ばずに「検出できません」。
+  assert.match(read([head, row.slice(1)]).error, /検出できません/);
+  assert.match(read([[...head.slice(0, 9), '総回転数'], row]).error, /検出できません/);
+  assert.match(read([['台番号', 'BB', 'RB', '総回転数', '大当り'], ['1', '2', '3', '4', '5']]).error, /検出できません/);
+});
+
 test('PC: 台のページは種別を返し（判定はPython）、グラフの中の数字とページの文字も返す（パチンコ用）', async () => {
   const context = fixture({kind: '1'});
   const svg = context.document.querySelector('svg.today');
