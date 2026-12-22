@@ -31,6 +31,14 @@ LIST_URL = ('https://meruhenworld.pt.teramoba2.com/saiwaichou/standlist_pachi?ki
             + quote_plus('eSAO ファントム・バレットMJ6') + '&target_date=')
 
 
+ALL_DONE = 'SAOは確定した日まで取り込み済みです。'
+
+
+def finished(message, next_url):
+    """save_list・save_rack の結果が「もう取り込む日が無い」か（自動取り込みを止める）。"""
+    return next_url is None and ALL_DONE in message
+
+
 def open_url(data_dir):
     """まだ取り終えていない一番古い日の台一覧。全部済んでいれば、確定したいちばん新しい日。"""
     days = sao.past_days(sao.SAIWAICHOU)
@@ -124,7 +132,7 @@ def next_step(data_dir, store, day, page_url):
     others = [d for d in days if d != day]
     if others:
         return f'{sao.short(day)}は全{len(rows)}台そろいました。次は{sao.short(others[0])}の台一覧へ移動します。', _list_url(rows, others[0])
-    return f'{sao.short(day)}は全{len(rows)}台そろいました。SAOは昨日までの分を取り込み済みです。', None
+    return f'{sao.short(day)}は全{len(rows)}台そろいました。{ALL_DONE}', None
 
 
 def _list_url(rows, day):

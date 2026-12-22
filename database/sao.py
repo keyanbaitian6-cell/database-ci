@@ -18,6 +18,8 @@ JST = timezone(timedelta(hours=9))
 DB_NAME = 'sao.sqlite3'
 EXPORT_NAME = 'sao-records.json'
 EXPORT_FORMAT = 'database-sao'
+BACKUP_NAME = 'sao-backup.json'    # 全項目の控え（共有カレンダーは読まない）
+BACKUP_FORMAT = 'database-sao-backup'
 METHOD = 'sao-graph-v1'
 PSTATION = 'pscube:c740601:20'
 # 店の鍵（共有カレンダーと同じ）と、記録を始める日（この機種が入った日。P-STATION の 12/21 導入は利用者の確認、2026-12-23。
@@ -172,9 +174,13 @@ class SaoStore:
     def __init__(self, path):
         self.path = Path(path)
         self.db = sqlite3.connect(str(self.path), timeout=30)
-        self.db.execute('CREATE TABLE IF NOT EXISTS racks (store TEXT NOT NULL, day TEXT NOT NULL, rack INTEGER NOT NULL,'
-                        ' payload TEXT NOT NULL, PRIMARY KEY(store, day, rack))')
-        self.db.commit()
+        try:
+            self.db.execute('CREATE TABLE IF NOT EXISTS racks (store TEXT NOT NULL, day TEXT NOT NULL, rack INTEGER NOT NULL,'
+                            ' payload TEXT NOT NULL, PRIMARY KEY(store, day, rack))')
+            self.db.commit()
+        except sqlite3.Error:
+            self.db.close()   # 壊れたファイルを開いたまま残さない
+            raise
 
     def close(self):
         self.db.close()
@@ -231,28 +237,84 @@ def export_document(rows):
     return {'format': EXPORT_FORMAT, 'version': 1, 'updated_at': now_stamp(), 'records': records}
 
 
-def write_export(store, data_dir):
-    """sao-records.json を書き、同期フォルダへ写す。書けなかったときの一言（書けたら None）。保存は止めない。"""
+def _keys(rows):
+    return {(r['store'], r['day'], int(r['rack'])) for r in rows}
+
+
+def _kept(path):
+    """控え・書き出しに残っている記録。ファイルが無ければ空。読めなければ ValueError・OSError。"""
+    if not path.is_file():
+        return []
+    rows = json.loads(path.read_text(encoding='utf-8'))['records']
+    _keys(rows)
+    return rows
+
+
+def _folders(data_dir):
     from core import resolve_sync_dir
+    folder = resolve_sync_dir(data_dir)
+    return [Path(data_dir)] + ([Path(folder)] if folder and Path(folder).is_dir() else [])
+
+
+def write_export(store, data_dir):
+    """共有カレンダー用（EXPORT_NAME）と全項目の控え（BACKUP_NAME）を書き、同期フォルダへ写す。書けなかったときの一言（書けたら None）。
+
+    本体に無い記録が控えや前の書き出しに残っているときは、どちらも上書きしない（本体が消えた・作り直されたとき、サイトから
+    取り直せるのは約1週間分だけ。2026-12-23）。戻すのは restore。保存そのものは止めない。"""
     from file_io import atomic_copy, atomic_writer
-    local = Path(data_dir) / EXPORT_NAME
     try:
-        with atomic_writer(local) as out:
-            json.dump(export_document(store.rows()), out, ensure_ascii=False, separators=(',', ':'))
-        folder = resolve_sync_dir(data_dir)
-        if folder and Path(folder).is_dir():
-            atomic_copy(local, Path(folder) / EXPORT_NAME)
-    except (OSError, ValueError) as error:
-        return f'記録は保存済みですが、共有カレンダー用の {EXPORT_NAME} を書けませんでした（{type(error).__name__}）。次の保存で書き直します'
+        folders = _folders(data_dir)
+        # 別の窓の保存と重なると、古い一覧で書く・控えのほうが多く見えるので、読んでから書き終わるまで本体を押さえる。
+        with store.db:
+            store.db.execute('BEGIN IMMEDIATE')
+            rows = store.rows()
+            lost = set()
+            for folder in folders:
+                for name in (BACKUP_NAME, EXPORT_NAME):
+                    lost |= _keys(_kept(folder / name)) - _keys(rows)
+            if lost:
+                return (f'保存しましたが、前に取り込んだ{len(lost)}台分が記録の本体に見つかりません。控えを守るため、'
+                        '控えと共有カレンダーは更新していません')
+            backup = {'format': BACKUP_FORMAT, 'version': 1, 'updated_at': now_stamp(), 'records': rows}
+            for name, document in ((BACKUP_NAME, backup), (EXPORT_NAME, export_document(rows))):
+                with atomic_writer(folders[0] / name) as out:
+                    json.dump(document, out, ensure_ascii=False, separators=(',', ':'))
+                for folder in folders[1:]:
+                    atomic_copy(folders[0] / name, folder / name)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+        return f'記録は保存済みですが、控えと共有カレンダー用のファイルを書けませんでした（{type(error).__name__}）。次の保存で書き直します'
     return None
 
 
 def save_rows(data_dir, rows):
     """保存して書き出す。(保存した台数, 書き出しの一言か None)。"""
-    store = SaoStore(Path(data_dir) / DB_NAME)
+    store = None
     try:
+        store = SaoStore(Path(data_dir) / DB_NAME)
         saved = store.save(rows)
         return saved, write_export(store, data_dir)
+    except sqlite3.Error as error:
+        raise ValueError(f'SAOの記録（{DB_NAME}）に保存できませんでした（{type(error).__name__}）') from error
+    finally:
+        if store is not None:
+            store.close()
+
+
+def restore(data_dir):
+    """控えにあって本体に無い記録を戻す（本体にある記録は変えない）。(戻した台数, 書き出しの一言か None)。
+
+    使い方：database フォルダで .venv/Scripts/python.exe sao.py restore data"""
+    kept = {}
+    for folder in _folders(data_dir):
+        for row in _kept(folder / BACKUP_NAME):
+            key = (row['store'], row['day'], int(row['rack']))
+            if key not in kept or str(row.get('captured_at')) > str(kept[key].get('captured_at')):
+                kept[key] = row
+    store = SaoStore(Path(data_dir) / DB_NAME)
+    try:
+        have = _keys(store.rows())
+        back = [row for key, row in sorted(kept.items()) if key not in have]
+        return store.save(back), write_export(store, data_dir)
     finally:
         store.close()
 
@@ -282,3 +344,11 @@ def missing_days(data_dir, store, days):
 def short(day):
     d = date.fromisoformat(day)
     return f'{d.month}/{d.day}'
+
+
+if __name__ == '__main__':
+    import sys
+    if len(sys.argv) != 3 or sys.argv[1] != 'restore':
+        raise SystemExit('使い方: python sao.py restore <dataフォルダ>')
+    count, note = restore(sys.argv[2])
+    print(f'控えから{count}台分を戻しました。' + (note or ''))

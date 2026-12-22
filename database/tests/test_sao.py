@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import daidata_sao  # noqa: E402
@@ -254,6 +255,76 @@ class CollectTest(unittest.TestCase):
             row['hits'] = 1
         self.assertEqual(sao.save_rows(self.tmp.name, early)[0], 0)
         self.assertEqual({r['hits'] for r in self.rows()}, {68})
+
+
+class BackupTest(unittest.TestCase):
+    """控え（2026-12-23）：本体が消えたあとの保存で、控えと共有カレンダーを新しい分だけにしない。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data, self.sync = Path(self.tmp.name) / 'data', Path(self.tmp.name) / 'sync'
+        self.data.mkdir()
+        self.sync.mkdir()
+        patch = mock.patch('core.resolve_sync_dir', return_value=str(self.sync))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def row(self, day, rack=306, **more):
+        return dict(store='saiwaichou', day=day, rack=rack, machine='SAO', site='meruhen', hits=1, detail_url='u', hit_history=[1],
+                    captured_at='2026-12-23T07:00:00+09:00', **more)
+
+    def kept(self, name):
+        found = [[(r['day'], r['rack']) for r in json.loads((f / name).read_text(encoding='utf-8'))['records']] for f in (self.data, self.sync)]
+        self.assertEqual(*found)
+        return found[0]
+
+    def test_every_field_is_kept_in_both_places(self):
+        self.assertEqual(sao.save_rows(self.data, [self.row('2026-12-21')]), (1, None))
+        for folder in (self.data, self.sync):
+            self.assertEqual(json.loads((folder / sao.BACKUP_NAME).read_text(encoding='utf-8'))['records'], [self.row('2026-12-21')])
+
+    def test_lost_store_does_not_shrink_the_copies_and_can_be_restored(self):
+        sao.save_rows(self.data, [self.row('2026-12-21'), self.row('2026-12-21', 307)])
+        (self.data / sao.DB_NAME).unlink()
+        (self.data / sao.BACKUP_NAME).unlink()            # PCの控えも無くなり、同期フォルダだけに残っている
+        (self.data / sao.EXPORT_NAME).unlink()
+        saved, note = sao.save_rows(self.data, [self.row('2026-12-22')])
+        self.assertEqual(saved, 1)
+        self.assertIn('2台分', note)
+        self.assertEqual(len(json.loads((self.sync / sao.BACKUP_NAME).read_text(encoding='utf-8'))['records']), 2)
+        self.assertEqual(len(json.loads((self.sync / sao.EXPORT_NAME).read_text(encoding='utf-8'))['records']), 2)
+        self.assertEqual(sao.restore(self.data), (2, None))
+        both = [('2026-12-21', 306), ('2026-12-21', 307), ('2026-12-22', 306)]
+        self.assertEqual([self.kept(sao.BACKUP_NAME), self.kept(sao.EXPORT_NAME)], [both, both])
+        self.assertEqual(sao.restore(self.data), (0, None))
+
+    def test_first_run_after_the_update_checks_the_old_export(self):
+        sao.save_rows(self.data, [self.row('2026-12-21')])
+        for path in (self.data / sao.DB_NAME, self.data / sao.BACKUP_NAME, self.sync / sao.BACKUP_NAME):
+            path.unlink()
+        self.assertIn('1台分', sao.save_rows(self.data, [self.row('2026-12-22')])[1])
+        self.assertEqual(self.kept(sao.EXPORT_NAME), [('2026-12-21', 306)])
+
+    def test_unreadable_copy_is_left_alone_and_broken_store_is_reported(self):
+        sao.save_rows(self.data, [self.row('2026-12-21')])
+        (self.sync / sao.BACKUP_NAME).write_text('{', encoding='utf-8')
+        saved, note = sao.save_rows(self.data, [self.row('2026-12-22')])
+        self.assertEqual(saved, 1)
+        self.assertIn('書けませんでした', note)
+        self.assertEqual((self.sync / sao.BACKUP_NAME).read_text(encoding='utf-8'), '{')
+        (self.data / sao.DB_NAME).write_bytes(b'broken' * 1000)
+        with self.assertRaisesRegex(ValueError, '保存できませんでした'):
+            sao.save_rows(self.data, [self.row('2026-12-22')])
+
+    def test_two_windows_saving_together_do_not_report_a_loss(self):
+        notes = []
+        threads = [threading.Thread(target=lambda r=r: notes.append(sao.save_rows(self.data, [self.row('2026-12-21', r)])[1]))
+                   for r in range(300, 312)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(notes, [None] * 12)
+        self.assertEqual(len(self.kept(sao.BACKUP_NAME)), 12)
 
 
 class SessionTest(unittest.TestCase):

@@ -1823,13 +1823,15 @@ def _advance_signal_path():
                 str(Path(tempfile.gettempdir()) / 'database-browser-advance-signal.json'))
 
 
-def _write_advance_signal(message, next_url=None, rack_scope=None, rack_scope_identity=None):
+def _write_advance_signal(message, next_url=None, rack_scope=None, rack_scope_identity=None, finished=False):
     """Hand a status message (and optionally a URL to move on to) from the
     confirmation subprocess back to the main browser process -- the two are
     separate OS processes, so a small well-known file is the handoff, the
     same pattern ``_Bridge._spawn`` already uses in the other direction.
     """
     payload = dict(message=message, next_url=next_url)
+    if finished:
+        payload['finished'] = True   # 取り込む日がもう無い（SAO）。自動取り込みを止める
     if rack_scope is not None:
         payload['rack_scope'] = _clean_rack_scope(rack_scope)
         if isinstance(rack_scope_identity, dict):
@@ -2143,6 +2145,13 @@ class _Bridge:
             self._window.evaluate_js("(() => { const s = document.getElementById('database-capture-status'); "
                 "if (s) s.textContent = " + json.dumps(message) + '; })()')
             payload.pop('message', None)
+        if payload.get('finished') is True and generation is not None:
+            with self._auto._lock:
+                state = self._auto.state()
+                # SAO だけの終わりなので、スロットの完了（_complete_capture：窓を閉じる・ほかの窓へ知らせる）にはしない。
+                if state['enabled'] and self._auto_session == session:
+                    self._auto.configure(False, state['seconds'])
+                    self._auto.pause(f'{message}（自動取り込みを停止しました）')
         same_document = False
         if message and isinstance(url, str) and '#' in url:
             current = self._window.get_current_url() or ''
@@ -2961,9 +2970,9 @@ def _confirm_table(payload_path, db_path, reports_folder):
         # 4円パチンコの台一覧（pachinko.py）。スロットとは別のファイルに保存し、次の台へは移らない。
         try:
             # 設定付きの「SAO」だけは、全部の台を別の記録（sao.sqlite3）に残す（meruhen_sao.py、2026-12-23）。
-            message, next_url = (meruhen_sao.save_list(payload, Path(db_path).parent)
-                                 or pachinko.save_table(payload, db_path))
-            _write_advance_signal(message, next_url=next_url)
+            found = meruhen_sao.save_list(payload, Path(db_path).parent)
+            message, next_url = found or pachinko.save_table(payload, db_path)
+            _write_advance_signal(message, next_url=next_url, finished=bool(found) and meruhen_sao.finished(*found))
         except (pachinko.PachinkoError, ValueError) as exc:
             _show_error(messagebox, root, '取り込みできません', str(exc), db_path, 'pachinko.save.table')
         return
@@ -3054,7 +3063,7 @@ def _confirm_graph(payload_path, db_path, reports_folder):
                 _show_error(messagebox, root, '取り込みできません', str(problem), db_path, 'sao.save.graph')
                 return
             if found:
-                _write_advance_signal(found[0], next_url=found[1])
+                _write_advance_signal(found[0], next_url=found[1], finished=meruhen_sao.finished(*found))
                 return
             if pachinko.graph_target(payload, db_path) is not None:
                 _save_pachinko_graph(payload, db_path, root, messagebox)

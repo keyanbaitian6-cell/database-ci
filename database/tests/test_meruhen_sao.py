@@ -90,7 +90,8 @@ class MeruhenSaoTests(unittest.TestCase):
         _, url = meruhen_sao.save_list(list_payload('2026-12-22', (('51', '9', '1/300.0', '2700'),)), self.data)
         text, url = meruhen_sao.save_rack(rack_payload(51, '2026-12-22'), self.data)
         self.assertIsNone(url)
-        self.assertIn('昨日までの分を取り込み済み', text)
+        self.assertTrue(meruhen_sao.finished(text, url))
+        self.assertFalse(meruhen_sao.finished('12/21は全3台そろいました。', LIST.format('2026-12-22')))
 
     def test_numbers(self):
         meruhen_sao.save_list(list_payload(), self.data)
@@ -192,6 +193,26 @@ class MeruhenSaoTests(unittest.TestCase):
         bridge.set_auto_capture(True)
         with self.assertRaises(ValueError):
             bridge.open_sao()
+
+    def test_auto_capture_stops_when_nothing_is_left(self):
+        """最後の台を保存した知らせで自動取り込みをOFFにする。窓は閉じない（スロットの完了ではない）。手動・別の回の知らせでは触らない。"""
+        def run(finished, *, session=0, manual=False):
+            bridge = browser_import._Bridge(str(self.data / 'database.sqlite3'), str(self.data), 'x.py')
+            bridge._window = mock.Mock()
+            bridge.set_auto_capture(True, 3.5)
+            bridge._advance_generation = None if manual else bridge.get_auto_capture()['revision']
+            bridge._advance_session, bridge._advance_url = bridge._auto_session + session, RACK.format(53, '2026-12-22')
+            with mock.patch('browser_import._advance_signal_path', return_value=bridge._signal_path):
+                browser_import._write_advance_signal('そろいました。', finished=finished)
+            self.assertTrue(bridge._poll_advance())
+            self.assertIsNone(bridge._pending_advance)
+            self.assertIsNone(bridge._completed)
+            return bridge.get_auto_capture()
+        stopped = run(True)
+        self.assertEqual([stopped['enabled'], stopped['message']], [False, 'そろいました。（自動取り込みを停止しました）'])
+        self.assertTrue(run(False)['enabled'])
+        self.assertTrue(run(True, session=1)['enabled'])
+        self.assertTrue(run(True, manual=True)['enabled'])
 
     def test_past_days(self):
         self.assertEqual(sao.past_days('saiwaichou'), ['2026-12-21', '2026-12-22'])
