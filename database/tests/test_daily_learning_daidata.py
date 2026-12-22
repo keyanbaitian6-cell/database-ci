@@ -70,13 +70,17 @@ class DaidataScaleTest(unittest.TestCase):
         self.assertLessEqual((peak - 1) * scale.COMMON, 1700 * 1.05)
 
     def test_method_changes_only_for_pstation(self):
-        self.assertIn('+' + scale.SCALE_FIX + '|', runtime.method_signature(PS))
+        self.assertIn(f'+{scale.SCALE_FIX}+{scale.NAME_FIX}|', runtime.method_signature(PS))
         for store in ('saiwaichou', 'nagamachiminami', 'vegasnakakecho'):
             self.assertNotIn(scale.SCALE_FIX, runtime.method_signature(store))
+            self.assertNotIn(scale.NAME_FIX, runtime.method_signature(store))
 
     def test_monitoring_keeps_the_days_before_the_first_daidata_row(self):
         new = runtime.method_signature(PS)
-        old = new.replace('+' + scale.SCALE_FIX, '')
+        old = new.replace(f'+{scale.SCALE_FIX}+{scale.NAME_FIX}', '')
+        # 12/23の予測だけは、縮尺だけそろえた途中の版で保存した。前後どちらの日とも混ぜない。
+        between = new.replace('+' + scale.NAME_FIX, '')
+        self.assertEqual(runtime.counted_method(PS, '2026-12-23', between), between)
         self.assertNotEqual(old, new)
         self.assertEqual(runtime.counted_method(PS, '2026-12-21', old), new)
         self.assertEqual(runtime.counted_method(PS, '2026-12-22', old), old, '縮尺をそろえずに作りえた日は混ぜない')
@@ -101,6 +105,49 @@ class DaidataScaleTest(unittest.TestCase):
                 self.assertEqual((decision['days'], decision['rollback']), (27, True))
             finally:
                 j.close()
+
+
+class OneNameTest(unittest.TestCase):
+    """台データオンラインで書き方が変わった機種の、候補の枠（2026-12-23、12/23の予測から5機種の枠が消えた）。"""
+    OLD, NEW = 'SマイジャグラーVI', 'ﾏｲｼﾞｬｸﾞﾗｰVI'          # サイトセブン・台データオンライン
+
+    def inputs(self, names=(OLD, NEW), sites=('site777', 'daidata')):
+        records = []
+        for i in range(8):                                  # 12/14〜12/21。最後の1日だけ台データオンライン
+            last = i == 7
+            for rack in range(1201, 1209):
+                records.append(dict(store='c740601', rate='20', day=d.shift('2026-12-14', i), rack=rack,
+                                    machine=names[last], source_site=sites[last], games=5000, at_art=0, my=1000,
+                                    bb=15 + (rack + i) % 7, rb=12 + (rack * 3 + i) % 6, net_medals=None))
+        machines = [dict(store='c740601', rate='20', machine=n, machine_type=None, expected_count=None)
+                    for n in dict.fromkeys(names)]
+        return [{**r, 'store': PS} for r in records], {'records': records, 'machines': machines}
+
+    def groups(self, *inputs):
+        return runtime.baseline_groups(*inputs, '2026-12-21')
+
+    def test_renamed_machine_keeps_its_candidates(self):
+        rows, pscube = self.inputs()
+        before = copy.deepcopy((rows, pscube))
+        got, = self.groups(rows, pscube)
+        self.assertEqual((rows, pscube), before, '原本の行は変えない')
+        self.assertEqual(got['name'], self.NEW, '保存した名前のまま残す')
+        self.assertEqual(len(got['pool']), 8)
+        self.assertTrue(all(r in rows and r['machine'] == self.NEW for r in got['pool']))
+        same, = self.groups(*self.inputs((self.OLD, self.OLD)))
+        self.assertEqual([i[-1] for i in got['current']], [i[-1] for i in same['current']], '名前が同じときと同じ候補')
+        self.assertTrue(all(i[2] == self.NEW for i in got['current']))
+
+    def test_only_daidata_rows_are_renamed(self):
+        rows, pscube = self.inputs(sites=('site777', None))
+        self.assertIs(runtime.one_name(pscube)['records'][-1], pscube['records'][-1])
+        self.assertEqual(self.groups(rows, pscube), [], 'ほかの取り込み元の計算は前と同じ')
+
+    def test_unknown_target_name_is_left_alone(self):
+        rows, pscube = self.inputs()
+        pscube['machines'] = pscube['machines'][1:]
+        self.assertEqual(runtime.one_name(pscube)['records'], pscube['records'])
+        self.assertEqual(self.groups(rows, pscube), [])
 
 
 if __name__ == '__main__':

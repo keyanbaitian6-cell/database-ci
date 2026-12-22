@@ -14,6 +14,7 @@ import anaslo_net
 import daidata_net
 
 SCALE_FIX = 'daidata-scale-20261222'    # P-STATION の方式の版に付ける
+NAME_FIX = 'daidata-names-20261223'     # 同じく、機種名をそろえて候補の枠を作る（daily_learning_runtime.one_name）
 # 対象日がこの日までの予測には台データオンラインの行が無く、そろえる前と後で計算が同じ（最初の行は 2026-12-21 の営業日）。
 SAME_UNTIL = '2026-12-21'
 COMMON = 10000.0 / 192.0                # サイトセブンの1pxの枚数（site777_net.SCALE）

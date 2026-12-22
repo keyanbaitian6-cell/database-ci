@@ -96,7 +96,8 @@ class BlindV6Tests(unittest.TestCase):
         self.assertEqual(runtime.method_signature(SAI).split('|')[0], f'{d.VERSION}+{blind.VERSION}')
         self.assertEqual(
             runtime.method_signature(PS).split('|')[0],
-            f'{d.VERSION}+{blind.VERSION}+{runtime.daily_learning_archive.ZERO_FIX}+{runtime.daily_learning_daidata.SCALE_FIX}',
+            f'{d.VERSION}+{blind.VERSION}+{runtime.daily_learning_archive.ZERO_FIX}+{runtime.daily_learning_daidata.SCALE_FIX}'
+            f'+{runtime.daily_learning_daidata.NAME_FIX}',
         )
 
     def test_saiwaichou_adopts_blind_for_normal_and_protects_variety(self):

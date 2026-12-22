@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import sqlite3
 import threading
@@ -251,6 +252,10 @@ def reason_code(value, default):
     return value if isinstance(value, str) and re.fullmatch(r'[a-z_]{1,40}', value) else default
 
 
+# 過去の日を開いたら 404 だった機種を「その日には無い機種」として続けて飛ばす数。これより続いたらサイトの異常とみて止める。
+MISSING_LIMIT = 5
+
+
 class DaidataRandomCapture(PscubeRandomCapture):
     """台データオンラインの間隔：3〜5秒のランダム。"""
     LOW, HIGH = 3, 5
@@ -271,6 +276,11 @@ class Session(Bridge):
         self._epoch = 0
         self._pace = DaidataRandomCapture()
         self._direction = 'top'
+        self._opening = None      # (機種ID, 日)：過去の日のページを開くように頼んだ機種
+        self._missing = {}        # (日, 機種ID) → 機種名。その日のページが無かった（404）機種
+        self._missing_run = 0     # 続けて 404 だった数。台一覧を読めたら0に戻す
+        self._return_at = None    # 404 のあと機種一覧へ戻る時刻
+        self._return_epoch = None
         self._day_hist = {}   # 日 → サイトの日付の番号（hist_num。当日が0）。最後に開いた台一覧のもの
         self._enabled = False
         self._days = recent_business_days(self._now(), count=8)
@@ -601,8 +611,9 @@ class Session(Bridge):
 
     def _loaded(self):
         with self._state_lock:
-            self._pending_navigation = False
-            self._pending_since = 0.0
+            if not self._returning():   # 404 のページは読まず、機種一覧へ戻るまで「移動中」のままにする
+                self._pending_navigation = False
+                self._pending_since = 0.0
             self._blocked_navigation = False
             self._blocked_url = None
         self._pace.loaded()   # 間隔は読み込みが終わってから数える（応答が遅いときに続けて開かない）
@@ -619,6 +630,8 @@ class Session(Bridge):
             self._pending_since = 0.0
             if ok or not self._enabled:
                 return
+            if status == 404 and self._skip_missing():
+                return
             self._enabled = False
             self._pace.configure(False, 15)
             self._epoch += 1
@@ -630,6 +643,48 @@ class Session(Bridge):
                             f'ページを読み込めなかったため停止しました（{detail}）。画面を確認してください。')
         self._stopped('access_denied' if denied else 'navigation_failed', self._status,
                       status=status, error=error, was_on=True)
+
+    def _skip_missing(self):
+        """過去の日のページが 404 だった機種を飛ばす（_state_lock の中で呼ぶ）。飛ばしたら True。
+
+        2026-12-23：12/21に入った機種の12/20のページはサイトに無く 404 になる。止まって再開しても同じページを
+        開き直すだけで、その先の機種へ進めなかった。機種一覧へ1回戻り、次の機種から続ける。"""
+        model, day = self._opening or (None, None)
+        machine = self._models.get(model)
+        if not machine or day != self._day or self._missing_run >= MISSING_LIMIT:
+            return False
+        self._opening = None
+        self._missing_run += 1
+        self._missing[(day, model)] = machine['name']
+        self._done.add(model)
+        self._job = None
+        self._pending_navigation = True
+        self._pending_since = monotonic()
+        self._return_at = monotonic() + random.uniform(DaidataRandomCapture.LOW, DaidataRandomCapture.HIGH)
+        self._return_epoch = self._epoch
+        self._status = (f'{machine["name"]}：{day[5:].replace("-", "/")}のページがサイトに無いため飛ばしました'
+                        '（その日にまだ無かった機種など）。機種一覧へ戻ります。')
+        self._log.write('machine_missing', day=day, model=model, status=404, run=self._missing_run)
+        return True
+
+    def _returning(self):
+        return self._return_at is not None and self._enabled and self._return_epoch == self._epoch
+
+    def _return_if_due(self):
+        """404 のあと、ふだんと同じ間隔を空けて機種一覧へ戻る時刻なら True（1回だけ）。"""
+        with self._state_lock:
+            if not self._returning():
+                self._return_at = None
+                return False
+            if monotonic() < self._return_at:
+                return False
+            self._return_at = None
+            self._pending_since = monotonic()
+            return True
+
+    def _missing_text(self):
+        names = [name for (day, _), name in self._missing.items() if day == self._day]
+        return f'・この日のページが無い機種{len(names)}（{"、".join(names)}）' if names else ''
 
     def _allowed_while_auto(self, raw) -> bool:
         # 店舗トップ・貸玉一覧には取り込みカードが出ない。自動中に移ると無言で止まるので通さない。
@@ -790,6 +845,9 @@ class Session(Bridge):
             self._completed = None
             self._previous = None
             self._day_switch = None
+            self._opening = None
+            self._missing.clear()
+            self._missing_run = 0
             self._pending_navigation = False
             self._pending_since = 0.0
             self._blocked_navigation = False
@@ -1065,6 +1123,7 @@ class Session(Bridge):
             # 直前に見た日付の並びから、対象日の台一覧を直接開く（2026-12-22）。当日の一覧を経由すると1機種3回の
             # 読み込みになり、サイトの負担が増える（同じ夜に HTTP 429）。0時で並びがずれたら _switch_day が直す。
             hist = self._day_hist.get(self._day)
+            self._opening = (pick['model_id'], self._day) if hist not in (None, 0, '0') else None
             return {'action': {'type': 'listed', 'url': pick['url'],
                                **({'hist_num': str(hist)} if hist is not None else {})}}
         if not self._models and index_url:
@@ -1072,7 +1131,7 @@ class Session(Bridge):
         with self._state_lock:
             updated = f'・確定に更新{self._updated}台' if self._updated else ''
             finished = (f'{self._day[5:].replace("-", "/")}（追加{self._added}台{updated}・既存{self._kept}台・'
-                        f'グラフ不明{self._unknown}台）')
+                        f'グラフ不明{self._unknown}台{self._missing_text()}）')
             self._finished_days.append(finished)
             if self._queue and index_url:
                 self._day = self._queue.pop(0)
@@ -1102,7 +1161,7 @@ class Session(Bridge):
                 md = self._day[5:].replace('-', '/')
                 updated_text = f'確定の数値に更新{self._updated}台、' if self._updated else ''
                 self._status = (f'指定日（{md}）の取り込みが完了しました。追加{self._added}台、{updated_text}'
-                                f'既存を保持{self._kept}台、グラフ不明{self._unknown}台。')
+                                f'既存を保持{self._kept}台、グラフ不明{self._unknown}台{self._missing_text()}。')
             if automatic and not left:
                 self._completed = self._status
             status = self._status
@@ -1263,6 +1322,8 @@ class Session(Bridge):
             if not days_map:
                 raise ValueError('掲載日付がありません。')
             with self._state_lock:
+                self._opening = None
+                self._missing_run = 0
                 self._days = sorted(days_map, reverse=True)
                 self._day_hist = days_map
                 self._day = self._day or self._days[0]
@@ -1351,6 +1412,7 @@ class Session(Bridge):
         if self._day_switch == (model, self._day):
             raise ValueError(f'{self._day[5:].replace("-", "/")}へ切り替えても、サイトの日付が変わらないため停止しました。')
         self._day_switch = (model, self._day)
+        self._opening = (model, self._day) if str(hist_num) != '0' else None
         return {'action': {'type': 'select_day', 'hist_num': hist_num}}
 
     def _check_unknown_graphs(self, job, got):

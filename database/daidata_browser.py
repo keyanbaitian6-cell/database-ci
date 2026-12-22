@@ -215,6 +215,11 @@ def run(data_dir, start_url=START_URL, window_id=None):
             except Exception as error:  # noqa: BLE001
                 log.write('resume_failed', error=type(error).__name__)
             try:
+                if session._return_if_due():
+                    reload_page(window, start_url)
+            except Exception as error:  # noqa: BLE001
+                log.write('return_failed', error=type(error).__name__)
+            try:
                 session._check_hidden_wait()
             except Exception as error:  # noqa: BLE001
                 log.write('hidden_wait_check_failed', error=type(error).__name__)

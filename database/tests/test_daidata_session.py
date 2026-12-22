@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -193,6 +194,72 @@ class DaidataSessionTest(unittest.TestCase):
                 self.assertFalse(state['enabled'])
                 self.assertIsNone(state['resume_at'], status)
                 self.assertIn('断った', state['status'])
+
+    @staticmethod
+    def index_page(names):
+        url = 'https://daidata.goraggio.com/101200/unit_list?ballPrice=20.00&model={}&ps=S'
+        return json.dumps({'kind': 'index', 'url': INDEX_URL, 'index_url': INDEX_URL, 'machines': [
+            {'name': n, 'model_id': n, 'count': None, 'url': url.format(quote(n))} for n in names]})
+
+    def test_machine_without_a_page_on_that_day_is_skipped(self):
+        # 2026-12-23：12/21に入った機種の12/20のページが 404 で、その先の機種へ進めなかった。
+        with tempfile.TemporaryDirectory() as tmp:
+            session, notes, _ = self.make_session(tmp)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            session._day_hist = {'2026-12-22': '0', '2026-12-21': '1'}
+            page = self.index_page(['新台', '試験A'])
+            self.assertIn(quote('新台'), session.capture(page, ep)['action']['url'])
+            now = ds.monotonic()
+            with patch.object(ds, 'monotonic', lambda: now):
+                session._navigation_done(False, status=404, error='Unknown')
+                session._loaded()                               # 404 のページの読み込み完了
+                state = session.state()
+                self.assertTrue(state['enabled'])
+                self.assertFalse(state['ready'], '404 のページは読み取らない')
+                self.assertIsNone(state['resume_at'])
+                self.assertIn('ページがサイトに無い', state['status'])
+                self.assertFalse(session._return_if_due(), 'ふだんの間隔を空ける')
+            with patch.object(ds, 'monotonic', lambda: now + 5.1):
+                self.assertTrue(session._return_if_due())
+                self.assertFalse(session._return_if_due(), '戻るのは1回だけ')
+            session._loaded()
+            res = session.capture(page, ep)                     # 同じ機種は開き直さず、次の機種へ
+            self.assertIn(quote('試験A'), res['action']['url'])
+            session._navigation_done(False, status=404, error='Unknown')
+            session._return_at = 0
+            self.assertTrue(session._return_if_due())
+            self.assertTrue(session.capture(page, ep)['complete'])
+            self.assertIn('この日のページが無い機種2（新台、試験A）', session._completed)
+            self.assertEqual([k for k, _ in notes].count('machine_missing'), 2)
+
+    def test_missing_page_still_stops_when_it_is_not_a_past_day_or_keeps_happening(self):
+        names = [f'機種{i}' for i in range(ds.MISSING_LIMIT + 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _, _ = self.make_session(tmp)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            session.capture(self.index_page(names), ep)         # 日付の並びをまだ知らない＝当日の一覧を開く
+            session._navigation_done(False, status=404, error='Unknown')
+            self.assertFalse(session.state()['enabled'], '当日の一覧の 404 は飛ばさない')
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            session._day_hist = {'2026-12-22': '0', '2026-12-21': '1'}
+            for _ in range(ds.MISSING_LIMIT):
+                session.capture(self.index_page(names), ep)
+                session._navigation_done(False, status=404, error='Unknown')
+                self.assertTrue(session.state()['enabled'])
+            session.capture(self.index_page(names), ep)
+            session._navigation_done(False, status=404, error='Unknown')
+            self.assertFalse(session.state()['enabled'], '続けて出たらサイトの異常とみて止める')
+            for status in (403, 429, 500):
+                ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+                session.capture(self.index_page(names), ep)
+                session._navigation_done(False, status=status, error='x')
+                self.assertFalse(session.state()['enabled'], status)
+            ep = session.configure(True, '2026-12-21', None, 'top', False)['epoch']
+            session.capture(self.index_page(names), ep)
+            session._navigation_done(False, status=404, error='Unknown')
+            session._return_at = 0
+            session.pause()
+            self.assertFalse(session._return_if_due(), '停止ボタンのあとは戻らない')
 
     def test_date_switch_that_does_not_take_effect_stops(self):
         with tempfile.TemporaryDirectory() as tmp:

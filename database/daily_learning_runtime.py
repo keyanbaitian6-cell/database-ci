@@ -340,6 +340,8 @@ def method_signature(store):
         if store in BLIND_STORES:
             # 2026-12-22：台データオンラインのグラフの縮尺をそろえて盲検モデルへ渡す（daily_learning_daidata）。
             learned += '+' + daily_learning_daidata.SCALE_FIX
+            # 2026-12-23：台データオンラインの機種名をそろえて候補の枠を作る（one_name）。
+            learned += '+' + daily_learning_daidata.NAME_FIX
     return f'{learned}|{base}'
 
 
@@ -360,10 +362,10 @@ def _group_name_from_key(key):
 
 
 def counted_method(store, day, method):
-    """比較・切り戻しで数えるときの方式の版。台データオンラインの行がまだ無かった対象日は、縮尺をそろえる前と後で
+    """比較・切り戻しで数えるときの方式の版。台データオンラインの行がまだ無かった対象日は、縮尺・機種名をそろえる前と後で
     計算が同じなので、同じ方式として数える（版が変わっただけで28日の監視の日数を捨てない。2026-12-22）。"""
     before = '+' + daily_learning_archive.ZERO_FIX
-    after = before + '+' + daily_learning_daidata.SCALE_FIX
+    after = before + '+' + daily_learning_daidata.SCALE_FIX + '+' + daily_learning_daidata.NAME_FIX
     if (store == 'pscube:c740601:20' and method and day <= daily_learning_daidata.SAME_UNTIL
             and f'+{daily_learning_blind.VERSION}{before}|' in method):
         return method.replace(before + '|', after + '|', 1)
@@ -554,6 +556,28 @@ def resolve_node(explicit=None, *, environ=None, home=None):
     return next((str(p) for p in candidates if p.is_file()), None)
 
 
+def one_name_of(row):
+    """台データオンラインの行を、直前まで（サイトセブン）の機種名で数えるときの名前（daily_learning_names と同じ表）。"""
+    if row.get('source_site') != 'daidata':
+        return row['machine']
+    return learning_machine('pscube:', row['machine'])
+
+
+def one_name(pscube):
+    """P-STATIONの従来候補の計算へ渡す写し。台データオンラインの行だけ、サイトセブンのときの機種名にそろえる。
+
+    2026-12-23：台データオンラインの機種名は P’s CUBE の書き方で、サイトセブンの間（11/4〜12/19）と違う機種が
+    13あった。別の機種として数えると「3日以上の記録」が無く、12/23の予測からマイジャグラーVI（30台）など5機種の
+    枠が消えた。ほかの取り込み元の行は変えないので、台データオンラインの行が無い日までの計算は前と同じ。
+    そろえる先の名前が機種の表に無いときは変えない。保存データ・画面の名前は変えない。"""
+    known = {m['machine'] for m in pscube['machines']}
+    records = []
+    for r in pscube['records']:
+        name = one_name_of(r)
+        records.append({**r, 'machine': name} if name != r['machine'] and name in known else r)
+    return {**pscube, 'records': records}
+
+
 def baseline_groups(rows, pscube, day, node=None):
     groups, store = [], MemoryStore([r for r in rows if not r['store'].startswith('pscube:')])
     for location in (s for s in STORES if SOURCES[s] == 'meruhen'):
@@ -577,14 +601,16 @@ def baseline_groups(rows, pscube, day, node=None):
         if not binary:
             raise RuntimeError('P-STATIONの従来候補を計算するNode.jsがありません')
         proc = subprocess.run([binary, str(Path(__file__).with_name('daily_learning_pscube.mjs'))],
-                              input=encoded({'data': pscube, 'day': day}), text=True, encoding='utf-8',
+                              input=encoded({'data': one_name(pscube), 'day': day}), text=True, encoding='utf-8',
                               capture_output=True, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if proc.returncode:
             raise RuntimeError('P-STATIONの従来候補計算に失敗しました')
         for group in json.loads(proc.stdout):
             pool = [r for r in rows if r['day'] == day and r['store'] == group['store']
-                    and r['machine'] == group['name'] and r['rack'] in group['pool']]
+                    and r['rack'] in group['pool'] and group['name'] in (r['machine'], one_name_of(r))]
             by_rack = {r['rack']: r for r in pool}
+            # 組の名前・台は、画面や結果の突き合わせと同じ、その日に保存した名前のまま残す。
+            group['name'] = pool[0]['machine']
             groups.append({**group, 'pool': pool, 'current': [identity(by_rack[r]) for r in group['current']]})
     return groups
 
