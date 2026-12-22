@@ -37,6 +37,7 @@ from site777_browser import DiagnosticLog
 
 from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_START_NO_MAX_HOLD, HOST, dynamic_kind_store, forget_kind_code, learn_kind_code,
                        parse_table, store_from_url_parts, store_host, store_kind_code, store_url_path)
+import meruhen_sao
 import pachinko
 from core import (EXCLUDED_MACHINE_NOTES, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
                   is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
@@ -2939,7 +2940,9 @@ def _confirm_table(payload_path, db_path, reports_folder):
     if pachinko.is_pachinko_table(payload.get('matrix')):
         # 4円パチンコの台一覧（pachinko.py）。スロットとは別のファイルに保存し、次の台へは移らない。
         try:
-            message, next_url = pachinko.save_table(payload, db_path)
+            # 設定付きの「SAO」だけは、全部の台を別の記録（sao.sqlite3）に残す（meruhen_sao.py、2026-12-23）。
+            message, next_url = (meruhen_sao.save_list(payload, Path(db_path).parent)
+                                 or pachinko.save_table(payload, db_path))
             _write_advance_signal(message, next_url=next_url)
         except (pachinko.PachinkoError, ValueError) as exc:
             _show_error(messagebox, root, '取り込みできません', str(exc), db_path, 'pachinko.save.table')
@@ -3025,6 +3028,14 @@ def _confirm_graph(payload_path, db_path, reports_folder):
             context = db.run(lambda store: build_graph_context(payload, store))
         except (GraphExtractionError, ValueError) as exc:
             # スロットの一覧に無い台：取り込み済みの4円パチンコの台なら、パチンコの記録に足す（pachinko.py）。
+            try:
+                found = meruhen_sao.save_rack(payload, Path(db_path).parent)
+            except ValueError as problem:
+                _show_error(messagebox, root, '取り込みできません', str(problem), db_path, 'sao.save.graph')
+                return
+            if found:
+                _write_advance_signal(found[0], next_url=found[1])
+                return
             if pachinko.graph_target(payload, db_path) is not None:
                 _save_pachinko_graph(payload, db_path, root, messagebox)
                 return

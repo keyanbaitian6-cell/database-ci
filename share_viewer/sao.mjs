@@ -33,6 +33,24 @@ export function saoSetting(starts, firstHits) {
     caution: starts <= SAO_FEW_STARTS ? '少数回転・参考' : topTwo <= .5 ? '候補外も大きい' : '参考'};
 }
 
+/**
+ * 初当り確率の分母と回数。P-STATION は累計スタートと初当り。幸町の総回転数は電サポ中の回転も含むので、
+ * 当り履歴（新しい10回分まで）の回転数の合計＋今のスタート＝通常時の回転を使う。分からなければ null。
+ */
+export function saoBasis(r) {
+  if (r.starts != null) return r.first == null ? null : {starts: r.starts, hits: r.first};
+  return r.normalStarts == null || r.normalHits == null ? null : {starts: r.normalStarts, hits: r.normalHits};
+}
+
+function basisSum(rows) {
+  const all = rows.map(saoBasis);
+  return all.length && all.every(Boolean) ? all.reduce((a, b) => ({starts: a.starts + b.starts, hits: a.hits + b.hits})) : null;
+}
+
+const fitOf = (r) => { const b = saoBasis(r); return b ? saoSetting(b.starts, b.hits) : null; };
+const oddsOf = (b) => (b ? odds(b.starts, b.hits) : '—');
+const spins = (r) => r.starts ?? r.total;
+
 function graphOf(raw) {
   if (!raw || !Number.isFinite(raw.zero_y) || !Array.isArray(raw.points) || raw.points.length < 2 || raw.points.length > 5000) return null;
   const points = raw.points.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
@@ -49,7 +67,7 @@ export function parseSao(raw) {
       ? {value: r.net.value, low: whole(r.net.low) ?? r.net.value, high: whole(r.net.high) ?? r.net.value} : null;
     ((stores[r.store] ??= {})[r.day] ??= []).push({
       store: r.store, day: r.day, rack: r.rack, machine: r.machine, final: r.final === true, net, graph: graphOf(r.graph),
-      starts: natural(r.starts), hits: natural(r.hits), first: natural(r.first_hits), chain: natural(r.chain_hits),
+      starts: natural(r.starts), total: natural(r.total_starts), normalStarts: natural(r.normal_starts), normalHits: natural(r.normal_hits), hits: natural(r.hits), first: natural(r.first_hits), chain: natural(r.chain_hits),
       hold: natural(r.max_hold), last: natural(r.last_start),
     });
   }
@@ -80,8 +98,8 @@ function graphSvg(r) {
 // 店名だけ（スロットの貸玉「20スロ」は付けない）。
 const shop = (store) => esc(storeLabel(store).replace(/（[^）]*）$/, ''));
 
-const NET_NOTE = '差玉はサイトに数字が無いため、グラフの高さと最大持ち玉から計算した「約」の値です。入った直後は幅が広く、日がたまるほど狭くなります。本当の差玉との照合はまだできていません。';
-const SETTING_NOTE = '推定設定は、初当り確率（累計スタート÷初当り）だけを設定差の表と比べ、合う順に2つ並べたものです（左が1位）。1日の初当りは10〜20回ほどで設定ごとの差が小さいため、1日分ではほとんど絞り込めません。確定ではありません。';
+const NET_NOTE = '差玉はサイトに数字が無いため、グラフの高さと最大持ち玉から計算した「約」の値です。P-STATIONは入った直後は幅が広く、日がたまるほど狭くなります。本当の差玉との照合はまだできていません。';
+const SETTING_NOTE = '推定設定は、初当り確率（通常時の回転数÷初当り）だけを設定差の表と比べ、合う順に2つ並べたものです（左が1位）。1日の初当りは10〜20回ほどで設定ごとの差が小さいため、1日分ではほとんど絞り込めません。確定ではありません。';
 
 function sum(rows, key) {
   const values = rows.map(r => r[key]).filter(v => v != null);
@@ -103,28 +121,32 @@ export function saoDayHtml(sao, store, day, dateText) {
       <p class="total total-card total-${all ? tone(all.value) : 'zero'}"><span class="label">合計差玉（${nets.length}/${rows.length}台）</span>
         <span class="value num ${all ? tone(all.value) : 'zero'}">${netText(all)}</span>
         ${rangeText(all) ? `<span class="sub num">${rangeText(all)}</span>` : ''}</p>
-      <p class="caption num">初当り ${show(sum(rows, 'first'), '回')}・確率 ${odds(sum(rows, 'starts'), sum(rows, 'first'))}（${show(sum(rows, 'starts'), '回転')}）</p>
+      <p class="caption num">初当り ${show(sum(rows, 'first'), '回')}・確率 ${oddsOf(basisSum(rows))}（${show(sum(rows.map(r => ({n: spins(r)})), 'n'), '回転')}）</p>
       <ul class="sao-racks">${rows.map(r => {
-        const fit = saoSetting(r.starts, r.first);
+        const fit = fitOf(r);
         return `<li><button type="button" class="row sao-rack" data-sao-rack="${r.rack}">
           <span class="sao-head"><strong class="num">${r.rack}番</strong>${unfinished(r)}<span class="value num ${r.net ? tone(r.net.value) : 'zero'}">${netText(r.net)}</span></span>
           ${graphSvg(r)}
-          <span class="small num">大当り ${show(r.hits, '回')}（初当り ${show(r.first)}）／${show(r.starts, '回転')}</span>
-          <span class="small num">初当り確率 ${odds(r.starts, r.first)}</span>
+          <span class="small num">大当り ${show(r.hits, '回')}（初当り ${show(r.first)}）／${show(spins(r), '回転')}</span>
+          <span class="small num">初当り確率 ${oddsOf(saoBasis(r))}</span>
           <span class="sao-setting">推定設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</span>
         </button></li>`; }).join('')}</ul>
       <p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}</p>`;
 }
 
+// 当り履歴が新しい10回分までなので、初当りがそれより多い日は一部だけの確率。
+const partial = (r) => r.starts == null && r.normalHits != null && r.first != null && r.normalHits < r.first;
+
 function settingSection(r) {
-  const fit = saoSetting(r.starts, r.first);
+  const basis = saoBasis(r);
+  const fit = fitOf(r);
   return `<section class="sao-fit" aria-labelledby="sao-fit-title"><h3 id="sao-fit-title">推定設定</h3>
       <p class="sao-pair">設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</p>
-      <p class="caption num">${fit ? `この日の初当り確率 ${odds(r.starts, r.first)}（${show(r.starts)}回転・${show(r.first)}回）` : '初当りの回数が分からないため、推定できません。'}</p>
+      <p class="caption num">${fit ? `この日の初当り確率 ${oddsOf(basis)}（${r.starts == null ? '通常時' : ''}${show(basis.starts)}回転・${show(basis.hits)}回${partial(r) ? '。当り履歴に残る新しい10回分' : ''}）` : '通常時の回転数か初当りの回数が分からないため、推定できません。'}</p>
       <div class="sao-table"><table><thead><tr><th scope="col">設定</th><th scope="col">初当り</th><th scope="col">LT突入率</th><th scope="col">出玉率</th><th scope="col">合う割合</th></tr></thead>
       <tbody>${SAO_SPECS.map((s, i) => `<tr><th scope="row">${s.setting}</th><td class="num">1/${s.hit}</td><td class="num">${s.lt.toFixed(1)}%</td><td class="num">${s.payout.toFixed(1)}%</td>
         <td class="num">${fit ? `${(fit.fits[i].weight * 100).toFixed(1)}%` : '—'}</td></tr>`).join('')}</tbody></table></div>
-      <p class="note">${SETTING_NOTE}LT突入率と出玉率は表の値を載せているだけで、推定には使っていません（LTに入った回数が記録に無いため）。累計スタートに電サポ中の回転が含まれている場合は、低めの設定に寄ります。</p></section>`;
+      <p class="note">${SETTING_NOTE}LT突入率と出玉率は表の値を載せているだけで、推定には使っていません（LTに入った回数が記録に無いため）。${r.starts == null ? '' : '累計スタートに電サポ中の回転が含まれている場合は、低めの設定に寄ります。'}</p></section>`;
 }
 
 /** 台ごとの画面：その日の数字・グラフ・推定設定と、日ごとの推移。 */
@@ -132,8 +154,8 @@ export function saoRackHtml(sao, store, rack, day, dateText, shortDate) {
   const r = (sao?.[store]?.[day] ?? []).find(x => x.rack === rack);
   if (!r) return `<h2 id="sheet-title">${rack}番台</h2><p class="note">この日の記録はありません。</p>`;
   const history = saoDays(sao, store, rack).map(d => sao[store][d].find(x => x.rack === rack));
-  const stats = [['累計スタート', show(r.starts)], ['大当り', show(r.hits, '回')], ['初当り', show(r.first, '回')], ['初当り確率', odds(r.starts, r.first)],
-    ['確変当り', show(r.chain, '回')], ['大当り確率', odds(r.starts, r.hits)], ['最大持ち玉', show(r.hold)], ['最終スタート', show(r.last)]];
+  const stats = [[r.starts == null ? '総回転数' : '累計スタート', show(spins(r))], ['大当り', show(r.hits, '回')], ['初当り', show(r.first, '回')], ['初当り確率', oddsOf(saoBasis(r))],
+    ['確変当り', show(r.chain, '回')], ['大当り確率', odds(spins(r), r.hits)], ['最大持ち玉', show(r.hold)], ['最終スタート', show(r.last)]];
   const nets = history.filter(h => h.net);
   return `
       <p class="store">${shop(store)}　${esc(dateText)}</p>
@@ -146,9 +168,9 @@ export function saoRackHtml(sao, store, rack, day, dateText, shortDate) {
       <dl class="stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${v}</dd></div>`).join('')}</dl>
       ${settingSection(r)}
       <section class="rack-trend"><h3>日ごとの推移（${history.length}日）</h3>
-        <p class="rack-trend-summary num">初当り確率 ${odds(sum(history, 'starts'), sum(history, 'first'))}${nets.length ? ` ・ 差玉の合計 約${signed(round100(nets.reduce((a, h) => a + h.net.value, 0)))}（${nets.length}日）` : ''}</p>
+        <p class="rack-trend-summary num">初当り確率 ${oddsOf(basisSum(history))}${nets.length ? ` ・ 差玉の合計 約${signed(round100(nets.reduce((a, h) => a + h.net.value, 0)))}（${nets.length}日）` : ''}</p>
         <ol class="rack-trend-list">${history.map(h => `<li><button type="button" class="row sao-day${h.day === day ? ' current' : ''}" data-sao-day="${h.day}">
-          <span class="num">${esc(shortDate(h.day))}</span><span class="small num">初当り ${show(h.first)}・${odds(h.starts, h.first)}</span>
+          <span class="num">${esc(shortDate(h.day))}</span><span class="small num">初当り ${show(h.first)}・${oddsOf(saoBasis(h))}</span>
           <span class="value num ${h.net ? tone(h.net.value) : 'zero'}">${netText(h.net)}</span></button></li>`).join('')}</ol></section>
       <p class="note">${NET_NOTE}</p>`;
 }

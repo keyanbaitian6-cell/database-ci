@@ -3,6 +3,7 @@
 
 - スロットの記録・採点・勝率・翌日候補・日次学習にも、今までの「パチンコの記録」（pachinko.py）にも混ぜない。
   data/sao.sqlite3 に店・日・台番号ごとに1行。保存のたびに sao-records.json を書き、同期フォルダへ写す（共有カレンダーが読む）。
+- 幸町（メルヘンのサイト）の読み取りは meruhen_sao.py。
 - P-STATION（台データオンライン）の差玉はページに数字が無いので、グラフの高さから幅つきで求める（net_ranges）。
 """
 from __future__ import annotations
@@ -19,8 +20,11 @@ EXPORT_NAME = 'sao-records.json'
 EXPORT_FORMAT = 'database-sao'
 METHOD = 'sao-graph-v1'
 PSTATION = 'pscube:c740601:20'
-# 店の鍵（共有カレンダーと同じ）と、記録を始める日（この機種が入った日。12/21 導入は利用者の確認、2026-12-23）。
-FIRST_DAY = {PSTATION: '2026-12-21'}
+# 店の鍵（共有カレンダーと同じ）と、記録を始める日（この機種が入った日。P-STATION の 12/21 導入は利用者の確認、2026-12-23。
+# 幸町は、利用者が 12/21 の台一覧を開いて示した日から。それより前の日も、台一覧を開いて取り込めば保存できる）。
+SAIWAICHOU = 'saiwaichou'
+FIRST_DAY = {PSTATION: '2026-12-21', SAIWAICHOU: '2026-12-21'}
+KEPT_DAYS = 7           # メルヘンのサイトでさかのぼって開ける日数（取り込み窓の日付の一覧と同じ）
 NUMBERS = ('starts', 'hits', 'first_hits', 'chain_hits', 'max_hold', 'last_start')
 FINAL_AT = timedelta(hours=23, minutes=30)
 
@@ -50,6 +54,19 @@ def is_final(row) -> bool:
         return datetime.fromisoformat(row['captured_at']) >= datetime.fromisoformat(row['day'] + 'T00:00:00+09:00') + FINAL_AT
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def is_complete(row) -> bool:
+    """確定後に取り込み、グラフもある（1回転もしていない台はグラフが無くてよい）。"""
+    return is_final(row) and bool(row.get('graph') or row.get('total_starts') == 0)
+
+
+def past_days(store, now=None):
+    """記録を始めた日から、もう確定した日まで（サイトに残っている日だけ）。"""
+    now = now or datetime.now(JST)
+    days = [(now.date() - timedelta(days=n)) for n in range(KEPT_DAYS, -1, -1)]
+    return [d.isoformat() for d in days if d.isoformat() >= FIRST_DAY.get(store, '')
+            and now >= datetime(d.year, d.month, d.day, tzinfo=JST) + FINAL_AT]
 
 
 def _heights(curve):
@@ -198,12 +215,12 @@ class SaoStore:
         for r in self.rows(store):
             by_day.setdefault(r['day'], []).append(r)
         return [d for d in sorted(days) if d >= FIRST_DAY.get(store, '')
-                and not (by_day.get(d) and all(is_final(r) and r.get('graph') for r in by_day[d]))]
+                and not (by_day.get(d) and all(is_complete(r) for r in by_day[d]))]
 
 
 def export_document(rows):
     """共有カレンダー用。出典のURLや週間グラフは入れない。"""
-    keys = ('store', 'day', 'rack', 'machine', *NUMBERS, 'hit_rate', 'first_rate', 'net', 'captured_at')
+    keys = ('store', 'day', 'rack', 'machine', *NUMBERS, 'total_starts', 'normal_starts', 'normal_hits', 'hit_rate', 'first_rate', 'net', 'captured_at')
     records = []
     for r in rows:
         item = {k: r[k] for k in keys if r.get(k) is not None}
@@ -238,6 +255,17 @@ def save_rows(data_dir, rows):
         return saved, write_export(store, data_dir)
     finally:
         store.close()
+
+
+def find(data_dir, store, day, rack):
+    path = Path(data_dir) / DB_NAME
+    if not path.is_file():
+        return None
+    db = SaoStore(path)
+    try:
+        return next((r for r in db.rows(store) if r['day'] == day and int(r['rack']) == int(rack)), None)
+    finally:
+        db.close()
 
 
 def missing_days(data_dir, store, days):

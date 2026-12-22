@@ -56,3 +56,16 @@ test('画面：差玉は約と幅を出し、文字はHTMLとして解釈しな�
   assert.match(rack, /LT突入率と出玉率は表の値を載せているだけ/);
   assert.equal((rack.match(/<tr><th scope="row">/g) ?? []).length, 5);
 });
+
+test('幸町：総回転数は電サポ中も含むので、推定設定は当り履歴の通常時の回転で計算する', () => {
+  const meruhen = (change) => row({store: 'saiwaichou', machine: 'eSAO ファントム・バレットMJ6', starts: undefined, total_starts: 5200,
+    first_hits: 14, normal_starts: 2100, normal_hits: 10, ...change});
+  const sao = parseSao(doc(meruhen(), meruhen({rack: 309, normal_starts: undefined, normal_hits: undefined})));
+  const rack = saoRackHtml(sao, 'saiwaichou', 308, '2026-12-21', '12月21日', d => d);
+  assert.match(rack, /<dt>総回転数<\/dt><dd class="num">5,200/);
+  assert.match(rack, /1\/210\.0（通常時2,100回転・10回。当り履歴に残る新しい10回分）/);
+  assert.ok(rack.includes(`設定 <strong>${saoSetting(2100, 10).pair}`));
+  assert.ok(!rack.includes('累計スタートに電サポ'));
+  assert.match(saoRackHtml(sao, 'saiwaichou', 309, '2026-12-21', '12月21日', d => d), /推定できません/);
+  assert.match(saoDayHtml(sao, 'saiwaichou', '2026-12-21', '12月21日'), /初当り 28回・確率 —（10,400回転）/);
+});

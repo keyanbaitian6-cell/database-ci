@@ -1,0 +1,183 @@
+"""幸町（メルヘンのサイト）のSAOの取り込み（meruhen_sao.py、2026-12-23）。サイトには接続しない。"""
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import browser_import  # noqa: E402
+import meruhen_sao  # noqa: E402
+import pachinko  # noqa: E402
+import sao  # noqa: E402
+
+SITE = 'https://meruhenworld.pt.teramoba2.com/saiwaichou/'
+MACHINE = 'eSAO ファントム・バレットMJ6'
+LIST = SITE + 'standlist_pachi?kind_code=4&machine_name=eSAO+MJ6&target_date={}'
+RACK = SITE + 'standgraph?rack_no={}&target_date={}&kind_code=4'
+
+
+def list_payload(day='2026-12-21', racks=(('51', '9', '1/300.0', '2700'), ('52', '0', '-', '0'), ('53', '3', '1/200.0', '600'))):
+    return dict(store='saiwaichou', machine=MACHINE, target_date=day, kind_code='4', source_url=LIST.format(day),
+                matrix=[pachinko.PACHI_HEADERS] + [list(r) for r in racks], links=[RACK.format(r[0], day) for r in racks])
+
+
+def page_text(rack, day, *, first=2, hits=9, last=100, total=2700, hold=11330, history=((6, 300), (3, 500)), machine=MACHINE):
+    """2026-11-12 に取り込んだ台ページの文字と同じ並び。"""
+    d = day.replace('-', '/')
+    cells = '\n'.join(f'{c}\n{g}' for c, g in history)
+    return (f'スーパーメルヘンワールド幸町店\n{machine}\n{rack - 1}番台\n{rack}番台\n{rack + 1}番台\n大当り\n88888\n{hits}\n大当り確率\n8/8888.8\n1/ 300.0\n'
+            f'スタート\n888888\n{last}\n総回転数\n888888\n{total}\n初当り\n888888\n{first}\n最大連チャン数\n888888\n6\n1セット最大出玉\n888888\n'
+            f'最大持玉\n888888\n{hold}\n差玉\n888888\n前日最終スタート\n888888\n479\n当り履歴\n{d} (当日)\n'
+            + '\n'.join(str(n) for n in range(10, 0, -1)) + f'\n{cells}\n2026/12/01 (1日前)\n1\n999\nグラフ表示')
+
+
+# 縦軸の上端が 10,000玉のグラフ（1px＝55.6玉）：54px減り、204px 上がって（11,333玉）、96px 減って終わる。
+POINTS = [[0.5, 200.5], [80.0, 254.5], [200.0, 50.5], [500.0, 110.5], [682.5, 146.5]]
+
+
+def rack_payload(rack=51, day='2026-12-21', points=POINTS, **text):
+    return dict(store='saiwaichou', rack=rack, target_date=day, kind_code='4', source_url=RACK.format(rack, day), points=points,
+                baseline_y=200.5, width=683, height=401, games=2700, max_hold=11330, machine=None,
+                page_text=page_text(rack, day, **text))
+
+
+class MeruhenSaoTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.data = Path(self.folder.name)
+        for target in ('meruhen_sao.sao.now_stamp', 'sao.now_stamp'):
+            patch = mock.patch(target, return_value='2026-12-23T07:30:00+09:00')
+            patch.start()
+            self.addCleanup(patch.stop)
+        real = sao.past_days
+        patch = mock.patch('sao.past_days', side_effect=lambda store, now=None: real(store, datetime(2026, 12, 23, 7, 30, tzinfo=sao.JST)))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def rows(self):
+        db = sao.SaoStore(self.data / sao.DB_NAME)
+        try:
+            return {(r['day'], r['rack']): r for r in db.rows()}
+        finally:
+            db.close()
+
+    def test_only_this_machine(self):
+        for name in (MACHINE, 'eｿｰﾄﾞｱｰﾄ･ｵﾝﾗｲﾝ ﾌｧﾝﾄﾑMJ6', 'eSAO ﾌｧﾝﾄﾑ･ﾊﾞﾚｯﾄMJ6'):
+            self.assertTrue(meruhen_sao.is_sao(name), name)
+        for name in ('P新世紀エヴァンゲリオン17RED', 'Lソードアート・オンライン', None, ''):
+            self.assertFalse(meruhen_sao.is_sao(name), name)
+        self.assertIsNone(meruhen_sao.save_list(dict(list_payload(), machine='e東京喰種MW'), self.data))
+        self.assertIsNone(meruhen_sao.save_rack(rack_payload(machine='e東京喰種MW'), self.data))
+        self.assertFalse((self.data / sao.DB_NAME).exists())
+
+    def test_whole_day_then_the_next_day(self):
+        """台一覧 → グラフの無い台（1回転もしていない台は除く）→ 次の日の台一覧 → 終わり。"""
+        text, url = meruhen_sao.save_list(list_payload(), self.data)
+        self.assertIn('台一覧3台', text)
+        self.assertEqual(url, RACK.format(51, '2026-12-21'))
+        text, url = meruhen_sao.save_rack(rack_payload(51), self.data)
+        self.assertIn('初当り2・大当り9・差玉 約+', text)
+        self.assertEqual(url, RACK.format(53, '2026-12-21'))
+        text, url = meruhen_sao.save_rack(rack_payload(53), self.data)
+        self.assertIn('12/21は全3台そろいました', text)
+        self.assertEqual(parse_qs(urlparse(url).query), parse_qs(urlparse(LIST.format('2026-12-22')).query))
+        _, url = meruhen_sao.save_list(list_payload('2026-12-22', (('51', '9', '1/300.0', '2700'),)), self.data)
+        text, url = meruhen_sao.save_rack(rack_payload(51, '2026-12-22'), self.data)
+        self.assertIsNone(url)
+        self.assertIn('昨日までの分を取り込み済み', text)
+
+    def test_numbers(self):
+        meruhen_sao.save_list(list_payload(), self.data)
+        meruhen_sao.save_rack(rack_payload(51), self.data)
+        row = self.rows()[('2026-12-21', 51)]
+        self.assertEqual({k: row[k] for k in ('machine', 'total_starts', 'hits', 'first_hits', 'chain_hits', 'max_hold', 'last_start',
+                                              'normal_starts', 'normal_hits')},
+                         dict(machine=MACHINE, total_starts=2700, hits=9, first_hits=2, chain_hits=7, max_hold=11330, last_start=100,
+                              normal_starts=900, normal_hits=2))
+        self.assertEqual(row['net'], {'value': 3000, 'low': 3000, 'high': 3000, 'method': meruhen_sao.METHOD})
+        self.assertEqual([row['graph']['points'][0][1], row['graph']['zero_y']], [200.5, 200.5])
+        self.assertLessEqual(row['graph']['points'][-1][0], 370)
+        record = next(r for r in json.loads((self.data / sao.EXPORT_NAME).read_text(encoding='utf-8'))['records'] if r['rack'] == 51)
+        self.assertEqual([record['normal_starts'], record['total_starts'], record['final']], [900, 2700, True])
+        self.assertNotIn('starts', record)
+        self.assertFalse([k for k in record if 'url' in k])
+
+    def test_relisting_keeps_the_graph(self):
+        meruhen_sao.save_list(list_payload(), self.data)
+        meruhen_sao.save_rack(rack_payload(51), self.data)
+        _, url = meruhen_sao.save_list(list_payload(), self.data)
+        self.assertEqual(url, RACK.format(53, '2026-12-21'))
+        self.assertTrue(self.rows()[('2026-12-21', 51)]['graph'])
+
+    def test_rows_taken_before_closing_are_taken_again(self):
+        with mock.patch('meruhen_sao.sao.now_stamp', return_value='2026-12-22T20:00:00+09:00'):
+            one = (('51', '9', '1/300.0', '2700'),)
+            meruhen_sao.save_list(list_payload('2026-12-22', one), self.data)
+            meruhen_sao.save_rack(rack_payload(51, '2026-12-22'), self.data)
+        _, url = meruhen_sao.save_list(list_payload('2026-12-22', one), self.data)
+        self.assertEqual(url, RACK.format(51, '2026-12-22'))
+        meruhen_sao.save_rack(rack_payload(51, '2026-12-22'), self.data)
+        self.assertTrue(sao.is_complete(self.rows()[('2026-12-22', 51)]))
+
+    def test_history_shows_only_the_last_ten(self):
+        ten = [(1, 200)] * 10
+        meruhen_sao.save_rack(rack_payload(51, first=14, hits=20, history=ten), self.data)
+        row = self.rows()[('2026-12-21', 51)]
+        self.assertEqual([row['normal_starts'], row['normal_hits'], row['first_hits']], [2100, 10, 14])
+        # 件数が合わない（読み込みの途中など）ときは、通常時の回転として使わない。
+        meruhen_sao.save_rack(rack_payload(53, first=5, hits=9), self.data)
+        row = self.rows()[('2026-12-21', 53)]
+        self.assertEqual([row['normal_starts'], row['normal_hits'], row['first_hits']], [None, None, 5])
+
+    def test_page_without_numbers_is_refused(self):
+        broken = rack_payload(51)
+        broken['page_text'] = broken['page_text'].replace('初当り\n888888\n2\n', '初当り\n888888\n')
+        with self.assertRaises(ValueError):
+            meruhen_sao.save_rack(broken, self.data)
+        with self.assertRaises(ValueError):
+            meruhen_sao.save_rack(rack_payload(51, points=[]), self.data)
+        self.assertFalse((self.data / sao.DB_NAME).exists())
+
+    def test_axis_from_the_largest_holding(self):
+        """上がり幅が大きければ縦軸は1つに決まり、当たっていない台は幅になる。"""
+        up = [[0, 200.5], [10, 216.5], [600, 30.5], [683, 69.5]]     # 振れ 170px、上り 186px、減り 55px
+        for step in (12000, 20000, 40000, 100000):
+            unit = step / 180
+            net = meruhen_sao.net_of(up, 200.5, round(186 * unit), round(55 * unit / 10))
+            self.assertAlmostEqual(net['low'], 131 * unit, delta=6)
+            self.assertEqual(net['low'], net['high'], step)
+        down = [[0, 200.5], [300, 300.5], [683, 370.5]]
+        net = meruhen_sao.net_of(down, 200.5, 300, 600, 600)
+        self.assertLess(net['low'], net['high'])
+        self.assertTrue(net['low'] <= -170 * 6000 / 180 <= net['high'])   # 1回転に約9玉
+        self.assertIsNone(meruhen_sao.net_of(down, 200.5, None, 600))
+        flat = [[0, 200.5], [683, 200.5]]
+        self.assertEqual(meruhen_sao.net_of(flat, 200.5, 0, 0, 0)['value'], 0)   # 回っていない台
+
+    def test_saved_through_the_capture_window(self):
+        """取り込み窓の保存の処理（別プロセスで動く関数）から、スロットにも今までのパチンコの記録にも書かずに保存する。"""
+        slot_db = self.data / 'database.sqlite3'
+        for confirm, payload, expected in ((browser_import._confirm_table, list_payload(), RACK.format(51, '2026-12-21')),
+                                           (browser_import._confirm_graph, rack_payload(51), RACK.format(53, '2026-12-21'))):
+            path = self.data / 'payload.json'
+            path.write_text(json.dumps(payload), encoding='utf-8')
+            with mock.patch('browser_import._write_advance_signal') as signal, mock.patch('browser_import._show_error') as error:
+                confirm(str(path), str(slot_db), str(self.data))
+            error.assert_not_called()
+            args, kwargs = signal.call_args
+            self.assertEqual(kwargs.get('next_url', args[1] if len(args) > 1 else None), expected)
+        self.assertEqual(len(self.rows()), 3)
+        self.assertFalse(pachinko.db_path_for(slot_db).exists())
+
+    def test_past_days(self):
+        self.assertEqual(sao.past_days('saiwaichou'), ['2026-12-21', '2026-12-22'])
+
+
+if __name__ == '__main__':
+    unittest.main()
