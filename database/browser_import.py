@@ -1847,7 +1847,7 @@ def _write_advance_signal(message, next_url=None, rack_scope=None, rack_scope_id
     """
     payload = dict(message=message, next_url=next_url)
     if finished:
-        payload['finished'] = True   # 取り込む日がもう無い（SAO）。自動取り込みを止める
+        payload['finished'] = True   # 取り込む日がもう無い（SAO）。自動取り込みを止めて窓を閉じる
     if rack_scope is not None:
         payload['rack_scope'] = _clean_rack_scope(rack_scope)
         if isinstance(rack_scope_identity, dict):
@@ -2022,6 +2022,7 @@ class _Bridge:
         self._manual_continuation = True
         # 台帳への書き込みに失敗しても、自分の窓は先へ進める。
         self._empty_tables = {}
+        self._bulk = False   # スロットの一括取り込みの窓か（run_session が決める）
         # 自動取り込みが機種一覧で「未取り込みなし」になったときの文。窓はこれを見て閉じる（close_when_finished）。
         self._completed = None
         self._completion_coverage = None
@@ -2164,10 +2165,15 @@ class _Bridge:
         if payload.get('finished') is True and generation is not None:
             with self._auto._lock:
                 state = self._auto.state()
-                # SAO だけの終わりなので、スロットの完了（_complete_capture：窓を閉じる・ほかの窓へ知らせる）にはしない。
                 if state['enabled'] and self._auto_session == session:
-                    self._auto.configure(False, state['seconds'])
-                    self._auto.pause(f'{message}（自動取り込みを停止しました）')
+                    text = f'{message}（自動取り込みを停止しました）'
+                    if self._bulk:
+                        # スロットの一括取り込みの窓でSAOを開いたとき：止めるだけ。スロットの完了とは知らせない。
+                        self._auto.configure(False, state['seconds'])
+                        self._auto.pause(text)
+                    else:
+                        # スロットと同じく窓も閉じる（2026-12-23 利用者「SAOも終わったら窓を自動で閉じるようにして」）。
+                        self._complete_capture(text, state['seconds'])
         same_document = False
         if message and isinstance(url, str) and '#' in url:
             current = self._window.get_current_url() or ''
@@ -3385,6 +3391,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         starter.report('preparing', '取り込み窓を開いています')
     layout = load_browser_layout(data_dir, _desktop_rect())
     bridge = _Bridge(db_path, reports_folder, str(Path(__file__).resolve()), layout=layout, start_url=start_url)
+    bridge._bulk = starter is not None
     placement = dict(layout['window'])
     title = 'database ブラウザ取り込み'
     if starter is not None:

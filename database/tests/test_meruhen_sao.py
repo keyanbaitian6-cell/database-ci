@@ -234,10 +234,13 @@ class MeruhenSaoTests(unittest.TestCase):
                          [('saiwaichou', '2026-12-21'), ('vegasnakakecho', '2026-12-21'), ('vegasnakakecho', '2026-12-22')])
 
     def test_auto_capture_stops_when_nothing_is_left(self):
-        """最後の台を保存した知らせで自動取り込みをOFFにする。窓は閉じない（スロットの完了ではない）。手動・別の回の知らせでは触らない。"""
-        def run(finished, *, session=0, manual=False):
+        """最後の台を保存した知らせで自動取り込みをOFFにし、窓も閉じて親画面へ知らせる。手動・別の回の知らせでは触らない。
+        スロットの一括取り込みの窓では止めるだけ（スロットの完了とは知らせない）。"""
+        closed = []
+
+        def run(finished, *, session=0, manual=False, bulk=False):
             bridge = browser_import._Bridge(str(self.data / 'database.sqlite3'), str(self.data), 'x.py')
-            bridge._window = mock.Mock()
+            bridge._window, bridge._bulk = mock.Mock(), bulk
             bridge.set_auto_capture(True, 3.5)
             bridge._advance_generation = None if manual else bridge.get_auto_capture()['revision']
             bridge._advance_session, bridge._advance_url = bridge._auto_session + session, RACK.format(53, '2026-12-22')
@@ -245,13 +248,18 @@ class MeruhenSaoTests(unittest.TestCase):
                 browser_import._write_advance_signal('そろいました。', finished=finished)
             self.assertTrue(bridge._poll_advance())
             self.assertIsNone(bridge._pending_advance)
-            self.assertIsNone(bridge._completed)
+            closed.append(browser_import.close_when_finished(bridge, bridge._window, self.data, 'w1'))
+            self.assertEqual(bridge._window.destroy.called, closed[-1])
             return bridge.get_auto_capture()
         stopped = run(True)
+        self.assertEqual(browser_import.take_finished_message(self.data, 'w1'), 'そろいました。（自動取り込みを停止しました）')
         self.assertEqual([stopped['enabled'], stopped['message']], [False, 'そろいました。（自動取り込みを停止しました）'])
         self.assertTrue(run(False)['enabled'])
         self.assertTrue(run(True, session=1)['enabled'])
         self.assertTrue(run(True, manual=True)['enabled'])
+        self.assertFalse(run(True, bulk=True)['enabled'])
+        self.assertEqual(closed, [True, False, False, False, False])
+        self.assertIsNone(browser_import.take_finished_message(self.data, 'w1'))
 
     def test_past_days(self):
         self.assertEqual(sao.past_days('saiwaichou'), ['2026-12-21', '2026-12-22'])
