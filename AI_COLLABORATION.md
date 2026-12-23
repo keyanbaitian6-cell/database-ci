@@ -1503,3 +1503,4 @@
 
 - 共有カレンダーは変わらないので公開していない（3日合計の文は、PCが書き出す候補のファイルに入る。PCアプリを開き直して候補を作り直したあとに変わる）。
 - Android の APK は未更新（利用者の指示待ち）。Android のアプリの同じ処理には触っていない。
+- **CI：`42a7f00` で成功**（pc の Ubuntu・Windows、full の3つ。https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51261854702 ）。前の `3a75501` で落ちた `test_viewer_drive_hold_browser` も通った。
