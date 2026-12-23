@@ -71,7 +71,8 @@ test('グラフから求めた推定差枚が、閲覧・Google同期・共有�
 
 test('生成するGoogle同期スクリプトと保存済みpscube_cloud_sync.gsが同じ検証・統合を行う', () => {
   const generated = buildCloudScript();
-  const saved = readFileSync(new URL('./pscube_cloud_sync.gs', import.meta.url), 'utf8');
+  assert.ok(!generated.includes('\r'), '生成物の改行は LF にそろえること（取り出した場所の改行で変わらない）');
+  const saved = readFileSync(new URL('./pscube_cloud_sync.gs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.equal(saved, generated, 'pscube_cloud_sync.gs は build_pscube_cloud_sync.mjs の出力と一致すること');
 
   const context = vm.createContext({});

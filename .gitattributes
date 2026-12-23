@@ -2,3 +2,5 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# Apps Script は LF で取り出す（CRLF だと、中身を読む試験 test_daidata_import が落ちる。2026-12-23）
+*.gs text eol=lf

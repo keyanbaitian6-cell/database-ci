@@ -7,7 +7,9 @@ export function netModule() {
   const net = readFileSync(new URL('../../share_viewer/net.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   return 'const VP_NET = (function () {\n' + net.replace(/^export /gm, '') + '\nreturn {meruhenNetDetail};\n})();\n';
 }
-export function buildCloudScript() {
+// Windows で新しく取り出したフォルダでは部品が CRLF になる。生成物の改行はいつも LF にそろえる（2026-12-23）。
+export const buildCloudScript = () => buildParts().replaceAll('\r\n', '\n');
+function buildParts() {
   const parser = readFileSync(new URL('../web/pscube/data.mjs', import.meta.url), 'utf8');
   const slice = (start, end) => {
     const a = parser.indexOf(start), b = parser.indexOf(end, a);
