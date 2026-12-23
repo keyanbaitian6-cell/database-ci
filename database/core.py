@@ -817,6 +817,14 @@ class Store:
         from event_history_data import validate_envelope
         # 合流後に上限を超えた文書を書き込むと、次回の読み取りで全履歴が読めなくなる。
         validate_envelope(edits)
+        # 中身が同じなら書かない（2026-12-23）。窓を閉じるたびに共有の履歴を合流するので、同じ内容を書き直すと
+        # DBの写しが毎回変わり、「変化が無ければ書き出しを省く」（backup_status、2026-12-05）が効かなかった。
+        try:
+            stored = json.loads(self.state('event_history_edits') or 'null')
+        except (TypeError, ValueError):
+            stored = None
+        if stored is not None and json.dumps(stored, sort_keys=True) == json.dumps(edits, sort_keys=True):
+            return
         self.db.execute('INSERT OR REPLACE INTO app_state VALUES(?,?)',
                         ('event_history_edits', json.dumps(edits, ensure_ascii=False)))
 

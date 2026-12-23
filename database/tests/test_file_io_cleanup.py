@@ -107,6 +107,25 @@ class TempCleanupTests(unittest.TestCase):
         self.assertFalse(shared.exists())
 
 
+    def test_backups_folder_and_checking_names_are_cleaned_too(self):
+        # 2026-12-23：日別バックアップの書き出しが途中で落ちた残りは `backups` の中にあり、確認用の名前も付いていた。
+        for place in ('data/backups', 'sync/backups'):
+            (self.folder / place).mkdir(parents=True)
+        stale = [self.write_temp(name) for name in (
+            'sync/backups/.database-backup-2026-10-27.json-p3a9w8s6.tmp',
+            'sync/backups/..database-backup-2026-12-23.json.checking-b2huzm8c.tmp',
+            'data/backups/..database-backup-2026-12-23.json.checking-g4nt8wp2.tmp',
+            'sync/..database-backup-auto.json.checking-abcd1234.tmp')]
+        kept = [self.write_temp(name) for name in (
+            'sync/backups/database-backup-2026-12-23.json', 'sync/backups/.database-backup-2026-12-23.json.checking',
+            'sync/backups/.database-backup-2026-12-23.txt.checking-abcd1234.tmp')]
+        kept.append(self.write_temp('sync/backups/..database-backup-2026-12-23.json.checking-abcd1235.tmp', age=3599))
+        with patch('file_io.time.time', return_value=self.NOW):
+            self.assertEqual(cleanup_export_temp_files(self.folder / 'data', lambda _: self.folder / 'sync'), 4)
+        self.assertFalse([path.name for path in stale if path.exists()])
+        self.assertTrue(all(path.is_file() for path in kept))
+
+
 class StartupCleanupThreadTests(unittest.TestCase):
     """2026-12-03 CI 46998078245（Windows）：起動時の片付けのスレッドが同期フォルダを調べるときに settings.json を開き、
     同じ時に起動時の同期が設定を保存して「アクセス拒否」（WinError 5）で失敗した。同期フォルダは表で調べて渡す。"""

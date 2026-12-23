@@ -81,6 +81,30 @@ class UnchangedSnapshotTests(CoalesceCase):
         self.assertNotIn('meruhen_full_backup', second['stages'])
         self.assertNotIn('meruhen_viewer', second['stages'])
 
+    def test_a_shared_history_file_with_nothing_new_does_not_force_a_write(self):
+        # 2026-12-23：同期フォルダに共有の履歴ファイルがあると、窓を閉じるたびに同じ中身を書き直し、毎回全期間を書いていた。
+        from core import SHARED_HISTORY_NAME, sync_shared_history
+        from event_history_data import empty_edits, load_base
+        base = load_base()
+        week = base['weeks'][0]
+
+        def share(mark, at):
+            cell = {'store': base['store'], 'type': week['type'], 'week': week['from'], 'day': week['from'],
+                    'machine': week['machines'][0]['name'], 'value': mark, 'updated_at': at, 'device': 'shared'}
+            (self.sync / SHARED_HISTORY_NAME).write_text(json.dumps(dict(empty_edits(), cells=[cell]), ensure_ascii=False),
+                                                         encoding='utf-8')
+
+        def close_window():
+            with closing(Store(self.db_path)) as store:
+                sync_shared_history(store, self.data)
+            backup_from_snapshot(self.db_path, self.data)
+            return self.runs()[-1]['results']['meruhen']
+
+        share('😀', '2026-12-01T00:00:00Z')
+        self.assertEqual([close_window() for _ in range(3)], ['success', 'unchanged', 'unchanged'])
+        share('😍', '2026-12-02T00:00:00Z')
+        self.assertEqual([close_window() for _ in range(2)], ['success', 'unchanged'], '中身が変わったときは必ず書く')
+
     def test_a_save_between_outputs_is_written(self):
         backup_from_snapshot(self.db_path, self.data)
         self.save(538)

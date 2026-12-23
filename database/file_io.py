@@ -11,7 +11,7 @@ import time
 import error_log
 
 
-_ATOMIC_JSON_TEMP = re.compile(r'\..*\.json-[a-z0-9_]{8}\.tmp', re.DOTALL)
+_ATOMIC_JSON_TEMP = re.compile(r'\..*\.json(?:\.checking)?-[a-z0-9_]{8}\.tmp', re.DOTALL)
 TEMP_CLEANUP_RETRY_MS = 2 * 60_000
 TEMP_CLEANUP_INTERVAL_MS = 60 * 60_000
 
@@ -86,15 +86,19 @@ def remove_stale_temp_files(folder, *, older_than=3600, now=None, log_dir=None):
 
 
 def cleanup_export_temp_files(data_dir, sync_folder):
-    """PCの起動時に手元と同期先を片付け、削除数を合算する。"""
-    removed = remove_stale_temp_files(data_dir, log_dir=data_dir)
+    """PCの起動時に手元と同期先を片付け、削除数を合算する。日別バックアップの `backups` の中も見る
+    （2026-12-23。直下だけを見ていて、書き終わらなかった一時ファイルが10個・約528MB残っていた）。"""
+    def clean(folder):
+        return sum(remove_stale_temp_files(place, log_dir=data_dir) for place in (Path(folder), Path(folder) / 'backups'))
+
+    removed = clean(data_dir)
     try:
         folder = sync_folder(data_dir)
     except OSError as error:
         error_log.record(data_dir, 'file_io.temp_cleanup.sync_folder', error)
         return removed
     if folder is not None and Path(folder) != Path(data_dir):
-        removed += remove_stale_temp_files(folder, log_dir=data_dir)
+        removed += clean(folder)
     return removed
 
 
@@ -104,7 +108,7 @@ def start_export_temp_cleanup(data_dir, sync_folder):
     同期フォルダの場所は、呼んだスレッド（表）で先に調べて渡す。調べるときに settings.json を開く（ドライブ文字が
     変わっていれば書き直すこともある）ので、裏で調べると、同じ時に起動時の同期が設定を保存したとき、Windows では
     開いているファイルを置き換えられず「アクセス拒否」で失敗した（2026-12-03 CI 46998078245、WinError 5）。
-    裏のスレッドは、直下の一時ファイルの名前と一覧の日時だけを見る（ほかのファイルは開かない）。"""
+    裏のスレッドは、直下と `backups` の一時ファイルの名前と一覧の日時だけを見る（ほかのファイルは開かない）。"""
     import threading
     try:
         folder = sync_folder(data_dir)
