@@ -3542,6 +3542,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     if hasattr(window.events, 'before_show'):
         window.events.before_show += install_native
     window.events.loaded += install_overlay
+    from pscube_import import use_system_dns
+    use_system_dns()
     webview.start(func=watch_advance_signal, gui='edgechromium',
                   private_mode=False, storage_path=str(webview_storage(db_path)))
     # ここまで来た＝窓が閉じた（自動で閉じた・×・中断のどれでも）。来ないまま消えたら、親画面は「予期せず終了」と出す。

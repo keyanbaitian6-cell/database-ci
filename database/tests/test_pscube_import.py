@@ -84,7 +84,8 @@ class PscubeImportTests(unittest.TestCase):
         environ = {}
         keep_page_timers(environ)
         arguments = environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']
-        for flag in ('IntensiveWakeUpThrottling', 'CalculateNativeWinOcclusion', 'ElasticOverscroll',
+        self.assertEqual(arguments.count('--disable-features='), 1, '2つ書くと後の1つしか効かない')
+        for flag in ('AsyncDns', 'IntensiveWakeUpThrottling', 'CalculateNativeWinOcclusion', 'ElasticOverscroll',
                      '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
                      '--disable-backgrounding-occluded-windows'):
             self.assertIn(flag, arguments)
@@ -93,6 +94,16 @@ class PscubeImportTests(unittest.TestCase):
         environ = {'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS': '--lang=ja'}
         keep_page_timers(environ)
         self.assertEqual(environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'], '--lang=ja ' + BROWSER_ARGUMENTS)
+
+    def test_the_meruhen_window_uses_the_windows_dns_only(self):
+        # 2026-12-23：取り込み窓のブラウザ自前の DNS が、通信用の番号を使い続けていた。メルヘンの窓には時計の設定を足さない。
+        from pscube_import import use_system_dns
+        environ = {}
+        use_system_dns(environ)
+        use_system_dns(environ)
+        self.assertEqual(environ, {'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS': '--disable-features=ElasticOverscroll,AsyncDns'})
+        source = (Path(__file__).resolve().parents[1] / 'browser_import.py').read_text(encoding='utf-8')
+        self.assertLess(source.index('    use_system_dns()'), source.index('webview.start(func=watch_advance_signal'))
 
     def test_business_day_changes_at_3am_japan_time(self):
         # 2026-10-26に2時から3時へ。

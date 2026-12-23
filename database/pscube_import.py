@@ -17,7 +17,7 @@ import sys
 import threading
 import unicodedata
 import time
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from file_io import atomic_copy, atomic_writer, take_notice, write_notice
 import input_versions
@@ -1277,6 +1277,19 @@ class PscubeStore:
                          for row in self.db.execute('SELECT payload FROM machines'))})
         if not scopes:
             raise ValueError('先にP’s CUBEの記録を取り込んでください。')
+        # 読む前に書き込み権を取る（2026-12-23）。読んでから全体を書き戻すので、間に別の画面が保存した日が消えた。
+        with self._write_transaction():
+            return self._set_date_event_days(days, scopes, cleaned, now)
+
+    @contextmanager
+    def _write_transaction(self):
+        """読むところから書くところまでを1つの取引にする（別の接続・別のプロセスの保存と重ならない）。"""
+        with self.db:
+            if not self.db.in_transaction:
+                self.db.execute('BEGIN IMMEDIATE')
+            yield
+
+    def _set_date_event_days(self, days, scopes, cleaned, now) -> list[dict]:
         events = {_event_key(e): e for e in self.date_events()}
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         changed = False
@@ -1295,9 +1308,8 @@ class PscubeStore:
                 changed = True
         saved = validate_date_events(list(events.values()))
         if changed:
-            with self.db:
-                self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
-                                ('date_events', json.dumps(saved, ensure_ascii=False)))
+            self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
+                            ('date_events', json.dumps(saved, ensure_ascii=False)))
         return saved
 
     def pull_shared_events(self, folder) -> int:
@@ -1310,12 +1322,18 @@ class PscubeStore:
             incoming = validate_date_events(json.loads(path.read_text(encoding='utf-8-sig')).get('events'))
         except (OSError, ValueError, AttributeError):
             return 0
-        stored = self.date_events()
-        before = {_event_key(e): e for e in stored}
-        merged = validate_date_events(merge_date_events(stored, incoming))
-        changed = sum(1 for e in merged if before.get(_event_key(e)) != e)
-        if changed:
-            with self.db:
+
+        def merge():
+            stored = self.date_events()
+            before = {_event_key(e): e for e in stored}
+            merged = validate_date_events(merge_date_events(stored, incoming))
+            return merged, sum(1 for e in merged if before.get(_event_key(e)) != e)
+
+        if not merge()[1]:   # ふだんは変わらないので、書き込み権を取らずに終わる
+            return 0
+        with self._write_transaction():
+            merged, changed = merge()   # 鍵を取るまでに別の画面が保存した分も入れて合わせ直す
+            if changed:
                 self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
                                 ('date_events', json.dumps(merged, ensure_ascii=False)))
         return changed
@@ -1398,15 +1416,16 @@ class PscubeStore:
         incoming_events = validate_date_events(data.get('date_events'), data.get('suffix_events'))
         if _validate_only:
             return {}
-        stored_events = self.date_events()
-        merged_events = merge_date_events(stored_events, incoming_events)
-        summary = {'added': 0, 'updated': 0, 'unchanged': 0, 'kept_local': 0, 'machines': len(data['machines']),
-                   'events': sum(1 for e in merged_events if e not in stored_events)}
+        summary = {'added': 0, 'updated': 0, 'unchanged': 0, 'kept_local': 0, 'machines': len(data['machines']), 'events': 0}
         with self.db if _transaction else nullcontext():
             # Lock before reading occupied racks; a capture may be writing in a
             # separate process. Protect same rack/day even if aliases differ.
             if _transaction and not self.db.in_transaction:
                 self.db.execute('BEGIN IMMEDIATE')
+            # イベントも鍵を取ってから読む（2026-12-23。先に読むと、間に保存された別の日の分が消える）。
+            stored_events = self.date_events()
+            merged_events = merge_date_events(stored_events, incoming_events)
+            summary['events'] = sum(1 for e in merged_events if e not in stored_events)
             occupied: dict[tuple, dict[str, dict]] = {}
             for (payload,) in self.db.execute('SELECT payload FROM records'):
                 r = json.loads(payload)
@@ -2242,9 +2261,22 @@ def overlay_script(capture_script, index_url):
 # 既定では見えない窓が5分続くと、ページの時計が1分に1回まで抑えられ、全台一覧が6台のまま「一覧の読み込みが
 # 時間切れ」になり、3回で待機していた（2026-10-28、利用者の報告。実WebView2とローカルの模擬ページで再現）。
 # サイトへの通信の間隔は Python 側（15〜25秒）が決めるので変わらない。pywebview の既定（ElasticOverscroll）も含める。
-BROWSER_ARGUMENTS = ('--disable-features=ElasticOverscroll,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling '
+BROWSER_ARGUMENTS = ('--disable-features=ElasticOverscroll,AsyncDns,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling '
                      '--disable-background-timer-throttling --disable-renderer-backgrounding '
                      '--disable-backgrounding-occluded-windows')
+
+
+# ブラウザ自前の DNS（AsyncDns）を使わず、Windows の DNS に任せる（2026-12-23、12/17 に決めた案1）。取り込み中に自前の DNS が
+# TCP の接続を1秒に約12回張り直し、使い終わりの接続が 800〜1,500 たまって通信用の番号を使っていた（data/logs/ports.log）。
+# --disable-features は最後の1つしか効かないので、pywebview の ElasticOverscroll も書く。メルヘンの窓はこれだけを渡す。
+SYSTEM_DNS_ARGUMENTS = '--disable-features=ElasticOverscroll,AsyncDns'
+
+
+def use_system_dns(environ=os.environ):
+    """WebView2 の起動設定に SYSTEM_DNS_ARGUMENTS を足す（keep_page_timers を使わない窓用）。"""
+    current = environ.get('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '').strip()
+    if 'AsyncDns' not in current:
+        environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'{current} {SYSTEM_DNS_ARGUMENTS}'.strip()
 
 
 def keep_page_timers(environ=os.environ):

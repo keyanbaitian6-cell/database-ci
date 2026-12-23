@@ -314,7 +314,16 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
             except Exception as failure:  # noqa: BLE001 - 読み込みの知らせで窓を止めない
                 note('navigation_done_failed', error=type(failure).__name__)
 
+    def process_failed(sender, args):
+        # ブラウザの部品が落ちた記録（2026-12-23。メルヘンの窓と同じ。窓が白くなったときの理由が残らなかった）。
+        from pscube_connection import process_failure
+        note('process_failed', **process_failure(args))
+
     def attach(core):
+        try:
+            core.ProcessFailed += process_failed
+        except Exception:  # noqa: BLE001 - 記録だけ。付けられなくても窓は止めない
+            pass
         for name, params in emulation_commands():
             core.CallDevToolsProtocolMethodAsync(name, json.dumps(params))
         core.AddScriptToExecuteOnDocumentCreatedAsync(PAGE_SCRIPT)
@@ -340,7 +349,7 @@ def keep_popups_here(window, log=None, *, navigation_guard=None, document_guard=
         control.CoreWebView2InitializationCompleted += initialized
     else:
         attach(control.CoreWebView2)
-    return [popup, initialized, starting, content, completed, document_requested]  # 窓が閉じるまで参照を保持
+    return [popup, initialized, starting, content, completed, document_requested, process_failed]  # 窓が閉じるまで参照を保持
 
 
 # 読み込み待ちのカード（2026-11-30 利用者「オーバーレイがなかなか立ち上がらないことがある」）。取り込みカードは、

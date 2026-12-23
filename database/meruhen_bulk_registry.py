@@ -96,6 +96,16 @@ class BulkRegistry:
             db.execute('INSERT OR IGNORE INTO backup_batch VALUES (1, 0, 0)')
             yield db
 
+    def _read(self, sql, args=()):
+        """読むだけのとき（2026-12-23）。書き込みの鍵を取らず、ほかの窓が登録中でも待たない（前は3秒で諦めて
+        `database is locked` が残った）。表がまだ無い・書きかけの片付けが要るときだけ、今までの取引で読む。"""
+        try:
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
+                return db.execute(sql, args).fetchall()
+        except sqlite3.OperationalError:
+            with self._transaction() as db:
+                return db.execute(sql, args).fetchall()
+
     @contextmanager
     def launching(self):
         """未起動の枠がある間は、先に終了した子をバックアップの最終窓にしない。"""
@@ -155,8 +165,7 @@ class BulkRegistry:
         """同じ店舗・営業日で実際に起動した関連窓。補充後のIDも既存窓から参照できる。"""
         if not self.path.exists():
             return ()
-        with self._transaction() as db:
-            return tuple(row[0] for row in db.execute('SELECT peer_id FROM peers WHERE window_id=?', (window_id,)))
+        return tuple(row[0] for row in self._read('SELECT peer_id FROM peers WHERE window_id=?', (window_id,)))
 
     def admits(self, key, window_id):
         """親が記録を確定できなかった子は、ブラウザーを開く前に終了する。"""
@@ -177,14 +186,12 @@ class BulkRegistry:
     def entries(self):
         if not self.path.exists():
             return []
-        with self._transaction() as db:
-            return [Registration(*row) for row in db.execute('SELECT * FROM windows ORDER BY rowid')]
+        return [Registration(*row) for row in self._read('SELECT * FROM windows ORDER BY rowid')]
 
     def has_pending(self):
         if not self.path.exists():
             return False
-        with self._transaction() as db:
-            return db.execute('SELECT 1 FROM windows LIMIT 1').fetchone() is not None
+        return bool(self._read('SELECT 1 FROM windows LIMIT 1'))
 
     def has_active_capture(self):
         """取り込みの起動予約または、保存を終える前の窓が実際に動いているか。"""

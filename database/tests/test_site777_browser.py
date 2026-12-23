@@ -78,6 +78,20 @@ class Site777BrowserTest(unittest.TestCase):
         core.WebResourceRequested.handlers[0](core,request)
         self.assertEqual(request.Response,403)
 
+    def test_a_crashed_browser_part_is_logged(self):
+        # 2026-12-23：メルヘンの窓にはあった「ブラウザの部品が落ちた記録」が、サイトセブンと台データの窓に無かった。
+        browser=SimpleNamespace(on_new_window_request=lambda *args:None)
+        core=FakeCore(browser.on_new_window_request)
+        core.ProcessFailed=FakeEvent()
+        window=SimpleNamespace(native=SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core),browser=browser))
+        notes=[]
+        kept=site777_browser.keep_popups_here(window,SimpleNamespace(write=lambda kind,**data:notes.append((kind,data))))
+        self.assertIn(core.ProcessFailed.handlers[0],kept,'窓が閉じるまで参照を保持する')
+        core.ProcessFailed.handlers[0](core,SimpleNamespace(ProcessFailedKind='RenderProcessExited',Reason='OutOfMemory',
+                                                            ExitCode=5,ProcessDescription=''))
+        self.assertEqual(notes,[('process_failed',{'process':'RenderProcessExited','reason':'OutOfMemory','exit_code':5,
+                                                   'description':None})])
+
     def test_blocked_page_parts_are_counted_instead_of_logged_one_by_one(self):
         # 2026-12-22：台データオンラインで広告・飾り・スクリプトを1件ずつ記録し、約5分で5,262行。診断ログが入れ替わり、
         # HTTP 429 で止まった前後が残らなかった。止める動きは変えず、対象サイトのページ以外は数だけ残す。

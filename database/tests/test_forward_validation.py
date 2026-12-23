@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -55,6 +56,21 @@ class ForwardValidationTests(unittest.TestCase):
         (self.v2 / 'forward2.py').write_text(
             "import sys\nprint('当日の予測' if %d == 0 else '停止: 初回対象日（2026-11-10）より前です。', file=sys.stdout if %d == 0 else sys.stderr)\n"
             "raise SystemExit(%d)\n" % (v2_code, v2_code, v2_code), encoding='utf-8')
+
+    def test_the_iphone_export_follows_the_drive_letter_of_the_sync_folder(self):
+        # 2026-12-23：同期フォルダが G: から E: へ切り替わったあとも、書いてある G: へ書こうとして失敗した（12/20 0:00）。
+        listed = self.v1 / 'viewer-sync-dir.txt'
+        listed.write_text('G:\\マイドライブ\\database共有\\P-STATION 前向き検証', encoding='utf-8')
+
+        def target(now):
+            with mock.patch('core.resolve_sync_dir', return_value=now):
+                plan = fv.steps(self.outputs, self.python, self.dir)
+            command = next(args for name, args, _cwd in plan if name == 'export')
+            return command[command.index('--records') + 2:]
+        self.assertEqual(target('E:/マイドライブ/database共有'), ['--out-dir', 'E:\\マイドライブ\\database共有\\P-STATION 前向き検証'])
+        self.assertEqual(target('G:/マイドライブ/database共有'), ['--out-dir', 'G:\\マイドライブ\\database共有\\P-STATION 前向き検証'])
+        for other in (None, 'E:/別の場所/database共有'):   # 同期フォルダが無い・別の場所なら、書いてあるとおり
+            self.assertEqual(target(other), ['--out-dir-file', str(listed)])
 
     def plan(self):
         return fv.steps(self.outputs, self.python)

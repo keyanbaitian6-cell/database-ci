@@ -27,7 +27,7 @@ import json
 import re
 import subprocess
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import error_log
 import pscube_import
@@ -59,7 +59,23 @@ def analysis_python() -> Path:
     return Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
 
 
-def steps(outputs: Path, python: Path) -> list[tuple[str, list[str], Path]] | str:
+def _export_target(sync: Path, data_dir) -> list[str]:
+    """iPhone用の書き出し先。viewer-sync-dir.txt の場所を、PCアプリの同期フォルダの今のドライブ文字に合わせる
+    （2026-12-23。12/20 0:00 に、G: から E: へ切り替わったあとも G: へ書こうとして失敗した）。"""
+    try:
+        import core
+        wanted = PureWindowsPath(sync.read_text(encoding='utf-8-sig').strip())
+        now = core.resolve_sync_dir(data_dir) if data_dir is not None else None
+        folder = PureWindowsPath(now).parts[1:] if now else ()
+        # 同期フォルダの中でなければ（ドライブ文字のほかも違えば）、書いてあるとおりに使う。
+        if folder and wanted.drive and wanted.parts[1:len(folder) + 1] == folder:
+            return ['--out-dir', str(PureWindowsPath(now, *wanted.parts[len(folder) + 1:]))]
+    except (OSError, ValueError):
+        pass
+    return ['--out-dir-file', str(sync)]
+
+
+def steps(outputs: Path, python: Path, data_dir=None) -> list[tuple[str, list[str], Path]] | str:
     """動かす手順（名前, 引数, 作業フォルダ）。足りないものがあれば理由の文。"""
     v1, v2 = outputs / 'pstation-forward-20261108', outputs / 'pstation-forward-20261110'
     export = Path(__file__).resolve().parent / 'pscube_validation_export.py'
@@ -70,7 +86,7 @@ def steps(outputs: Path, python: Path) -> list[tuple[str, list[str], Path]] | st
     out = [('v1', run + [str(v1 / 'forward.py'), 'daily'], v1)]
     sync = v1 / 'viewer-sync-dir.txt'
     if sync.is_file() and export.is_file():
-        out.append(('export', run + [str(export), '--records', str(v1 / 'records'), '--out-dir-file', str(sync)], v1))
+        out.append(('export', run + [str(export), '--records', str(v1 / 'records'), *_export_target(sync, data_dir)], v1))
     out.append(('v2', run + [str(v2 / 'forward2.py'), 'morning'], v2))
     return out
 
@@ -440,7 +456,7 @@ def start(label, message, data_dir, report, *, outputs=None, python=None, now=No
     （report は別のスレッドから呼ばれる。画面へは app.py 側が root.after で渡す）。
     23:30〜23:59に完了したときは翌0時以降に流す印を残す。0:00〜8:59に完了したときは印があっても止めず毎回動かす。
     動かさないときは理由を返す。"""
-    plan = steps(Path(outputs or outputs_dir()), Path(python or analysis_python()))
+    plan = steps(Path(outputs or outputs_dir()), Path(python or analysis_python()), data_dir)
     current = (now() if callable(now) else now) or dt.datetime.now(JST)
     data_dir = Path(data_dir)
     if finished(label, message) and in_evening_window(current):
@@ -466,7 +482,7 @@ def start_pending(data_dir, report, *, outputs=None, python=None, now=None,
     current = (now() if callable(now) else now) or dt.datetime.now(JST)
     if not in_window(current):
         return '0時〜9時の間だけ動かします（その日の分は9時が締切）'
-    plan = steps(Path(outputs or outputs_dir()), Path(python or analysis_python()))
+    plan = steps(Path(outputs or outputs_dir()), Path(python or analysis_python()), data_dir)
     if isinstance(plan, str):
         return plan
     data_dir = Path(data_dir)

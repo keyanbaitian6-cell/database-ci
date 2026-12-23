@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -740,6 +741,24 @@ class BulkLauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, '起動直後に終了'):
                 registry.launch(key, 'test-id', lambda: child)
         self.assertEqual(registry.entries(), [])
+
+    def test_reading_the_register_does_not_wait_for_a_window_being_registered(self):
+        # 2026-12-23：一覧を読むだけでも書き込みの鍵を取り、3秒で諦めて `database is locked` が残っていた（12/18 0:33〜0:37）。
+        registry = self.launcher.registry
+        registry.launch(('nagamachiminami', '2026-11-27', 'top'), 'first', lambda: self.popen(['test']))
+        registry.launch(('nagamachiminami', '2026-11-27', 'bottom'), 'second', lambda: self.popen(['test']))
+        with registry._transaction():
+            started = time.monotonic()
+            self.assertEqual([entry.window_id for entry in registry.entries()], ['first', 'second'])
+            self.assertEqual(registry.peer_ids('first'), ('second',))
+            self.assertTrue(registry.has_pending())
+            self.assertLess(time.monotonic() - started, 1)
+
+    def test_reading_an_empty_register_file_is_an_empty_register(self):
+        registry = self.launcher.registry
+        registry.path.parent.mkdir(parents=True, exist_ok=True)
+        registry.path.touch()
+        self.assertEqual((registry.entries(), registry.peer_ids('x'), registry.has_pending()), ([], (), False))
 
     def test_two_launchers_start_only_one_process_per_slot(self):
         gate = threading.Barrier(2)
