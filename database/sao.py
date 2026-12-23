@@ -62,7 +62,8 @@ def is_final(row) -> bool:
 
 def is_complete(row) -> bool:
     """確定後に取り込み、グラフもある（1回転もしていない台はグラフが無くてよい）。"""
-    return is_final(row) and bool(row.get('graph') or row.get('total_starts') == 0)
+    # 累計スタートの項目は店で違う（メルヘンの店は total_starts、P-STATION は starts。2026-12-23）。
+    return is_final(row) and bool(row.get('graph') or row.get('total_starts') == 0 or row.get('starts') == 0)
 
 
 def past_days(store, now=None):
@@ -252,6 +253,30 @@ def _kept(path):
     return rows
 
 
+class _Broken(Exception):
+    """控えが壊れていて、前の記録が残っているか確かめられない。"""
+
+
+def _saved_keys(folders):
+    """控えと共有カレンダー用のファイルに残っている記録の鍵。
+
+    控えが壊れているときは _Broken（どれも上書きしない）。共有カレンダー用は控えから作り直せるので、壊れていても、
+    読める控えが1つでもあれば無いものとして書き直す（2026-12-23。1つ壊れると、ずっと書き出せなかった）。
+    ファイルを開けない（OSError。同期の途中など）ときは、次の保存でやり直せるのでそのまま外へ出す。"""
+    keys, backups = set(), 0
+    for name in (BACKUP_NAME, EXPORT_NAME):
+        for number, folder in enumerate(folders):
+            path = folder / name
+            try:
+                keys |= _keys(_kept(path))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                if name == EXPORT_NAME and backups:
+                    continue
+                raise _Broken(f'{"同期フォルダ" if number else "PCのdataフォルダ"}の {name}') from None
+            backups += name == BACKUP_NAME and path.is_file()
+    return keys
+
+
 def _folders(data_dir):
     from core import resolve_sync_dir
     folder = resolve_sync_dir(data_dir)
@@ -270,10 +295,7 @@ def write_export(store, data_dir):
         with store.db:
             store.db.execute('BEGIN IMMEDIATE')
             rows = store.rows()
-            lost = set()
-            for folder in folders:
-                for name in (BACKUP_NAME, EXPORT_NAME):
-                    lost |= _keys(_kept(folder / name)) - _keys(rows)
+            lost = _saved_keys(folders) - _keys(rows)
             if lost:
                 return (f'保存しましたが、前に取り込んだ{len(lost)}台分が記録の本体に見つかりません。控えを守るため、'
                         '控えと共有カレンダーは更新していません')
@@ -283,6 +305,9 @@ def write_export(store, data_dir):
                     json.dump(document, out, ensure_ascii=False, separators=(',', ':'))
                 for folder in folders[1:]:
                     atomic_copy(folders[0] / name, folder / name)
+    except _Broken as error:
+        return (f'記録はPCに保存済みですが、{error} が壊れていて読めないため、控えと共有カレンダー用のファイルを書けませんでした。'
+                'そのファイルの名前を変えてからもう一度取り込むと、作り直します')
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         return f'記録は保存済みですが、控えと共有カレンダー用のファイルを書けませんでした（{type(error).__name__}）。次の保存で書き直します'
     return None

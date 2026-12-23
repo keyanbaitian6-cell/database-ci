@@ -278,7 +278,8 @@ async function updateDocuments(loadingId) {
   // データのない台の数（2026-12-07）。古いスクリプト・読めないときは前に保存した分（無ければ出さない）。
   metadata.pscubeAbsent = parseAbsentDays(doc(pscubeAbsent)) ? doc(pscubeAbsent) : saved.pscubeAbsent ?? null;
   // 設定付きパチンコSAO（2026-12-23）。読めないときは前に保存した分。無ければSAOの欄を出さない。
-  metadata.sao = parseSao(doc(sao)) ? doc(sao) : saved.sao ?? null;
+  // 0件も前に保存した分にする。Googleのスクリプトは、ファイルが無い・大きすぎるときに0件を返し、記録は減らない。
+  metadata.sao = Object.keys(parseSao(doc(sao)) ?? {}).length ? doc(sao) : saved.sao ?? null;
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
   for(const [site,value] of [['meruhen',m],['pscube',p]]) if(value) metadata.health[site]={

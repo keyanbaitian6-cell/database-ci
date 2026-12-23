@@ -467,6 +467,43 @@ try {
       /更新できませんでした（メルヘン：読み込めませんでした（500）、P-STATION：閲覧用が更新されました。もう一度読み込んでください。）/);
     await context.close();
   }
+  {
+    // SAOが0件で届いても、端末に保存した分を残す（2026-12-23）。Googleのスクリプトは、ファイルが無い・大きすぎるときに0件を返す。
+    const context = await fixedContext({viewport: {width: 393, height: 860}});
+    let sao = responses.sao;
+    await context.route('https://script.google.com/**', route => {
+      const file = new URL(route.request().url()).searchParams.get('file') ?? '';
+      route.fulfill({status: 200, contentType: 'application/json', headers: {'access-control-allow-origin': '*'},
+        body: JSON.stringify(file === 'sao' ? sao : responses[file] ?? {error: 'no'})});
+    });
+    const page = await context.newPage();
+    await page.goto(`${pageUrl}#s=${id}`);
+    await page.waitForSelector('.sao-section');
+    const kept = () => page.evaluate(id => new Promise((done, fail) => {
+      const open = indexedDB.open('database-share-offline', 1);
+      open.onerror = () => fail(open.error);
+      open.onsuccess = () => {
+        const get = open.result.transaction('metadata').objectStore('metadata').get(id);
+        get.onerror = () => fail(get.error);
+        get.onsuccess = () => { open.result.close(); done(get.result?.sao?.records?.length ?? 0); };
+      };
+    }), id);
+    const all = responses.sao.records.length;
+    assert.equal(await kept(), all);
+    const shown = await page.locator('.sao-section').innerText();
+    for (const empty of [{format: 'database-sao', version: 1, records: []}, {error: '指定できないファイルです。'}]) {
+      sao = empty;
+      await page.locator('#reload').click();
+      await page.waitForFunction(() => !document.querySelector('#reload').disabled);
+      assert.equal(await page.locator('.sao-section').innerText(), shown, 'SAOの欄が消える');
+      assert.equal(await kept(), all, '端末に保存したSAOが0件で上書きされる');
+    }
+    sao = {...responses.sao, records: responses.sao.records.slice(0, 4)};
+    await page.locator('#reload').click();
+    await page.waitForFunction(() => !document.querySelector('#reload').disabled);
+    assert.equal(await kept(), 4, '記録が届いたときは入れ替える');
+    await context.close();
+  }
   // リンク無し：貼り付けの画面。形の違うものは断り、正しいリンクで開く。
   const context = await fixedContext({viewport: {width: 393, height: 860}});
   await context.route('https://script.google.com/**', route => route.fulfill({status: 200, contentType: 'application/json',

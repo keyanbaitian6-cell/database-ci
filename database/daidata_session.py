@@ -591,10 +591,14 @@ class Session(Bridge):
             days = [d for d in recent_business_days(self._now(), count=daidata_sao.DAYS) if d < first]
             text = daidata_sao.collect(open_page, self._folder, days, self._log, now=self._now,
                                        known={d: int(h) for d, h in self._day_hist.items()}, cancelled=cancelled, **options)
-            return text
+        except Exception as error:  # noqa: BLE001 - SAOの失敗でスロットの完了を止めない
+            # 取り終えた日を確かめられなかった（記録のファイルが壊れた・使用中など）。「取り込み済み」とは出さない（2026-12-23）。
+            self._log.write('sao_failed', error=f'{type(error).__name__}: {error}'[:200])
+            text = f'SAO：記録を確かめられなかったため、取り込んでいません（{type(error).__name__}）。'
         finally:
             self._sao_status = text or 'SAOは、確定した日まで取り込み済みです。'
             self._sao_busy = False
+        return text
 
     def _save_run(self, stopped=None, completed=False, remaining=None, locked=False):
         if not locked:

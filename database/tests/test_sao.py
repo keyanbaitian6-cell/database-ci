@@ -256,6 +256,18 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(sao.save_rows(self.tmp.name, early)[0], 0)
         self.assertEqual({r['hits'] for r in self.rows()}, {68})
 
+    def test_a_rack_nobody_played_is_complete_without_a_graph(self):
+        # 2026-12-23：0回転の台はグラフが出ないことがある。P-STATION の累計スタートは starts に入るので、いつまでも「まだ」だった。
+        site = Site(['2026-12-21'])
+        page = site.page(0)
+        page['items'][0].update(svg=None, week_svg=None)
+        page['items'][0]['unit'].update({'累計スタート': 0, '総大当り': 0, '初当り': 0, '確変当り': 0, '最大持ち玉': 0,
+                                         'スタート回数': 0, '大当り確率': None, '初当り確率': None})
+        rows = daidata_sao.records(page, datetime(2026, 12, 22, 0, 30, tzinfo=JST))[1]
+        self.assertEqual([(r['starts'], bool(r.get('graph'))) for r in rows][0], (0, False))
+        sao.save_rows(self.tmp.name, rows)
+        self.assertEqual(sao.missing_days(self.tmp.name, sao.PSTATION, ['2026-12-21']), [])
+
 
 class BackupTest(unittest.TestCase):
     """控え（2026-12-23）：本体が消えたあとの保存で、控えと共有カレンダーを新しい分だけにしない。"""
@@ -317,6 +329,34 @@ class BackupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '保存できませんでした'):
             sao.save_rows(self.data, [self.row('2026-12-22')])
 
+    def test_broken_calendar_file_is_rebuilt_from_the_readable_backup(self):
+        # 2026-12-23：共有カレンダー用だけが壊れても、控えが読めれば作り直す（前はずっと書けなかった）。
+        for folder in (self.data, self.sync):
+            sao.save_rows(self.data, [self.row('2026-12-21')])
+            (folder / sao.EXPORT_NAME).write_text('{', encoding='utf-8')
+            self.assertEqual(sao.save_rows(self.data, [self.row('2026-12-22')])[1], None)
+            both = [('2026-12-21', 306), ('2026-12-22', 306)]
+            self.assertEqual([self.kept(sao.BACKUP_NAME), self.kept(sao.EXPORT_NAME)], [both, both])
+
+    def test_broken_copy_names_the_file_and_nothing_is_overwritten(self):
+        sao.save_rows(self.data, [self.row('2026-12-21')])
+        (self.sync / sao.BACKUP_NAME).write_text('{', encoding='utf-8')
+        before = {f / n: (f / n).read_bytes() for f in (self.data, self.sync) for n in (sao.BACKUP_NAME, sao.EXPORT_NAME)}
+        note = sao.save_rows(self.data, [self.row('2026-12-22')])[1]
+        self.assertIn(f'同期フォルダの {sao.BACKUP_NAME}', note)
+        self.assertIn('名前を変えて', note)
+        self.assertNotIn('次の保存で書き直します', note)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        # 案内どおりに名前を変えれば、次の取り込みで作り直る。
+        (self.sync / sao.BACKUP_NAME).rename(self.sync / 'old.json')
+        self.assertIsNone(sao.save_rows(self.data, [self.row('2026-12-22', 307)])[1])
+        self.assertEqual(len(self.kept(sao.BACKUP_NAME)), 3)
+
+    def test_broken_calendar_file_without_any_backup_is_left_alone(self):
+        (self.sync / sao.EXPORT_NAME).write_text('{', encoding='utf-8')
+        self.assertIn(sao.EXPORT_NAME, sao.save_rows(self.data, [self.row('2026-12-22')])[1])
+        self.assertEqual((self.sync / sao.EXPORT_NAME).read_text(encoding='utf-8'), '{')
+
     def test_two_windows_saving_together_do_not_report_a_loss(self):
         notes = []
         threads = [threading.Thread(target=lambda r=r: notes.append(sao.save_rows(self.data, [self.row('2026-12-21', r)])[1]))
@@ -345,6 +385,19 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(session.sao_state(), {'busy': False, 'status': text})
             self.assertIsNone(session._run_sao(site.open, wait=lambda s: None))
             self.assertIn('取り込み済み', session.sao_state()['status'])
+
+    def test_unreadable_store_is_not_reported_as_already_taken(self):
+        from daidata_session import Session
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Log()
+            session = Session(tmp, log, now=lambda: datetime(2026, 12, 23, 1, tzinfo=JST))
+            session._day_hist = {'2026-12-21': 1, '2026-12-22': 0}
+            (Path(tmp) / sao.DB_NAME).write_bytes(b'broken' * 1000)
+            text = session._run_sao(Site(['2026-12-21', '2026-12-22']).open, wait=lambda s: None)
+            self.assertEqual(session.sao_state(), {'busy': False, 'status': text})
+            self.assertIn('取り込んでいません', text)
+            self.assertNotIn('取り込み済み', text)
+            self.assertIn('sao_failed', [kind for kind, _ in log.lines])
 
 
 class ReaderTest(unittest.TestCase):
