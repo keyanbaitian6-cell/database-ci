@@ -15,6 +15,10 @@ on:
         description: '公開コミットの要約'
         required: true
         default: 'Publish share calendar'
+      published_source:
+        description: '公開中の版の元コミット（最新の公開コミットの文に書かれていないときだけ入れる。ふだんは空）'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -101,6 +105,7 @@ jobs:
       - name: 共有カレンダーを生成・照合して公開
         env:
           COMMIT_SUMMARY: ${{ inputs.commit_summary }}
+          PUBLISHED_SOURCE: ${{ inputs.published_source }}
         run: |
           set -euo pipefail
           SRC_SHA=$(git rev-parse --short HEAD)

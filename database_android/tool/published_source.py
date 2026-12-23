@@ -3,8 +3,9 @@
 12/21にクラウドのブランチから公開した直し5件が、main に取り込まれないまま 12/22 に main から公開し直され、
 公開ページから消えた。公開先の写し（.git のあるフォルダ）へ stage するとき、中身を入れ替える前に確かめて止める。
 
-公開コミットの文には、元のコミットを「source <コミット>」または「from <コミット>」と書く。最新の公開コミットに
-書かれていないときは、分かっている元のコミットを環境変数 PUBLISHED_SOURCE で渡す（渡した値も同じく確かめる）。
+公開コミットの文には、元のコミットを、件名の最後の括弧に「source <コミット>」または「from <コミット>」と書く。
+最新の公開コミットに書かれていないときは、分かっている元のコミットを環境変数 PUBLISHED_SOURCE で渡す（渡した値も
+同じく確かめる）。
 """
 import os
 import re
@@ -21,8 +22,16 @@ def git(folder, *args):
 
 
 def source_in(message):
-    found = SOURCE.search(message)
-    return found.group(1) if found else None
+    """公開コミットの文に書かれた元のコミット。無ければ None。
+
+    件名は「自由な要約 (from <コミット>, version <版>)」の形なので、括弧の中を後ろから先に見る。要約に古いコミットや
+    日付（from 20261221）があると、それを元のコミットと取り違えて、通る・止まるを誤った（2026-12-23）。"""
+    for line in message.splitlines():
+        for text in (*reversed(re.findall(r'\(([^()]*)\)', line)), line):
+            found = SOURCE.findall(text)
+            if found:
+                return found[-1]
+    return None
 
 
 def require_published_source(target, repo=REPO, environ=os.environ):

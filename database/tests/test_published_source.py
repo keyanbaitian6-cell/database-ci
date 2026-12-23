@@ -70,6 +70,22 @@ class PublishedSourceTests(unittest.TestCase):
                 ('Publish store event candidates in database viewer', None)):
             self.assertEqual(published_source.source_in(message), source, message)
 
+    def test_a_commit_named_in_the_summary_is_not_taken_for_the_source(self):
+        # 2026-12-23：要約に古いコミットや日付があると、それを元のコミットと取り違えた。
+        git(self.repo, 'switch', '-q', '-c', 'cloud/x')
+        cloud = self.commit(self.repo, 'cloud fix')
+        git(self.repo, 'switch', '-q', 'main')
+        self.commit(self.page, f'Fix regression from {self.base[:7]} (from {cloud[:7]}, version bff2c49b5eb6)')
+        with self.assertRaisesRegex(SystemExit, '含まれていません'):
+            self.check()
+        self.commit(self.page, f'Restore fixes lost from 20261221 (from {self.base[:7]}, version bff2c49b5eb6)')
+        self.assertEqual(self.check(), self.base[:7])
+
+    def test_the_publish_workflow_can_be_given_the_source(self):
+        text = (TOOL.parents[1] / '.github' / 'workflows' / 'publish_share.yml').read_text(encoding='utf-8')
+        self.assertIn('PUBLISHED_SOURCE: ${{ inputs.published_source }}', text)
+        self.assertEqual(text.count('inputs.published_source'), 1, 'シェルの文へ直接埋め込まない')
+
     def test_both_stage_scripts_stop_before_touching_the_published_files(self):
         self.commit(self.page, 'Publish (source 1234567)')
         kept = self.page / 'index.html'
