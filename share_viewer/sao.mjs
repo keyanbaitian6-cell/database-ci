@@ -1,6 +1,7 @@
 // 設定付きパチンコ「SAO」（eソードアート・オンライン ファントム、4円）の記録（2026-12-23 利用者の依頼）。
 // PC の database/sao.py が書く sao-records.json を、閲覧用スクリプトの ?file=sao で読む。スロットの集計・候補には混ぜない。
 import {compactSigned, displayMachineName, signed, storeLabel} from './data.mjs';
+import {COUNT_FROM, LINE, learnSaoPatterns, nextDay} from './sao_patterns.mjs';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
 const count = (n) => n.toLocaleString('en-US');
@@ -164,8 +165,65 @@ export function saoSection(sao, shortDate) {
     </section>`;
 }
 
-/** 日ごとの画面：3店舗別のまとめと、選んだ店のその日の全台。 */
-export function saoDayHtml(sao, store, day, dateText, dayText = day) {
+// ---- 傾向の学習（sao_patterns.mjs）：店ごと。確定した記録だけを渡す ----
+const learned = new WeakMap();
+/** その店の学習の結果（同じ記録なら計算し直さない）。計算できなければ null。 */
+export function saoLearning(sao, store) {
+  if (!sao?.[store]) return null;
+  if (!learned.has(sao)) learned.set(sao, {});
+  return learned.get(sao)[store] ??= learnSaoPatterns(Object.entries(sao[store]).map(([day, rows]) => ({day, racks: rows.filter(r => r.final).flatMap(r => {
+    const basis = saoBasis(r);
+    return basis ? [{rack: r.rack, starts: basis.starts, hits: basis.hits, lost: !r.net ? null : r.net.high < 0 ? true : r.net.low > 0 ? false : null}] : [];
+  })})));
+}
+
+const LEARN_ROWS = 14;
+const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
+const tenThousand = (n) => `${n > 0 ? '+' : n < 0 ? '-' : ''}${(Math.abs(n) / 10000).toFixed(1)}万`;
+const times = (n) => (n < .1 ? '0.1倍未満' : n < 10 ? `${n.toFixed(1)}倍` : n < 10000 ? `${count(Math.round(n))}倍` : '1万倍以上');
+
+// 確認できた傾向だけに添える、次の日の見込み。
+function patternAhead(p, last, shortDate) {
+  if (p.next) {
+    const top = [...p.next].sort((a, b) => b.high - a.high).slice(0, 2);
+    return `${shortDate(nextDay(last))}に高そうな台：${top.map(r => `${r.rack}番（${Math.round(r.high * 100)}%）`).join('・')}`;
+  }
+  const high = p.classes.filter(c => c.high >= .5).map(c => (p.key === 'weekday' ? `${WEEKDAYS[c.value]}曜` : `末尾${c.value}`));
+  return high.length ? `高い日：${high.join('・')}` : '';
+}
+
+// 新しい日から、台ごとの初当り確率と差玉。順番に回っていないかを目でも追えるように、台番号の順に並べる。
+function rackCalendar(sao, store, shortDate) {
+  const days = saoDays(sao, store).slice(0, LEARN_ROWS), racks = [...new Set(days.flatMap(d => sao[store][d].map(r => r.rack)))].sort((a, b) => a - b);
+  return `<div class="sao-table sao-calendar"><table><thead><tr><th scope="col">日</th>${racks.map(n => `<th scope="col" class="num">${n}</th>`).join('')}</tr></thead>
+      <tbody>${days.map(d => `<tr><th scope="row" class="num">${esc(shortDate(d))}</th>${racks.map(n => {
+    const r = sao[store][d].find(x => x.rack === n);
+    return r ? `<td class="num">${oddsOf(saoBasis(r))}<span class="${r.net ? tone(r.net.value) : 'zero'}">${r.net ? tenThousand(r.net.value) : '—'}</span></td>` : '<td>—</td>';
+  }).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+/** 傾向の学習の欄：いまの結論・8つの傾向の証拠の強さ・日×台の表。スロットの日次学習とは別。 */
+export function saoLearningHtml(sao, store, shortDate = d => d) {
+  const found = saoLearning(sao, store);
+  if (!found) return '';
+  const sure = found.patterns.filter(p => p.strength >= LINE);
+  const state = sure.length ? `確認できた傾向：${sure.map(p => p.name).join('・')}` : found.days ? 'まだ、確認できた傾向はありません' : 'これから数え始めます';
+  return `<section class="sao-learn" aria-labelledby="sao-learn-title"><h3 id="sao-learn-title">傾向の学習</h3>
+      <p class="sao-learn-state"><strong>${state}</strong><span class="small num">${found.days ? `${esc(shortDate(found.from))}〜${esc(shortDate(found.last))}の${found.days}日分` : `${esc(shortDate(COUNT_FROM))}の記録から`}</span></p>
+      <ul class="sao-patterns">${found.patterns.map(p => {
+    const share = p.strength == null ? 0 : Math.max(0, Math.min(1, Math.log(p.strength) / Math.log(LINE)));
+    const on = p.strength >= LINE, ahead = on ? patternAhead(p, found.last, shortDate) : '';
+    return `<li class="${on ? 'on' : ''}"><span class="sao-pattern-head"><strong>${p.name}</strong><span class="num">${on ? '確認・' : ''}${p.strength == null ? '計算できません' : found.days ? times(p.strength) : '—'}</span></span>
+          <span class="small">${p.detail}</span><span class="sao-gauge" aria-hidden="true"><i style="width:${(share * 100).toFixed(1)}%"></i></span>${ahead ? `<span class="small num">${esc(ahead)}</span>` : ''}</li>`;
+  }).join('')}</ul>
+      <p class="note">数字は「傾向が無い場合に比べて、記録が何倍起こりやすいか」です。${LINE}倍を超えたら「確認」とします。傾向が無ければ、3店舗の8つを毎日見続けても、どれかが超えるのは5%以下です。</p>
+      <p class="note">比べているのは設定で変わる初当り確率だけです。はっきりした傾向でも確認まで2〜3か月かかり、回転数が少ないともっとかかります。数日ごとや毎日、くじ引きのように台を替える店は、ほとんど見分けられません。</p>
+      <h3>日ごと・台ごと</h3><p class="caption">上が初当り確率、下が差玉（新しい${LEARN_ROWS}日まで）</p>
+      ${rackCalendar(sao, store, shortDate)}</section>`;
+}
+
+/** 日ごとの画面：3店舗別のまとめ・選んだ店のその日の全台・その店の傾向の学習。 */
+export function saoDayHtml(sao, store, day, dateText, dayText = day, shortDate = d => d) {
   const rows = sao?.[store]?.[day] ?? [];
   if (!rows.length) return '<h2 id="sheet-title">SAO</h2><p class="note">この日の記録はありません。</p>';
   const nets = rows.filter(r => r.net);
@@ -190,6 +248,7 @@ export function saoDayHtml(sao, store, day, dateText, dayText = day) {
           <span class="small num">初当り確率 ${oddsOf(saoBasis(r))}</span>
           <span class="sao-setting">推定設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</span>
         </button></li>`; }).join('')}</ul>
+      ${saoLearningHtml(sao, store, shortDate)}
       <p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}</p>`;
 }
 

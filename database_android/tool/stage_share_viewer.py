@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE.parent / 'share_viewer'
-SOURCE_TEXT_FILES = {'index.html', 'app.mjs', 'daily_learning.mjs', 'event_candidates.mjs', 'event_history.mjs', 'recommendations.mjs', 'data.mjs', 'net.mjs', 'manifest.json', 'viewer_parts.mjs', 'offline.mjs', 'sw.js', 'capture_health.mjs', 'sao.mjs'}
+SOURCE_TEXT_FILES = {'index.html', 'app.mjs', 'daily_learning.mjs', 'event_candidates.mjs', 'event_history.mjs', 'recommendations.mjs', 'data.mjs', 'net.mjs', 'manifest.json', 'viewer_parts.mjs', 'offline.mjs', 'sw.js', 'capture_health.mjs', 'sao.mjs', 'sao_patterns.mjs'}
 SOURCE_FILES = SOURCE_TEXT_FILES | {'apple-touch-icon.png', 'favicon.png', 'icon-192.png', 'icon-512.png'}
 # Android入口は共通HTMLとmanifestから生成する。独立したUIやHTMLの二重管理はしない。
 GENERATED_FILES = {'android.html', 'manifest-android.json', 'character_birthdays.json'}
@@ -34,6 +34,7 @@ REFERENCES = (
     ('app.mjs', "from './capture_health.mjs'"),
     ('app.mjs', "from './sao.mjs'"),
     ('sao.mjs', "from './data.mjs'"),
+    ('sao.mjs', "from './sao_patterns.mjs'"),
     ('app.mjs', "from './daily_learning.mjs'"),
     ('app.mjs', "from './event_candidates.mjs'"),
     ('daily_learning.mjs', "from './data.mjs'"),

@@ -1820,7 +1820,7 @@ function openSao(store) {
   if (!latest) return;
   openSheet({
     first: {kind: 'sao', store, rack: null, day: latest},
-    body: (view) => (view.rack == null ? saoDayHtml(state.sao, view.store, view.day, dateLabel(view.day), shortDate(view.day))
+    body: (view) => (view.rack == null ? saoDayHtml(state.sao, view.store, view.day, dateLabel(view.day), shortDate(view.day), shortDate)
       : saoRackHtml(state.sao, view.store, view.rack, view.day, dateLabel(view.day), shortDateWeek)),
     onRow: (row, push, view) => {
       if (row.dataset.saoRack) push({kind: 'sao', store: view.store, rack: Number(row.dataset.saoRack), day: view.day});

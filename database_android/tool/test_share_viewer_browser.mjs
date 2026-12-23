@@ -398,6 +398,13 @@ try {
     assert.equal(await page.locator('.sao-rack').count(), 4);
     assert.match(await page.locator('.sheet').innerText(), /ソードアート・オンライン ファントム[\s\S]*約\+136,300[\s\S]*308番[\s\S]*約\+34,100[\s\S]*推定設定/);
     assert.ok(await page.locator('.sheet').evaluate(e => e.scrollWidth <= e.clientWidth), `SAOの日の画面が横にはみ出す（${width}px）`);
+    // 傾向の学習：8つの傾向と、日×台の表。横にはみ出さない。
+    assert.equal(await page.locator('.sao-patterns li').count(), 8);
+    assert.match(await page.locator('.sao-learn').innerText(), /傾向の学習[\s\S]*順送り[\s\S]*日ごと・台ごと/);
+    assert.deepEqual(await page.locator('.sao-calendar thead th').allInnerTexts(), ['日', '308', '310', '321', '322']);
+    assert.equal(await page.locator('.sao-calendar tbody tr').count(), 2);
+    assert.ok(await page.locator('.sao-calendar').evaluate(e => e.scrollWidth <= e.clientWidth), `SAOの日×台の表がはみ出す（${width}px）`);
+    if (process.env.SAO_SHOT) await page.locator('.sao-learn').screenshot({path: `${process.env.SAO_SHOT}-${width}.png`});
     await page.locator('[data-sao-rack="321"]').click();
     assert.equal(await page.locator('#sheet-title').innerText(), '321番台');
     assert.equal(await page.locator('.sao-table tbody tr').count(), 5);
@@ -429,7 +436,7 @@ try {
       assert.ok(names.every(Boolean), `版の付いていない読み込み：${modules}`);
       assert.deepEqual(names.map(n => n[1]).sort(), [
         'app.mjs', 'capture_health.mjs', 'daily_learning.mjs', 'data.mjs', 'event_candidates.mjs',
-        'event_history.mjs', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'sao.mjs', 'viewer_parts.mjs',
+        'event_history.mjs', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'sao.mjs', 'sao_patterns.mjs', 'viewer_parts.mjs',
       ]);
       assert.equal(new Set(names.map(n => n[2])).size, 1);
     }
