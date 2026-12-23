@@ -1467,7 +1467,7 @@
 
 - **PCアプリは `database/start.cmd` で開き直すまで、今回の直しが効かない。** イベント学習は 12/28 23:30 までに開き直す（途中データで固定された前の版の3行の採点が始まる前）。
 - Android の APK は未更新（利用者の指示待ち）。Googleスクリプトの貼り替えは不要。
-- 実 WebView2 の模擬ページでは、`smoke_site777_session`・`smoke_daidata_session`・`smoke_auto_capture`（メルヘン）が、新しい指定で最後まで通った。`smoke_browser_lifecycle` は `database-viewer.json` が無くて落ちるが、直す前の `e2df9d3` でも同じところで落ちる（今回の直しが原因ではない。原因は調べていない）。
+- 実 WebView2 の模擬ページでは、`smoke_site777_session`・`smoke_daidata_session`・`smoke_auto_capture`（メルヘン）が、新しい指定で最後まで通った。`smoke_browser_lifecycle` は `database-viewer.json` が無くて落ちるが、直す前の `e2df9d3` でも同じところで落ちる（今回の直しが原因ではない。同じ日の夜に直した。下の「2026-12-23 夜」）。
 
 ## 2026-12-23 夕方 Claude（Opus 5.6）：利用者が選んだ4件の直しと片付け、CIの失敗の直し
 
@@ -1505,3 +1505,19 @@
 - Android の APK は未更新（利用者の指示待ち）。Android のアプリの同じ処理には触っていない。
 - **CI：`42a7f00` で成功**（pc の Ubuntu・Windows、full の3つ。https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51261854702 ）。前の `3a75501` で落ちた `test_viewer_drive_hold_browser` も通った。
 - 残していた `C:\w\hist.sqlite`・`hist2.sqlite` は、利用者の了解でごみ箱へ移した（2026-12-23 夕方）。返事待ちは無い。
+
+## 2026-12-23 夜 Claude（Opus 5.6）：実WebView2の確認 `smoke_browser_lifecycle.py` が落ちるのを直した
+
+- 依頼：利用者「お願いします」（「このプログラムが止まる原因を調べて、直しましょうか？」への返事）。基準 `bd16617`。
+- **原因**：アプリの不具合ではなく、確認用プログラムが古かった。12/7 の `08781a3`（洗い出し#8）から、単独の取り込み窓は、保存を1回も始めずに閉じたら書き出さない。この確認は保存をしないまま窓を閉じ、書き出したファイルを読もうとしていた。最後に直したのは 12/4 で、CIでも全体ゲートでも流れない（`test_*.py` ではない）ので、気づかれなかった。
+- **直したこと**（`database/tests/smoke_browser_lifecycle.py` だけ。アプリの動きは変えていない）：窓を2つ、別々のプロセスで開いて閉じる。
+  - 保存した窓：保存の処理が終わらないうちに窓を閉じる。終わりを待ってから、その台も入れて書き出すかを見る。保存の処理の起動・数え方は本物（`_Bridge._spawn`）で、起動するプログラムだけをこの確認のファイルに替えている。
+  - 何も保存しなかった窓：同期フォルダに何も書かず、窓の記録に `backup_skipped`（`no_saves`）が残るかを見る。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 最後まで通る | 済 | `database/.venv/Scripts/python.exe tests/smoke_browser_lifecycle.py`（`database` で実行）を2回、どちらも2つの PASS・約9秒。ローカルの空ページ・一時DB・一時同期先だけで、対象サイトは開かない |
+| 不具合を見つけられる | 済 | `browser_import.py` の写しを壊した3通り（保存の終わりを待たない／いつも書き出す／書き出さない）で、どれも失敗した |
+
+- PCの全試験・全体ゲートは流していない（変えたのは、どちらでも流れないこの確認用プログラムだけ）。公開・APK・Googleスクリプトは関係しない。
+- 取り込み窓を閉じるときの動きや、閉じたあとの書き出しを変えたら、この確認も手で流す。
