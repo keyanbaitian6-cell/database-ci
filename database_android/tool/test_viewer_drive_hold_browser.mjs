@@ -29,6 +29,11 @@ const origin = 'http://127.0.0.1:' + server.address().port;
 const script = 'https://script.google.com/macros/s/TEST_DRIVE_HOLD/exec';
 const HOUR = 3600 * 1000;
 const NOTICE = '前回の更新が途中で止まったため、自動更新を止めています';
+// 更新のあとに続く照合のうち、最後のもの。照合を足したらここも直す（2026-12-23、B6〔answer〕を足したのに B5〔variety〕で
+// 待っていて、すき間で抜けて落ちた。CI run 51256280775）。
+const LAST_CHECK = 'answer';
+const checks = (await fs.readFile(path.join(root, 'storage_report.mjs'), 'utf8')).match(/const OPTIONAL = new Set\(\[([^\]]+)\]/)?.[1].match(/\w+/g);
+assert.equal(checks?.at(-1), LAST_CHECK, '最後の照合が変わったら、この試験の待ち方（LAST_CHECK）も直す');
 
 const records = [{store: 'nagamachiminami', day: '2026-10-10', machine: '化物語', rack: 1085, games: 3000, bb: 10, rb: 5, max_hold: 1000}];
 const stored = {header: {format: 'database-backup', version: 1, source: 'pc', exported_at: '2026-10-10T23:00:00+09:00'}, records};
@@ -87,7 +92,7 @@ try {
     await page.getByText(NOTICE, {exact: false}).waitFor({timeout: 30000});
     assert.equal(await settle(page, requests), 0, '開き直しても自動更新を呼ばない');
     // 手動の更新はいつでも使える。
-    const varietyBefore = (await diag()).phases.variety?.count ?? 0;
+    const lastBefore = (await diag()).phases[LAST_CHECK]?.count ?? 0;
     await page.getByRole('button', {name: 'Googleドライブの最新を読み込む'}).click();
     await updated(page).waitFor({timeout: 60000});
     assert.ok(requests.some(url => url.includes('check=1')), '手動の更新は通信する');
@@ -98,8 +103,8 @@ try {
     // 増え、かつ何も動いていないところまで待つ（B2 は日別キャッシュが無くても区切りを数える。index.html の dayCheck）。
     // 2026-12-17：B2 のあとに B3（trend）・B4（nextday）・B5（variety）が続くので、B2 で待つと B2 と B3 の間の null で抜け、
     // 直後に始まった B4 を見て落ちた（CI run 49489563426。phaseStarted がロックを取るため区切りの間が少し伸びた）。
-    // 最後の B5（variety）の回数が増え、かつ何も動いていないところまで待つ。
-    const settled = d => d.running === null && (d.phases.variety?.count ?? 0) > varietyBefore;
+    // 最後の照合（LAST_CHECK）の回数が増え、かつ何も動いていないところまで待つ。
+    const settled = d => d.running === null && (d.phases[LAST_CHECK]?.count ?? 0) > lastBefore;
     for (let i = 0; i < 160 && !settled(await diag()); i++) await page.waitForTimeout(250);
     const done = await diag();
     assert.equal(done.drive_halt, undefined, '手動の更新が最後まで終わったら印を消す');
@@ -194,10 +199,10 @@ try {
     // タブAの応答を返して両方完了させる。
     releaseFirstCheck();
     await updated(pageA).waitFor({timeout: 60000});
-    // drive のあとも B0〜B5 が続くので、両タブの最後の B5（variety）が数えられるまで待つ（2026-12-17、上の場面と同じすき間）。
+    // drive のあとも照合が続くので、両タブの最後の照合（LAST_CHECK）が数えられるまで待つ（2026-12-17、上の場面と同じすき間）。
     for (let i = 0; i < 160; i++) {
       const d = await diagOf(pageA);
-      if (d && d.running === null && (d.phases?.drive?.count ?? 0) >= 2 && (d.phases?.variety?.count ?? 0) >= 2
+      if (d && d.running === null && (d.phases?.drive?.count ?? 0) >= 2 && (d.phases?.[LAST_CHECK]?.count ?? 0) >= 2
         && Object.keys(d.runs || {}).length === 0) break;
       await pageA.waitForTimeout(200);
     }

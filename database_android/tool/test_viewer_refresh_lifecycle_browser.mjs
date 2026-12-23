@@ -658,7 +658,7 @@ try {
     });
     await page.goto(`${origin}${prefix}?semantics`);
     await page.waitForSelector('flt-glass-pane', {state: 'attached', timeout: 60000});
-    await waitForDiag(page, d => (d?.phases?.drive?.count ?? 0) >= 1 && (d?.phases?.variety?.count ?? 0) >= 1 && !d.running);
+    await waitForDiag(page, d => (d?.phases?.drive?.count ?? 0) >= 1 && (d?.phases?.answer?.count ?? 0) >= 1 && !d.running);
     await page.waitForTimeout(300);
 
     const stOlder = await readStorage(page);
