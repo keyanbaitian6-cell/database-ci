@@ -3283,6 +3283,10 @@
 | 2タブの重ね続け | 済 | 直したあと、3通りの速さ×3回ずつで、途中と数えた0回・終わった回数の抜け0回 |
 | 2タブの画面試験を10回 | 済 | ゲートの閲覧ページで `test_viewer_drive_hold_browser.mjs` 10回すべて PASS（3本同時に分けて流した。1本ずつの連続ではない） |
 | 全体ゲート | 済 | `9258d36`、`check_before_build.sh`、125項目 OK・ALL PASSED（`C:\w\gate-tabs.log`） |
-| 閲覧ページの公開・GitHubへの送信 | 未実施 | 利用者の確認待ち |
+| 閲覧ページの公開 | 済（利用者「はい」） | `database-viewer` [`47408f3`](https://github.com/keyanbaitian6-cell/database-viewer/commit/47408f3)（source `9258d36`）。公開中（`ad6a708`）との差は `storage_report.mjs` の1ファイルだけ、`stage_viewer.py` の出力はゲートの閲覧ページと `diff -r` で同じ。Pages [51243392332](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/51243392332) 成功、配信の58ファイルすべて SHA-256 一致 |
+| 公開先での動き | 済（PCの Chromium） | メルヘン版と P’s CUBE版を同時に開いて区切りを100回ずつ：途中と数えた0回、止める印なし、実行中の印の残り0、ページのエラー0 |
+| 利用者のiPhone | 未確認 | 公開後に Safari の2タブでは試していない |
+| GitHubへの送信 | この記録のコミットまでを `database-ci` へ1回で送る | 送信後のCIの結果は未確認 |
 
 - 画面の見た目・数字の変更なし。共有カレンダー・PC・Googleスクリプトは変えていない。APKは未更新（利用者の指示待ち）。
+- 元に戻す手順：`database-viewer` は `git revert 47408f3`、本体は `git revert 9258d36`。残った `database-viewer-run:` の項目は前の版では使われないだけで、害はない。
