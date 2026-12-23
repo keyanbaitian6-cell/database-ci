@@ -23,9 +23,14 @@ import unicodedata
 
 import core
 import daily_learning_blind
+from event_rules import (RULES_VERSION, extract_event_machine_matches, fold_text, norm_event_name,
+                         physically_adjacent)
 
 JST = timezone(timedelta(hours=9))
-VERSION = 'event-learning-v1'
+VERSION = 'event-learning-v2'
+# 固定保存した予測の版（2026-12-23）。前の版（鍵に版が無い行）は、前日分のそろわないデータで固定されたものが多く、
+# 機種の拾い方・イベント名も違うので、消さずに残し、採点・ルール重み・比較には使わない。
+PREDICTION_VERSION = 'fixed-v2'
 STAGE3_MODEL_VERSION = 'event-aware-condrank-v1'
 STATE_DIR = 'event-learning'
 STATE_DB = 'state.sqlite3'
@@ -118,30 +123,9 @@ _NORMAL_KEYWORDS = (
     'ハナハナ', 'キングハナハナ', 'ドラゴンハナハナ', 'スターハナハナ', 'ニューキング',
 )
 
-_GENERIC_EVENT_WORDS = (
-    'スマスロ', 'パチスロ', 'スロット', 'パチンコ', 'スペシャル', 'イベント', 'シリーズ',
-    'バラエティ', 'オススメ', 'おススメ', 'おすすめ', 'おすすめ機種', '4大おススメ', '4大オススメ',
-    '取材', '来店', '開催', '調査', '公約', '導入', '新台', '入替', '周年', '特定日',
-    'ドリラー', '整列', '進撃', 'スロセレ', '半列', '構成', '全台', '並び', '末尾',
-    'ジャンジャン', 'ドリドリ', 'ジャグラー', 'ハナハナ', 'ノーマル', 'AT', 'BT',
-    'ぱちタウン', 'パチタウン', 'コレクション', 'ツキヌケ', '超RePlay', 'COMEBACK', 'CLIMAX',
-    '全国結集', 'スロパチ', 'スロパチガール', 'スロパチステーション',
-)
-
-
 @lru_cache(maxsize=4096)
 def display_machine_name(name: str | None) -> str:
     return _HALF_KANA_RE.sub(lambda m: unicodedata.normalize('NFKC', m.group(0)), str(name or ''))
-
-
-@lru_cache(maxsize=4096)
-def fold_text(value: str | None) -> str:
-    return unicodedata.normalize('NFKC', str(value or '')).replace(' ', '').replace('\u3000', '')
-
-
-def norm_event_name(name: str | None) -> str:
-    s = re.sub(r'^[＊*]+', '', str(name or ''))
-    return fold_text(s)
 
 
 @lru_cache(maxsize=4096)
@@ -200,51 +184,6 @@ def is_gogo3(machine: str) -> bool:
     return 'ゴーゴージャグラー3' in f or 'ゴージャグ3' in f
 
 
-def extract_event_machine_matches(event_name: str, machines: list[str]) -> list[str]:
-    """R3準拠：イベント名と実在機種名の共通語一致。"""
-    ev = norm_event_name(event_name)
-    if not ev:
-        return []
-    ev_lower = ev.lower()
-    matched: list[str] = []
-    for m in sorted(set(machines)):
-        nfkc_m = unicodedata.normalize('NFKC', str(m or '')).strip()
-        if not nfkc_m:
-            continue
-        stripped = re.sub(r'^(?:スマスロ|パチスロ)\s*', '', nfkc_m)
-        stripped = re.sub(r'^[LSPe](?=\s|[^\x00-\x7F])\s*', '', stripped)
-        core_m = fold_text(stripped)
-        core_m = re.sub(r'[A-Za-z0-9]{2,4}$', '', core_m) or core_m
-        tokens = [t for t in re.split(r'[^一-龥ァ-ヶーa-zA-Z0-9]+', core_m) if t]
-        if core_m and core_m not in tokens:
-            tokens.insert(0, core_m)
-        hit = False
-        for tok in tokens:
-            if len(tok) < 2:
-                continue
-            tl = tok.lower()
-            max_len = min(len(tl), len(ev_lower))
-            for length in range(max_len, 1, -1):
-                for i in range(0, len(tl) - length + 1):
-                    sub = tok[i:i + length]
-                    sub_l = tl[i:i + length]
-                    if sub_l not in ev_lower:
-                        continue
-                    if any(sub == g or sub in g for g in _GENERIC_EVENT_WORDS):
-                        continue
-                    kanji_count = sum('\u4e00' <= ch <= '\u9fff' for ch in sub)
-                    if kanji_count >= 2 or len(sub) >= 4:
-                        hit = True
-                        break
-                if hit:
-                    break
-            if hit:
-                break
-        if hit:
-            matched.append(m)
-    return matched
-
-
 def extract_event_keys(store: str, day: str, event_obj: dict | None, *,
                        require_prior_entry: bool = True,
                        matched_machines: list[str] | tuple[str, ...] = ()) -> list[str]:
@@ -271,31 +210,33 @@ def extract_event_keys(store: str, day: str, event_obj: dict | None, *,
 
     ev = norm_event_name(ev_name)
     if ev:
-        ev_upper = ev.upper()
+        def has(*words: str) -> bool:
+            return any(norm_event_name(word) in ev for word in words)
+
         known_hit = False
         for cond, key in (
-            ('整列' in ev, 'ev:seiretsu'),
-            ('進撃' in ev, 'ev:shingeki'),
-            ('REEVOLUTION' in ev_upper, 'ev:reevo'),
-            ('スロセレ' in ev, 'ev:slosele'),
-            (any(k in ev for k in ('大和の神', '大和ノ神', '月読命', '天照大御神', '須佐之男命', '火乃迦具土', '建御雷')), 'ev:yamato'),
-            ('超REPLAY' in ev_upper or 'REPLAY取材' in ev_upper, 'ev:replay'),
-            ('ツキヌケ' in ev, 'ev:tsukinuke'),
-            ('終末への挑戦' in ev or '終末ヘノ挑戦' in ev, 'ev:shumatsu'),
-            ('COMEBACK' in ev_upper, 'ev:comeback'),
-            ('CLIMAX' in ev_upper, 'ev:climax'),
-            ('アルティメットスロット' in ev or 'ULTIMATESLOT' in ev_upper, 'ev:ultimate'),
-            ('全国結集' in ev, 'ev:zenkoku'),
-            ('スロパチガール' in ev, 'ev:slopachi_girl'),
-            ('スロパチガール' not in ev and ('スロパチステーション' in ev or 'スロパチ来店' in ev), 'ev:slopachi_raiten'),
-            ('ジャンジャンドリドリ' in ev, 'ev:janjan'),
-            ('THECENTERA' in ev_upper, 'ev:centera'),
-            ('CODENUMBER' in ev_upper, 'ev:codenumber'),
-            ('バラエティ' in ev, 'ev:variety'),
-            ('4台構成' in ev, 'ev:four_racks'),
-            ('半列' in ev, 'ev:half_row'),
-            ('4大おススメ' in ev or '4大オススメ' in ev, 'ev:osusume'),
-            ('華の日' in ev, 'ev:hananohi'),
+            (has('整列'), 'ev:seiretsu'),
+            (has('進撃'), 'ev:shingeki'),
+            (has('REEVOLUTION'), 'ev:reevo'),
+            (has('スロセレ'), 'ev:slosele'),
+            (has('大和の神', '月読命', '天照大御神', '須佐之男命', '火乃迦具土', '建御雷'), 'ev:yamato'),
+            (has('超REPLAY', 'REPLAY取材'), 'ev:replay'),
+            (has('ツキヌケ'), 'ev:tsukinuke'),
+            (has('終末への挑戦'), 'ev:shumatsu'),
+            (has('COMEBACK'), 'ev:comeback'),
+            (has('CLIMAX'), 'ev:climax'),
+            (has('アルティメットスロット', 'ULTIMATESLOT'), 'ev:ultimate'),
+            (has('全国結集'), 'ev:zenkoku'),
+            (has('スロパチガール'), 'ev:slopachi_girl'),
+            (not has('スロパチガール') and has('スロパチステーション', 'スロパチ来店'), 'ev:slopachi_raiten'),
+            (has('ジャンジャンドリドリ'), 'ev:janjan'),
+            (has('THECENTERA'), 'ev:centera'),
+            (has('CODENUMBER'), 'ev:codenumber'),
+            (has('バラエティ'), 'ev:variety'),
+            (has('4台構成'), 'ev:four_racks'),
+            (has('半列'), 'ev:half_row'),
+            (has('4大おススメ'), 'ev:osusume'),
+            (has('華の日'), 'ev:hananohi'),
         ):
             if cond:
                 keys.append(key)
@@ -323,29 +264,38 @@ def is_strong_event_day(store: str, event_keys: list[str]) -> bool:
     return False
 
 
-def triple_block_excess(rack_states: list[tuple[int, bool]]) -> tuple[int, float, float]:
-    """物理昇順の (rack, is_valid_plus) から3連以上プラス塊数・超幾何厳密期待値・過剰度を返す。"""
+def triple_block_excess(rack_states: list[tuple[int, bool]],
+                        store: str = 'saiwaichou') -> tuple[int, float, float]:
+    """物理昇順の (rack, is_valid_plus) から3連以上プラス塊数・厳密期待値・過剰度を返す。
+
+    番号の離れた台は続きに数えない（2026-12-23。以前は 1001・1050・1120番も1塊になった）。塊は続いている区切りごとに数え、
+    期待値は「全N台からk台がプラスになる」どの並びも同じ確からしさとして、区切りごとの塊の始まりの確率を足す。
+    """
     ordered = sorted(rack_states, key=lambda x: x[0])
     n = len(ordered)
     if n < 3:
         return 0, 0.0, 0.0
-    flags = [bool(p) for _, p in ordered]
-    k = sum(flags)
+    k = sum(1 for _, p in ordered if p)
+    segments: list[list[bool]] = []
+    prev = None
+    for rack, plus in ordered:
+        if prev is None or not physically_adjacent(store, prev, rack):
+            segments.append([])
+        segments[-1].append(bool(plus))
+        prev = rack
     blocks = 0
-    run = 0
-    for f in flags:
-        if f:
-            run += 1
-        else:
-            if run >= 3:
-                blocks += 1
-            run = 0
-    if run >= 3:
-        blocks += 1
-    if k < 3:
-        expected = 0.0
-    else:
-        expected = (k * (k - 1) * (k - 2) * (n - k + 1)) / (n * (n - 1) * (n - 2))
+    starts = 0.0   # 塊の始まりになり得る場所の数（区切りの先頭＝1、それ以外は直前がプラスでない確率）
+    for flags in segments:
+        run = 0
+        for f in [*flags, False]:
+            if f:
+                run += 1
+            else:
+                blocks += run >= 3
+                run = 0
+        if len(flags) >= 3:
+            starts += 1 + (len(flags) - 3) * ((n - k) / (n - 3) if n > 3 else 0.0)
+    expected = starts * (k * (k - 1) * (k - 2)) / (n * (n - 1) * (n - 2)) if k >= 3 else 0.0
     return blocks, expected, blocks - expected
 
 
@@ -440,7 +390,7 @@ def summarize_day_categories(store: str, day: str, day_rows: list[dict],
 
     triple = None
     if len(floor_states) >= 50 and valid_plus_total >= 20:
-        b, exp, ex = triple_block_excess(floor_states)
+        b, exp, ex = triple_block_excess(floor_states, store)
         triple = {'blocks': b, 'expected': round(exp, 4), 'excess': round(ex, 4)}
 
     return {
@@ -454,6 +404,9 @@ def summarize_day_categories(store: str, day: str, day_rows: list[dict],
 # ---------------------------------------------------------------------------
 # 独立状態 DB（data/event-learning/state.sqlite3）
 # ---------------------------------------------------------------------------
+
+
+_VERSION_KEYS = f'%|{PREDICTION_VERSION}'
 
 
 class EventLearningStore:
@@ -517,9 +470,10 @@ class EventLearningStore:
     def save_rule_prediction(self, target: str, store: str, rule_id: str,
                              event_key: str, racks: list[int], base_racks: list[int],
                              saved_at: str) -> bool:
-        """段階2：初回固定保存（上書きしない）。"""
-        key = f'{target}|{store}|{rule_id}'
-        payload = json.dumps({'racks': sorted(set(racks)), 'base_racks': sorted(set(base_racks))},
+        """段階2：初回固定保存（上書きしない）。入力は対象日の前日分まで（fixable_targets）。"""
+        key = f'{target}|{store}|{rule_id}|{PREDICTION_VERSION}'
+        payload = json.dumps({'racks': sorted(set(racks)), 'base_racks': sorted(set(base_racks)),
+                              'input_day': shift_day(target, -1), 'prediction_version': PREDICTION_VERSION},
                              ensure_ascii=False, separators=(',', ':'))
         with self.db:
             cur = self.db.execute(
@@ -531,7 +485,8 @@ class EventLearningStore:
     def save_model_prediction(self, target: str, store: str, event_keys: list[str],
                               payload: dict, saved_at: str) -> bool:
         """段階3：イベント学習モデルと基準モデルのシャドー初回固定保存（上書きしない）。"""
-        key = f'{target}|{store}'
+        key = f'{target}|{store}|{PREDICTION_VERSION}'
+        payload = {**payload, 'input_day': shift_day(target, -1), 'prediction_version': PREDICTION_VERSION}
         with self.db:
             cur = self.db.execute(
                 'INSERT OR IGNORE INTO model_predictions VALUES (?,?,?,?,?,?)',
@@ -542,11 +497,14 @@ class EventLearningStore:
 
     def record_mature_outcomes(self, rows_by_store_day: dict[tuple[str, str], list[dict]],
                                ref_day: str, recorded_at: str, *,
-                               active_stores: tuple[str, ...] | set[str] | None = None) -> dict[str, int]:
+                               active_stores: tuple[str, ...] | set[str] | None = None,
+                               complete=None) -> dict[str, int]:
         """8日成熟済み（target <= ref_day - 8）の段階2・段階3予測を自動採点して1回だけ記録する。
 
         active_stores が指定されている場合、取り込み中として除外された店舗は採点を保留し、
         解除後に必要なデータがそろってから初回採点する（2026-12-13 点検⑤）。
+        complete(店, 日) を渡すと、対象日の分がそろった店だけを採点する（2026-12-23。そろうまで保留）。
+        今の版（PREDICTION_VERSION）の予測だけを採点する。前の版の行は残すが、採点しない（2026-12-23）。
         """
         cutoff = shift_day(ref_day, -MATURITY_LAG)
         allowed = set(active_stores) if active_stores is not None else None
@@ -556,15 +514,15 @@ class EventLearningStore:
         # 段階2の成熟採点
         pending_rules = self.db.execute(
             """SELECT key, target, store, rule_id, payload FROM rule_predictions
-               WHERE target <= ? AND key NOT IN (SELECT key FROM rule_outcomes)""",
-            (cutoff,),
+               WHERE target <= ? AND key LIKE ? AND key NOT IN (SELECT key FROM rule_outcomes)""",
+            (cutoff, _VERSION_KEYS),
         ).fetchall()
         with self.db:
             for key, target, store, rule_id, raw_payload in pending_rules:
                 if allowed is not None and store not in allowed:
                     continue
                 day_rows = rows_by_store_day.get((store, target))
-                if not day_rows:
+                if not day_rows or (complete is not None and not complete(store, target)):
                     continue
                 outcomes_by_rack = {}
                 for r in day_rows:
@@ -599,14 +557,14 @@ class EventLearningStore:
             # 段階3の成熟採点
             pending_models = self.db.execute(
                 """SELECT key, target, store, payload FROM model_predictions
-                   WHERE target <= ? AND key NOT IN (SELECT key FROM model_outcomes)""",
-                (cutoff,),
+                   WHERE target <= ? AND key LIKE ? AND key NOT IN (SELECT key FROM model_outcomes)""",
+                (cutoff, _VERSION_KEYS),
             ).fetchall()
             for key, target, store, raw_payload in pending_models:
                 if allowed is not None and store not in allowed:
                     continue
                 day_rows = rows_by_store_day.get((store, target))
-                if not day_rows:
+                if not day_rows or (complete is not None and not complete(store, target)):
                     continue
                 outcomes_by_rack = {}
                 for r in day_rows:
@@ -643,8 +601,8 @@ class EventLearningStore:
     def load_rule_outcomes(self, ref_day: str) -> list[dict]:
         cutoff = shift_day(ref_day, -MATURITY_LAG)
         rows = self.db.execute(
-            'SELECT target, store, rule_id, payload FROM rule_outcomes WHERE target <= ? ORDER BY target',
-            (cutoff,),
+            'SELECT target, store, rule_id, payload FROM rule_outcomes WHERE target <= ? AND key LIKE ? ORDER BY target',
+            (cutoff, _VERSION_KEYS),
         ).fetchall()
         out = []
         for target, store, rule_id, raw in rows:
@@ -730,11 +688,14 @@ class Stage1EventTrendLearner:
 
     @staticmethod
     def _day_rows_digest(day_rows: list[dict], ev_name: str, matched: list[str]) -> str:
-        parts = [f'{len(day_rows)}|{ev_name}|{"|".join(matched)}']
+        # 集計に効くものをすべて入れる（2026-12-23）。以前は機種名・グラフからのプラス判定・規則の版が入っておらず、
+        # あとで訂正しても古い集計を使い続けた。
+        parts = [f'{VERSION}|{RULES_VERSION}|{len(day_rows)}|{ev_name}|{"|".join(matched)}']
         for r in sorted(day_rows, key=lambda x: int(x.get('rack') or 0)):
             net = _row_net(r)
             net_i = int(round(net)) if net is not None else ''
-            parts.append(f'{r.get("rack")}:{r.get("games")}:{r.get("bb")}:{r.get("rb")}:{net_i}')
+            parts.append(f'{r.get("rack")}:{r.get("machine")}:{r.get("games")}:{r.get("bb")}:{r.get("rb")}:{net_i}'
+                         f':{daily_learning_blind.outcome(r)}')
         return hashlib.sha256(';'.join(parts).encode('utf-8')).hexdigest()[:16]
 
     @classmethod
@@ -1631,11 +1592,12 @@ class EventLearningContext:
 
     def __init__(self, *, stage1: Stage1EventTrendLearner, stage2: Stage2RuleWeightLearner,
                  stage3_by_store_target: dict[tuple[str, str], dict[str, Any]],
-                 ref_day: str):
+                 ref_day: str, fixable: set[tuple[str, str]] | None = None):
         self.stage1 = stage1
         self.stage2 = stage2
         self.stage3_by_store_target = stage3_by_store_target
         self.ref_day = ref_day
+        self.fixable = fixable or set()   # 予測を固定してよい（店, 対象日）
 
 
 def _load_extended_rows(data_dir: Path, first_day: str, ref_day: str, *,
@@ -1704,36 +1666,61 @@ def _load_extended_rows(data_dir: Path, first_day: str, ref_day: str, *,
         finally:
             db.close()
 
-    # 任意：アナスロ長期分析JSON（幸町・P-STATIONの過去ノーマル履歴、読み取り専用・成熟済み過去日のみ）
     if include_archive:
-        try:
-            import daily_learning_archive
-            archive_last = shift_day(ref_day, -MATURITY_LAG)
-            if first_day <= archive_last:
-                for st in ('saiwaichou', PSTATION_STORE):
-                    if not any(s == st for s, _ in rows_by_sd.keys()):
-                        continue
-                    extra = daily_learning_archive.load(st, first_day, archive_last)
-                    if not extra:
-                        continue
-                    valid_keys = {
-                        (d, int(r['rack']))
-                        for (s, d), rs in rows_by_sd.items()
-                        if s == st
-                        for r in rs
-                        if isinstance(r.get('rack'), int) and not isinstance(r.get('rack'), bool)
-                        and daily_learning_blind._is_valid_row(r)
-                    }
-                    for r in extra:
-                        d = r.get('day') or ''
-                        rk = r.get('rack')
-                        if isinstance(rk, int) and (d, rk) not in valid_keys:
-                            rows_by_sd[(st, d)].append(r)
-                            valid_keys.add((d, rk))
-        except Exception:  # noqa: BLE001 - 分析JSONが無い環境でも原本DBのみで続行
-            pass
-
+        _add_archive_rows(rows_by_sd, first_day, ref_day)
     return rows_by_sd
+
+
+def _add_archive_rows(rows_by_sd: dict[tuple[str, str], list[dict]], first_day: str, ref_day: str) -> None:
+    # 任意：アナスロ長期分析JSON（幸町・P-STATIONの過去ノーマル履歴、読み取り専用・成熟済み過去日のみ）
+    try:
+        import daily_learning_archive
+        archive_last = shift_day(ref_day, -MATURITY_LAG)
+        if first_day <= archive_last:
+            for st in ('saiwaichou', PSTATION_STORE):
+                if not any(s == st for s, _ in rows_by_sd.keys()):
+                    continue
+                extra = daily_learning_archive.load(st, first_day, archive_last)
+                if not extra:
+                    continue
+                valid_keys = {
+                    (d, int(r['rack']))
+                    for (s, d), rs in rows_by_sd.items()
+                    if s == st
+                    for r in rs
+                    if isinstance(r.get('rack'), int) and not isinstance(r.get('rack'), bool)
+                    and daily_learning_blind._is_valid_row(r)
+                }
+                for r in extra:
+                    d = r.get('day') or ''
+                    rk = r.get('rack')
+                    if isinstance(rk, int) and (d, rk) not in valid_keys:
+                        rows_by_sd[(st, d)].append(r)
+                        valid_keys.add((d, rk))
+    except Exception:  # noqa: BLE001 - 分析JSONが無い環境でも原本DBのみで続行
+        pass
+
+
+def fixable_targets(data_dir: Path, rows, targets, stores, now_iso: str) -> set[tuple[str, str]]:
+    """答え合わせ用の予測を固定してよい（店, 対象日）（2026-12-23）。
+
+    - 対象日は、いま日次学習が予測する日（23:30から翌日）だけ。その次の日はまだ固定しない。
+    - 対象日の前日分がそろった店だけ。判定は日次学習と同じ ready()（直近7日の中央値の9割以上・使える台がある）。
+    以前は最初に計算した時点で無条件に固定し、前日分が無い・取り込み途中のデータの予測が残った。
+    """
+    from daily_learning import prediction_target
+    target = prediction_target(datetime.fromisoformat(now_iso))
+    if target not in targets:
+        return set()
+    return {(st, target) for st in stores if day_complete(data_dir, rows, st, shift_day(target, -1))}
+
+
+def day_complete(data_dir: Path, rows, store: str, day: str) -> bool:
+    """その店のその日の分がそろったか（日次学習の ready() と同じ数え方。成績は見ない）。"""
+    from daily_learning_runtime import ready, skipped_low_racks
+    target, first = shift_day(day, 1), shift_day(day, -7)
+    window = [r for r in rows if r.get('store') == store and first <= str(r.get('day') or '') <= day]
+    return not ready(window, target, (store,), skipped_low_racks(data_dir, target))
 
 
 def build_learning_context(rows_by_store_day: dict[tuple[str, str], list[dict]],
@@ -1782,22 +1769,40 @@ def build_learning_context(rows_by_store_day: dict[tuple[str, str], list[dict]],
 def update_and_prepare(data_dir: Path, events: dict[tuple[str, str], dict],
                        target_days: list[str], ref_day: str, now_iso: str,
                        *, active_stores: tuple[str, ...] = STORES,
-                       include_archive: bool = True) -> tuple[EventLearningContext, EventLearningStore]:
-    """成熟済み結果の答え合わせ＋段階1〜3の学習更新をまとめて実行する。"""
+                       include_archive: bool = True,
+                       source_rows: list[dict] | None = None) -> tuple[EventLearningContext, EventLearningStore]:
+    """成熟済み結果の答え合わせ＋段階1〜3の学習更新をまとめて実行する。
+
+    source_rows：候補を作る側が先に読んだ原本の行。ルールの予測はこの行から作るので、こちらでも前日分がそろって
+    いるときだけ固定する（2回の読み込みの間に取り込みが進むことがあるため）。
+    """
     first_day = shift_day(ref_day, -LEARNING_LOOKBACK_DAYS)
     active_set = set(active_stores)
-    all_rows_by_sd = _load_extended_rows(data_dir, first_day, ref_day, include_archive=include_archive)
+    all_rows_by_sd = _load_extended_rows(data_dir, first_day, ref_day, include_archive=False)
+    # そろったかは、分析JSONで補う前の原本の行で数える（日次学習と同じ数え方）。
+    raw_by_sd = {key: list(rs) for key, rs in all_rows_by_sd.items()}
+    fixable = fixable_targets(data_dir, [r for rs in raw_by_sd.values() for r in rs], target_days, active_stores, now_iso)
+
+    @lru_cache(maxsize=None)
+    def complete(st: str, day: str) -> bool:
+        return day_complete(data_dir, [r for n in range(8) for r in raw_by_sd.get((st, shift_day(day, -n)), ())], st, day)
+
+    if source_rows is not None:
+        fixable &= fixable_targets(data_dir, source_rows, target_days, active_stores, now_iso)
+    if include_archive:
+        _add_archive_rows(all_rows_by_sd, first_day, ref_day)
     # 取り込み中として除外された店舗は、採点・段階1集計・段階3学習のいずれにも途中の行を混ぜない（2026-12-13 点検⑤）。
     rows_by_sd = {(st, d): rs for (st, d), rs in all_rows_by_sd.items() if st in active_set}
     store = EventLearningStore(Path(data_dir) / STATE_DIR / STATE_DB)
     try:
-        store.record_mature_outcomes(rows_by_sd, ref_day, now_iso, active_stores=active_stores)
+        store.record_mature_outcomes(rows_by_sd, ref_day, now_iso, active_stores=active_stores, complete=complete)
         ctx = build_learning_context(rows_by_sd, events, target_days, ref_day,
                                      state_store=store, stores=active_stores)
+        ctx.fixable = fixable
         # 段階3のシャドー予測を初回固定記録（上書き不可）。
         # 当日入力・時刻不明のイベント名だけを根拠とする日は固定せず、暦で成立する日もイベント名を除いた予測を固定する。
         for (st, target), res in ctx.stage3_by_store_target.items():
-            if st not in active_stores:
+            if (st, target) not in fixable:
                 continue
             shadow_ev_top = res.get('shadow_event_top')
             shadow_bs_top = res.get('shadow_baseline_top')
