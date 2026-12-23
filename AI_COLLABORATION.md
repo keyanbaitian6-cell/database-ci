@@ -1521,3 +1521,4 @@
 
 - PCの全試験・全体ゲートは流していない（変えたのは、どちらでも流れないこの確認用プログラムだけ）。公開・APK・Googleスクリプトは関係しない。
 - 取り込み窓を閉じるときの動きや、閉じたあとの書き出しを変えたら、この確認も手で流す。
+- **CI：`8568170` で成功**（pc の Ubuntu・Windows、full の3つ。https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51291248087 ）。
