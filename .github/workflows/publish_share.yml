@@ -10,11 +10,11 @@ on:
       source_ref:
         description: '公開するブランチ名またはコミット'
         required: true
-        default: 'cloud/20261127-share-calendar-readability'
+        default: 'main'
       commit_summary:
         description: '公開コミットの要約'
         required: true
-        default: 'Improve share calendar readability and add 7d trend, quick search, 3-store compare'
+        default: 'Publish share calendar'
 
 permissions:
   contents: read

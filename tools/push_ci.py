@@ -15,6 +15,8 @@
   コード（.md 以外）を送らない。.md だけなら CI が動かないので送ってよい。
 - 送信直前にも両mainと日本時間を確認し、履歴や期間が変わっていれば停止する。
   2つのGitHubを同時にロックする仕組みではないため、別AI・別環境との同時pushは避ける。
+- 正本に、送るコミットへ取り込まれていない cloud/* ブランチがあれば知らせる（止めない。2026-12-23。12/21の
+  クラウドの直しが取り込まれないまま、12/22に main から公開して消えた）。
 """
 from __future__ import annotations
 
@@ -80,6 +82,21 @@ def is_ancestor(older: str, newer: str) -> bool:
     return subprocess.run(['git', 'merge-base', '--is-ancestor', older, newer]).returncode == 0
 
 
+def unmerged_cloud_branches(commit: str) -> list[str]:
+    """正本の cloud/* のうち、送るコミットに含まれないもの。照会できなければ空（知らせるだけなので止めない）。"""
+    result = subprocess.run(['git', 'ls-remote', CANONICAL, 'refs/heads/cloud/*'],
+                            capture_output=True, text=True, encoding='utf-8')
+    if result.returncode:
+        return []
+    names = []
+    for line in result.stdout.splitlines():
+        tip, ref = line.split('\t', 1)
+        inside = subprocess.run(['git', 'merge-base', '--is-ancestor', tip, commit], capture_output=True)
+        if inside.returncode:   # 1＝含まれない、128＝手元に無い
+            names.append(f'{ref.removeprefix("refs/heads/")}（{tip[:7]}）')
+    return names
+
+
 def main(argv=None, now=None, clock=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         # AIのシェル（パイプ）にはUTF-8で出す。Windowsのcmdの画面ではそのまま。どちらでも文字で止まらない。
@@ -111,6 +128,11 @@ def main(argv=None, now=None, clock=None) -> int:
                   'その main を取得して手元の main に合わせて（merge）から、もう一度送ってください。'
                   'force push はしません。', file=sys.stderr)
             return 1
+
+    waiting = unmerged_cloud_branches(commit)
+    if waiting:
+        print('お知らせ：正本に、まだ取り込んでいないクラウドのブランチがあります：' + '、'.join(waiting) +
+              '。公開済みの直しが入っていないか確かめてください。')
 
     current = heads[target]
     if current == commit:

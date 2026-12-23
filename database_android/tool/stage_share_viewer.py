@@ -126,6 +126,7 @@ def service_worker(text, version, shell):
 
 def main(target):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from published_source import require_published_source
     from stage_viewer import record_probes
 
     target = Path(target)
@@ -138,6 +139,7 @@ def main(target):
         if any(p.encode() in data for p in probes):
             sys.exit(f'{name} に記録らしい文字列があります。公開しません。')
     service_worker(files['sw.js'].decode('utf-8'), 'check', [])   # 消す前に、置き換えが当たるかを確かめる
+    require_published_source(target)   # 中身を入れ替える前に
     target.mkdir(parents=True, exist_ok=True)
     for entry in target.iterdir():
         if entry.name == '.git':

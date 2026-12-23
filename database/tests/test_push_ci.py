@@ -74,6 +74,18 @@ class PushTests(unittest.TestCase):
         with patch('sys.stdout'), patch('sys.stderr'):
             return push_ci.main([], now=now)
 
+    def test_an_unmerged_cloud_branch_is_reported_without_stopping_the_push(self):
+        git(self.work, 'switch', '-q', '-c', 'cloud/20261221-x')
+        self.commit('cloud.py', 'fix')
+        git(self.work, 'push', '-q', str(self.canonical), 'HEAD:refs/heads/cloud/20261221-x')
+        git(self.work, 'switch', '-q', 'main')
+        head = self.commit('app.py', 'B')
+        self.assertEqual([name.split('（')[0] for name in push_ci.unmerged_cloud_branches(head)], ['cloud/20261221-x'])
+        self.assertEqual(self.run_push(utc(2026, 12, 23, 3, 0)), 0)
+        self.assertEqual(self.main_of(self.copy), head)
+        git(self.work, 'merge', '-q', '--no-edit', 'cloud/20261221-x')
+        self.assertEqual(push_ci.unmerged_cloud_branches('HEAD'), [])
+
     def test_first_push_of_november_brings_the_second_half_commits_to_the_canonical_repository(self):
         late = self.commit('app.py', 'B')  # 10月後半の作業
         self.assertEqual(self.run_push(utc(2026, 10, 26, 3, 0)), 0)

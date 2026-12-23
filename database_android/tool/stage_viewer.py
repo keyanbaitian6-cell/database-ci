@@ -17,6 +17,9 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from published_source import require_published_source  # noqa: E402
+
 HERE = Path(__file__).resolve().parents[1]
 BUILD = HERE / 'build' / 'web'
 SEED = HERE / 'assets' / 'database_seed.json'
@@ -68,6 +71,7 @@ def pscube_shared_imports():
 def stage_pscube(target):
     """Add P's CUBE's input bridge for the shared Flutter viewer."""
     target = Path(target)
+    require_published_source(target)
     dest = target / 'pscube'
     existing = {p.name for p in PSCUBE.iterdir() if p.is_file()}
     if existing != PSCUBE_FILES:
@@ -102,6 +106,7 @@ def main(target):
     target = Path(target)
     if not (BUILD / 'index.html').exists():
         sys.exit('build/web がありません。先に flutter build web を実行してください。')
+    require_published_source(target)   # 中身を入れ替える前に
     target.mkdir(parents=True, exist_ok=True)
     for entry in target.iterdir():
         if entry.name == '.git':

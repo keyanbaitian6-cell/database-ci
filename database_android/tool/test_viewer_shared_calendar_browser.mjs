@@ -6,6 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {enterEventName} from './browser_event_input.mjs';
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = process.env.VIEWER_WEB_ROOT || fileURLToPath(new URL('../build/web/', import.meta.url));
 const prefix = '/database-viewer/';
@@ -111,30 +112,9 @@ async function clickLabel(pattern){
 async function clickDay(day){
   await clickLabel(new RegExp(`^${day}(?:\\s|$)`));
 }
-async function enterName(name){
-  const box=page.getByRole('textbox',{name:/イベント名（自由記入）/});
-  await box.waitFor();await box.click();
-  // 入力欄に入力の焦点が移ってから打つ（早すぎると最初の文字が落ちる。例：「末尾イベ」→「尾イベ」）。
-  for(let i=0;i<40&&!(await page.evaluate(()=>['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)));i++)await page.waitForTimeout(50);
-  // それでも最初の文字が落ちることがある（2026-10-11、「半列」→「列」）。入力欄の中身が違えば消して打ち直す（3回まで）。
-  for(let attempt=0;attempt<3;attempt++){
-    await page.keyboard.type(name);
-    for(let i=0;i<40&&(await box.inputValue().catch(()=>name))!==name;i++)await page.waitForTimeout(50);
-    if((await box.inputValue().catch(()=>name))===name)break;
-    await box.click();await page.keyboard.press('Control+A');await page.keyboard.press('Backspace');
-    await page.waitForTimeout(200);
-  }
-  // CIの負荷で3回とも打った文字が入らず、保存が押せないまま落ちた（2026-10下旬・2026-12-17 CI run 49842694757）。
-  // それでも違えば入力欄に直接入れる（Flutterは入力欄の input を受け取る）。中身がそろったことを確かめてから押す。
-  if((await box.inputValue().catch(()=>''))!==name){
-    await box.fill(name);
-    for(let i=0;i<40&&(await box.inputValue().catch(()=>''))!==name;i++)await page.waitForTimeout(50);
-  }
-  assert.equal(await box.inputValue(),name,'イベント名が入力欄に入った');
-  const save=page.getByRole('button',{name:'保存',exact:true});
-  for(let i=0;i<50&&await save.isDisabled();i++)await page.waitForTimeout(100);
-  await save.click();
-}
+// 入力は共通部品を使う。欄の中身と「保存」が押せることの両方を確かめてから押す（自前の処理は、欄に文字が入っても
+// 保存が押せないまま CI で3回時間切れになった。2026-12-17 49842694757・12-22 51082150077・12-23 51243664898）。
+const enterName=name=>enterEventName(page,name);
 
 try {
   await page.goto(origin+'/setup');
