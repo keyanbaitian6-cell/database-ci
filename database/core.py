@@ -1654,7 +1654,7 @@ def backup_from_snapshot(db_path, data_dir, *, notices=None, bulk_window_id=None
 def _backup_from_snapshot(db_path, data_dir, notices, reason):
     """取り込み窓を閉じたあと・一括取り込みの終わりの書き出し。この依頼のもとは窓の保存（本体DB）だけなので、
     同じ内容をもう書き出してあれば省く（2026-12-05、backup_status の「書き出し済みの内容」）。
-    PC本体の画面からの書き出し（output_worker）は省かない（手動の更新・本体DB以外のファイルの変更があるため）。"""
+    PC本体の画面からの書き出し（output_worker）は、PCアプリを閉じるときだけ同じ条件で省く（手動の更新は必ず書く）。"""
     from contextlib import ExitStack, closing
     from backup_status import request_mark
 
@@ -2193,7 +2193,8 @@ def restore_backup(store, path):
 def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=True, full=True, metrics=None,
                 skip_unchanged=False):
     """``skip_unchanged``：写し（snapshot_store の digest 付き）が、共有フォルダの今の中身を書いた出力の写しと
-    同じで、日付・同期フォルダも同じなら書かない（取り込み窓の書き出しだけが使う。backup_status.unchanged_since）。"""
+    同じで、日付・同期フォルダも同じなら書かない（取り込み窓の書き出しと、PCアプリを閉じるときが使う。
+    backup_status.unchanged_since）。前回の書き出しが失敗と記録されているとき、共有フォルダのファイルが欠けているときは書く。"""
     from backup_status import BackupStatus, begin_publish, finish_publish, output_turn, unchanged_since
     metrics = OutputMetrics() if metrics is None else metrics
     status = BackupStatus(data_dir, 'meruhen', load_settings(data_dir).get('sync_dir'))
@@ -2218,7 +2219,8 @@ def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=Tr
             if skip_unchanged and not import_shared and digest:
                 folder = resolve_sync_dir(data_dir)
                 if folder and unchanged_since(data_dir, 'meruhen', digest=digest, day=today.isoformat(),
-                                              folder=str(folder), shared=publish_shared, full=publish_full):
+                                              folder=str(folder), shared=publish_shared, full=publish_full) \
+                        and _published_files_exist(data_dir, folder, today):
                     metrics.results['meruhen'] = 'unchanged'
                     metrics.full_backup_completed = publish_full
                     return Path(folder) / AUTO_BACKUP_NAME
@@ -2254,6 +2256,16 @@ def auto_backup(store, data_dir, *, strict=False, notices=None, import_shared=Tr
     if not saved and notices is not None:
         notices.append('書き出し結果の記録を保存できませんでした。共有フォルダのファイルを確認してください。')
     return result
+
+
+def _published_files_exist(data_dir, folder, today):
+    """省いてよいか：前回の書き出しが成功と記録され、書いたはずのファイルが全部あるか（2026-12-23）。"""
+    from backup_status import read_status
+    from event_history_data import FILE_NAME
+    names = (AUTO_BACKUP_NAME, RECENT_BACKUP_NAME, VIEWER_FILE_NAME, *VIEWER_STORE_FILE_NAMES.values(), FILE_NAME)
+    return (read_status(data_dir, 'meruhen').get('state') == 'success'
+            and all((Path(folder) / name).is_file() for name in names)
+            and any(day == today for day, _path in list_snapshots(data_dir)))
 
 
 def _note_published(data_dir, action, **options):

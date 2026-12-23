@@ -901,7 +901,7 @@ class TestEventCandidatesUnification20261205(unittest.TestCase):
             # 全欠測の3台機種は site777-absent.json の名前で設置3台に入り、架空差枚（+0枚等）は作らない
             self.assertIn('L全欠測3台', groups3)
             self.assertEqual(groups3['L全欠測3台']['racks'], [1501, 1502, 1503])
-            self.assertIn('直近3日合計 差枚不明', groups3['L全欠測3台']['detail'])
+            self.assertIn('同じ台番号の3日合計 差枚不明', groups3['L全欠測3台']['detail'])
             # 対応不明コード（99999）は設置3台へ誤出力しない
             self.assertFalse(any(g['racks'] == [1401, 1402, 1403] for g in sec3['groups']))
 

@@ -585,9 +585,11 @@ def _main_window():
         elif output_worker.thread is not None and output_worker.thread.is_alive():
             output_poll[0] = root.after(50, poll_outputs)
 
-    def schedule_outputs(*, reason, history=False, backup=False, pscube=False, done=None, full=False):
+    def schedule_outputs(*, reason, history=False, backup=False, pscube=False, done=None, full=False,
+                         skip_unchanged=False):
         nonlocal meruhen_backup_on_close
-        output_worker.request(history=history, backup=backup, pscube=pscube, done=done, full=full, reason=reason)
+        output_worker.request(history=history, backup=backup, pscube=pscube, done=done, full=full, reason=reason,
+                              skip_unchanged=skip_unchanged)
         meruhen_backup_on_close |= backup
         if output_poll[0] is None:
             output_poll[0] = root.after(50, poll_outputs)
@@ -2982,7 +2984,9 @@ def _main_window():
         if rainbow_pending[0]:
             flush_rainbow()
         if meruhen_backup_on_close and (DATA_DIR / 'database.sqlite3').is_file():
-            schedule_outputs(reason='PCアプリを閉じるとき', backup=True, full=True)
+            # 前回の書き出しから本体DBが変わっていなければ、書かずに閉じる（2026-12-23 利用者の決定。
+            # それまでは変わっていなくても毎回14〜124秒かけて全部書いていた）。
+            schedule_outputs(reason='PCアプリを閉じるとき', backup=True, full=True, skip_unchanged=True)
         closing[0] = True
         try:
             from daily_learning_runtime import trace

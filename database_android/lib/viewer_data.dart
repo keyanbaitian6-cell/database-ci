@@ -797,7 +797,18 @@ class ViewerData {
 
     final freshRecords = fresh['records'] as List;
     final freshDays = [for (final item in freshRecords) ?dayOf(item)];
-    if (freshDays.isEmpty) return (document: fresh, note: null);
+    if (freshDays.isEmpty) {
+      // 届いた内容に台が1件も無いとき、そのまま使うと端末に覚えていた台が全部消える（2026-12-23 点検の指摘20）。
+      // 端末に台があれば端末の内容を残す（イベント・🌈・取得状況は [_mergeDecoded] が届いた分も合わせる）。
+      // 日別読み込みの外枠は記録を持たないので、ここには当たらない（日別キャッシュが全日を持つ）。
+      if ((old['records'] as List).any((item) => dayOf(item) != null)) {
+        return (
+          document: old,
+          note: 'Googleドライブから届いた台が0件だったので、前の内容を表示しています。',
+        );
+      }
+      return (document: fresh, note: null);
+    }
     final first = freshDays.reduce((a, b) => a.compareTo(b) <= 0 ? a : b);
     final completeDays = fresh['history_days'] is List
         ? (fresh['history_days'] as List).whereType<String>().toSet()

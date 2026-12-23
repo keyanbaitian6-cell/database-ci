@@ -210,8 +210,8 @@ class UnchangedSnapshotTests(CoalesceCase):
         self.assertEqual({item['rack'] for item in records_in(self.sync / AUTO_BACKUP_NAME)}, {537, 538})
         self.assertIn('backup.published', (self.data / 'errors.log').read_text(encoding='utf-8'))
 
-    def test_the_pc_app_output_never_skips(self):
-        # PC本体の画面からの書き出し（手動の更新・本体DB以外のファイルの変更を含む）は、同じ内容でも書く。
+    def test_a_manual_pc_app_output_never_skips(self):
+        # PC本体の画面からの書き出し（手動の更新など）は、同じ内容でも書く。
         from output_worker import refresh_outputs
         backup_from_snapshot(self.db_path, self.data)
         before = self.shared_files()
@@ -220,10 +220,69 @@ class UnchangedSnapshotTests(CoalesceCase):
         after = self.shared_files()
         self.assertNotEqual(after[self.sync / AUTO_BACKUP_NAME][1], before[self.sync / AUTO_BACKUP_NAME][1])
         self.assertEqual(self.runs()[-1]['results'], {'meruhen': 'success'})
-        # PC本体の出力は写しの digest を残さない（窓の書き出しは、その後は省かずに書く）。
-        self.assertIsNone(self.published()['shared']['digest'])
+        # PC本体の全期間の出力も写しの digest を残す（2026-12-23）。変化が無ければ、その後の窓の書き出しは省く。
+        self.assertTrue(self.published()['shared']['digest'])
         backup_from_snapshot(self.db_path, self.data)
+        self.assertEqual(self.runs()[-1]['results'], {'meruhen': 'unchanged'})
+
+
+class CloseAppTests(CoalesceCase):
+    """PCアプリを閉じるとき、前回の書き出しから変わっていなければ書かない（2026-12-23 利用者の決定）。"""
+
+    def close_app(self):
+        from output_worker import refresh_outputs
+        before = self.shared_files()
+        refresh_outputs(self.db_path, self.data, self.root / 'reports', backup=True, skip_unchanged=True,
+                        reasons=('PCアプリを閉じるとき',))
+        return before, self.shared_files(), self.runs()[-1]['results']['meruhen']
+
+    def test_nothing_new_after_a_window_output_writes_nothing(self):
+        backup_from_snapshot(self.db_path, self.data)
+        before, after, result = self.close_app()
+        self.assertEqual(result, 'unchanged')
+        self.assertEqual(after, before)
+
+    def test_closing_twice_writes_only_the_first_time(self):
+        backup_from_snapshot(self.db_path, self.data)
+        self.save(538)
+        self.assertEqual(self.close_app()[2], 'success')
+        before, after, result = self.close_app()
+        self.assertEqual(result, 'unchanged')
+        self.assertEqual(after, before)
+
+    def test_one_new_rack_is_written(self):
+        backup_from_snapshot(self.db_path, self.data)
+        self.save(538)
+        self.assertEqual(self.close_app()[2], 'success')
+        self.assertEqual({item['rack'] for item in records_in(self.sync / AUTO_BACKUP_NAME)}, {537, 538})
+
+    def test_an_event_change_is_written(self):
+        backup_from_snapshot(self.db_path, self.data)
+        with closing(Store(self.db_path)) as store:
+            store.set_date_event('saiwaichou', DAY, '試験のイベント')
+        self.assertEqual(self.close_app()[2], 'success')
+        self.assertIn('試験のイベント', (self.sync / AUTO_BACKUP_NAME).read_text(encoding='utf-8'))
+
+    def test_a_light_output_is_followed_by_a_full_write(self):
+        from output_worker import refresh_outputs
+        backup_from_snapshot(self.db_path, self.data)
+        self.save(538)
+        refresh_outputs(self.db_path, self.data, self.root / 'reports', backup=True, full=False, reasons=('🌈',))
+        self.assertEqual(self.close_app()[2], 'success')
+        self.assertEqual({item['rack'] for item in records_in(self.sync / AUTO_BACKUP_NAME)}, {537, 538})
+
+    def test_a_missing_shared_file_is_written_again(self):
+        backup_from_snapshot(self.db_path, self.data)
+        (self.sync / VIEWER_FILE_NAME).unlink()
+        from output_worker import refresh_outputs
+        refresh_outputs(self.db_path, self.data, self.root / 'reports', backup=True, skip_unchanged=True)
         self.assertEqual(self.runs()[-1]['results'], {'meruhen': 'success'})
+        self.assertTrue((self.sync / VIEWER_FILE_NAME).is_file())
+
+    def test_a_recorded_failure_is_written_again(self):
+        backup_from_snapshot(self.db_path, self.data)
+        backup_status.BackupStatus(self.data, 'meruhen', str(self.sync)).finish('failed', '準備の失敗')
+        self.assertEqual(self.close_app()[2], 'success')
 
 
 class CoveredRequestTests(CoalesceCase):

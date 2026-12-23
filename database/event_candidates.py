@@ -816,7 +816,8 @@ def _build_pstation_entry(target: str, input_day: str, event_name: str,
                 g_tags.append(f'候補{any_cnt}台')
             if is_pscube_physical_adjacent(rks_sorted[0], rks_sorted[1]) and is_pscube_physical_adjacent(rks_sorted[1], rks_sorted[2]):
                 g_tags.append('3連番')
-            detail = f'直近3日合計 {_signed_medals(sum3)}'
+            # 台番号で追うので、入れ替えの直後は前の機種の成績も入る（計算はそのまま、文で分かるようにする。2026-12-23 利用者の決定）。
+            detail = f'同じ台番号の3日合計 {_signed_medals(sum3)}'
             if any_cnt:
                 detail += f'・日次候補 {any_cnt}/3台'
             sort_key = (-sel_cnt, -any_cnt, sum3 if sum3 is not None else 0, rks_sorted[0])

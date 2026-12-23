@@ -192,6 +192,27 @@ class OutputWorkerTests(unittest.TestCase):
         self.assertTrue(combined.value.get('full', True))
         self.assertEqual(combined.value['reasons'], ('🌈', 'PCアプリを閉じるとき'))
 
+    def test_close_may_skip_only_when_no_other_output_is_waiting(self):
+        # 閉じるときの「変わっていなければ省く」は、手動の更新などとまとまったら効かせない（2026-12-23）。
+        for others, expected in ((0, True), (1, False)):
+            entered, release = threading.Event(), threading.Event()
+
+            def run(entered=entered, release=release, **options):
+                if options.get('history'):
+                    entered.set(); release.wait(3)
+                return options
+
+            worker = OutputWorker(run)
+            self.addCleanup(worker.finish); self.addCleanup(release.set)
+            worker.request(history=True)
+            self.assertTrue(entered.wait(1))
+            for _ in range(others):
+                worker.request(backup=True, full=True, reason='手動')
+            worker.request(backup=True, full=True, reason='PCアプリを閉じるとき', skip_unchanged=True)
+            worker.finish(); release.set()
+            combined = self.wait_results(worker, 2)[1]
+            self.assertEqual(combined.value.get('skip_unchanged', False), expected)
+
     def test_close_drains_pending_work_without_discarding_callbacks(self):
         done = lambda result: None
         worker = OutputWorker(lambda **flags: flags)

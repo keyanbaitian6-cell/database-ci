@@ -22,6 +22,59 @@ Map<String, dynamic> raw(
 ).copyWith(rack: rack, machine: machine, games: games).toJson();
 
 void main() {
+  // 2026-12-23 点検の指摘20：Driveから台が0件の内容が届くと、端末に覚えていた台が全部消えていた。
+  group('Driveから届いた台が0件', () {
+    String text(String at, List<Object?> records, [Map<String, Object?>? more]) =>
+        jsonEncode({
+          'header': {'exported_at': at},
+          'records': records,
+          ...?more,
+        });
+    const before = '2026-12-21T00:00:00+09:00';
+    const after = '2026-12-22T00:00:00+09:00';
+
+    for (final (name, more) in <(String, Map<String, Object?>)>[
+      ('一覧だけ', {}),
+      ('日の一覧も空', {'history_days': <String>[]}),
+      ('日の一覧はある', {
+        'history_days': ['2026-09-25'],
+      }),
+    ]) {
+      test('端末の台を残して知らせる：$name', () {
+        final stored = text(before, [raw(1), raw(2)]);
+        final merged = ViewerData.prepareMerge(stored, text(after, [], more));
+        expect(merged.data.records.length, 2);
+        expect(merged.text, stored);
+        expect(merged.note, contains('0件だった'));
+      });
+    }
+
+    test('0件の内容に付いてきたイベントは入る', () {
+      final merged = ViewerData.prepareMerge(
+        text(before, [raw(1)]),
+        text(after, [], {
+          'date_events': [
+            {
+              'store': 'saiwaichou',
+              'day': '2026-12-22',
+              'name': '取材',
+              'updated_at': '2026-12-22T00:00:00+09:00',
+            },
+          ],
+        }),
+      );
+      expect(merged.data.records.length, 1);
+      expect(merged.text, contains('取材'));
+    });
+
+    test('端末にも台が無ければ、届いた内容を使う', () {
+      final incoming = text(after, []);
+      final merged = ViewerData.prepareMerge(text(before, []), incoming);
+      expect(merged.text, incoming);
+      expect(merged.note, isNull);
+    });
+  });
+
   test('表示採点は同じ版で再利用し、訂正後の版で作り直す', () {
     final data = ViewerData.parse(
       jsonEncode({

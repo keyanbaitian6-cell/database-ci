@@ -6,22 +6,28 @@ from output_log import record_output
 
 
 def refresh_outputs(database_path, data_dir, reports_dir, *, history=False, backup=False, pscube=False, cancelled=None,
-                    full=True, reasons=()):
+                    full=True, reasons=(), skip_unchanged=False):
     """共有編集を本体DBへ取り込み、隔離したSQLiteの写しから出力する。
 
     ``cancelled`` (PC版を閉じている途中なら true) stops the local history page;
-    the requested backup and viewer files are still written."""
+    the requested backup and viewer files are still written.
+
+    ``skip_unchanged``（PCアプリを閉じるときだけ。2026-12-23 利用者の決定）：本体DBが前回の書き出しから
+    変わっていなければ書かない（core.auto_backup）。手動の更新など、ほかの依頼では必ず書く。"""
     with record_output(data_dir, reasons or ('PCアプリの出力',)) as metrics:
-        return _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscube, cancelled, full, metrics)
+        return _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscube, cancelled, full, metrics,
+                                skip_unchanged)
 
 
-def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscube, cancelled, full, metrics):
+def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscube, cancelled, full, metrics,
+                     skip_unchanged=False):
     import sqlite3
     import tempfile
     from contextlib import closing, contextmanager
     from pathlib import Path
     from time import perf_counter
-    from core import HistoryReportCancelled, Store, auto_backup, sync_shared_history, history_report
+    from core import (HistoryReportCancelled, Store, auto_backup, file_sha256, sync_shared_history,
+                      history_report)
 
     @contextmanager
     def snapshot_store(path, factory, source_name):
@@ -37,8 +43,12 @@ def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscu
                         with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as destination:
                             source.backup(destination)
                     written(snapshot)
+                    # 写しを開く前のファイルの指紋。次の書き出しが、中身が変わったかをこれで見分ける（全期間のときだけ）。
+                    digest = file_sha256(snapshot) if source_name == 'meruhen' and backup and full else None
                     store = factory(snapshot, recording=False)
                 store.output_ticket = ticket
+                if digest:
+                    store.output_digest = digest
             except Exception as error:
                 if source_name == 'pscube':
                     from backup_status import BackupStatus
@@ -90,7 +100,8 @@ def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscu
                 result['history'] = run('history', build_history)
             if backup:
                 value = run('backup', lambda: auto_backup(store, data_dir, strict=True, notices=notices,
-                                                         import_shared=False, full=full, metrics=metrics))
+                                                         import_shared=False, full=full, metrics=metrics,
+                                                         skip_unchanged=skip_unchanged))
                 if value is None and not errors:
                     notices.append('同期フォルダ未設定：PC内のバックアップのみ更新しました。' if full else
                                    '同期フォルダ未設定：共有用ファイルを更新できませんでした。')
@@ -131,7 +142,8 @@ class OutputWorker:
         self.thread = None
         self.closing = False
 
-    def request(self, *, history=False, backup=False, pscube=False, done=None, full=True, reason=None):
+    def request(self, *, history=False, backup=False, pscube=False, done=None, full=True, reason=None,
+                skip_unchanged=False):
         with self.condition:
             if self.closing:
                 raise RuntimeError('Output worker is closing')
@@ -139,6 +151,12 @@ class OutputWorker:
             if backup:
                 # 軽量出力と全期間出力が同じ回にまとまるなら、全期間の要求を優先する。
                 self.pending['full'] = full or (self.pending.get('backup', False) and self.pending.get('full', True))
+                # 省いてよいのは、まとまった依頼のすべてが「変わっていなければ省く」のときだけ。
+                skip = skip_unchanged and (self.pending.get('skip_unchanged', False)
+                                           if self.pending.get('backup') else True)
+                self.pending.pop('skip_unchanged', None)
+                if skip:
+                    self.pending['skip_unchanged'] = True
             self.pending['backup'] = self.pending.get('backup', False) or backup
             if pscube:
                 self.pending['pscube'] = True
