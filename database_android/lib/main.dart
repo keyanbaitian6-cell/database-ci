@@ -1657,8 +1657,9 @@ class _ResultsPageState extends State<ResultsPage> {
         count: count(store: store),
       ),
       (
-        label: '両店舗のこの日すべて',
-        detail: day,
+        // ベガス名掛丁も含めて、登録している店のその日の記録をすべて消す（2026-12-23 表記を「両店舗」から直した）。
+        label: '全店舗のこの日すべて',
+        detail: '$allStoresShortName　$day',
         store: null,
         machine: null,
         count: count(),

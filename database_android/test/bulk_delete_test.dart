@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:database_android/data_checks.dart';
+import 'package:database_android/list_views.dart' show allStoresShortName;
 import 'package:database_android/models.dart';
 
 SlotRecord rec(
@@ -26,6 +27,7 @@ void main() {
     rec(4, store: 'saiwaichou'),
     rec(5, store: 'saiwaichou', machine: 'テスト'),
     rec(6, day: '2026-09-21'),
+    rec(7, store: 'vegasnakakecho'),
   ];
   List<int> racks(List<SlotRecord> rows) => [for (final r in rows) r.rack];
 
@@ -52,8 +54,17 @@ void main() {
     );
   });
 
-  test('両店舗の日付ごと：その日の両店舗すべて。別日は残す', () {
-    expect(racks(recordsInGroup(records, day: '2026-09-22')), [1, 2, 3, 4, 5]);
+  test('全店舗の日付ごと：ベガス名掛丁も含むその日のすべて。別日は残す', () {
+    // 2026-12-23：ベガス名掛丁も消えるのに「両店舗」と出ていた。確認の画面に、消える店の名前をすべて出す。
+    expect(allStoresShortName, '長町南・幸町・ベガス名掛丁');
+    expect(racks(recordsInGroup(records, day: '2026-09-22')), [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+    ]);
     expect(recordsInGroup(records, day: '2026-09-01'), isEmpty);
   });
 

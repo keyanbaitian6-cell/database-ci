@@ -524,6 +524,39 @@ void main() {
     expect(page.machine, machine);
     expect(identical(page.data, data), isTrue);
   });
+  testWidgets('保存名の対応は半角カナを全角で出し、保存する値は元の名前のまま', (tester) async {
+    final base = (await tester.runAsync(loadHistoryBase))!;
+    final w = (base['weeks'] as List).last as Map;
+    const saved = 'ｺﾞｰｺﾞｰｼﾞｬｸﾞﾗｰ3';
+    Map<String, dynamic>? received;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EventHistoryPage(
+          data: ViewerData(records: [record(w['from'] as String, saved, 11)]),
+          loadBase: () => Future.value(base),
+          onSave: (incoming) async {
+            received = incoming;
+            return mergeHistoryEdits(emptyHistoryEdits(), incoming, base).edits;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final open = find.text('保存名の対応').first;
+    await tester.ensureVisible(open);
+    await tester.pumpAndSettle();
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+    await tester.pumpAndSettle();
+    expect(find.text(saved), findsNothing);
+    await tester.tap(find.text('ゴーゴージャグラー3').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('対応付ける'));
+    await tester.pumpAndSettle();
+    expect(received?['links'][0]['record_name'], saved);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('編集画面は記号選択を保存し、機種名列は横スクロールの外にある', (tester) async {
     tester.view.physicalSize = const Size(320, 860);
     tester.view.devicePixelRatio = 1;

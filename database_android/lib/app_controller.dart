@@ -1002,7 +1002,7 @@ class AppController extends ChangeNotifier {
       machine: machine,
     );
     if (targets.isEmpty) return 0;
-    final where = [day, storeNames[store] ?? '両店舗', ?machine].join(' ');
+    final where = [day, storeNames[store] ?? '全店舗', ?machine].join(' ');
     final keys = [for (final r in targets) r.key];
     // 取り消しの控えは画像込みでDBから読む（画面用の一覧には画像がない）。
     final before = await database.loadByKeys(keys);

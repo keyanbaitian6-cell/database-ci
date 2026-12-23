@@ -11,6 +11,9 @@ const storeShortNames = <String, String>{
   'vegasnakakecho': 'ベガス名掛丁',
 };
 
+/// 「全店舗」の削除などで出す、登録している店の名前（例：長町南・幸町・ベガス名掛丁）。
+final allStoresShortName = storeShortNames.values.join('・');
+
 String storeShortName(String store) =>
     storeShortNames[store] ?? storeDisplayName(store);
 

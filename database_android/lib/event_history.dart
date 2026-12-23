@@ -478,7 +478,10 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
                   isExpanded: true,
                   items: [
                     for (final n in names)
-                      DropdownMenuItem(value: n, child: Text(n, maxLines: 2)),
+                      DropdownMenuItem(
+                        value: n,
+                        child: Text(displayMachineName(n), maxLines: 2),
+                      ),
                   ],
                   onChanged: (v) => update(() => selected = v),
                 ),
@@ -618,7 +621,7 @@ class _EventHistoryPageState extends State<EventHistoryPage> {
                                   if (_editable && kIsWeb)
                                     FaceMenuButton(
                                       label:
-                                          '${days[i]} ${machine['name']}の顔文字',
+                                          '${days[i]} ${displayMachineName(machine['name'] as String)}の顔文字',
                                       display: grade.isEmpty ? '—' : grade,
                                       value: grade,
                                       options: [
