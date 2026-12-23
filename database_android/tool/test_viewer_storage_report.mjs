@@ -9,8 +9,19 @@ import {DIAG_KEY, DRIVE_HOLD_MS, CHECK_HOLD_MS, CALENDAR_HOLD_MS, driveHold, che
 function memoryStorage(initial = {}) {
   const items = new Map(Object.entries(initial));
   return {get length() { return items.size; }, key: i => [...items.keys()][i] ?? null,
-    getItem: k => items.has(k) ? items.get(k) : null, setItem: (k, v) => items.set(k, String(v))};
+    getItem: k => items.has(k) ? items.get(k) : null, setItem: (k, v) => items.set(k, String(v)), removeItem: k => items.delete(k)};
 }
+// 別のタブ（別プロセス）の localStorage は、書いた内容が少し遅れて届く。[lag] を呼ぶと、そのときの中身を見せ続け、
+// [catchUp] で追いつく。自分で書いた項目はすぐ見え、ほかのタブにもすぐ届く（あとから書いたほうが残る）。
+function laggingStorage(shared) {
+  let seen = null;
+  const copy = () => new Map(Array.from({length: shared.length}, (_, i) => [shared.key(i), shared.getItem(shared.key(i))]));
+  const view = () => seen ?? copy();
+  return {lag() { seen = copy(); }, catchUp() { seen = null; },
+    get length() { return view().size; }, key: i => [...view().keys()][i] ?? null, getItem: k => view().get(k) ?? null,
+    setItem(k, v) { seen?.set(k, String(v)); shared.setItem(k, v); }, removeItem(k) { seen?.delete(k); shared.removeItem(k); }};
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const at = text => () => new Date(text);
 
 test('読み込みの途中でページが終わったら、次に始めたときに1回数える', async () => {
@@ -427,7 +438,8 @@ test('同じ版の2つのタブ：別のタブを開いても進行中の更新�
   assert.equal(log.drive_halt, undefined);
   assert.deepEqual(log.runs, {});
   assert.equal(log.running, null);
-  await new Promise(resolve => setTimeout(resolve, 0));  // 手放しはロックの約束が片付いてから
+  assert.ok(locks.count() > 0, '終わった直後は、記録を消したことがほかのタブに届くまでロックを持ち続ける');
+  await pause(1300);
   assert.equal(locks.count(), 0, '終わった実行のロックは手放す');
 });
 
@@ -448,6 +460,44 @@ test('ロックの一覧を取ったあとに別のタブが始めた更新は�
   assert.equal(log.phases.drive?.unfinished ?? 0, 0, '始まったばかりの別タブの更新を途中に数えない');
   assert.equal(log.drive_halt, undefined, '自動更新を止めない');
   assert.deepEqual(Object.values(log.runs).map(r => `${r.page}:${r.phase}`).sort(), ['tab-A:drive', 'tab-B:open']);
+});
+
+test('別のタブに、終わる前の古い記録がまだ見えていても、終わった更新を途中に数えない（2026-12-23、CI 51203087686）', async () => {
+  const shared = memoryStorage(), locks = fakeLocks(), late = laggingStorage(shared);
+  const A = {storage: shared, page: 'tab-A', view: 'meruhen'}, B = {storage: late, page: 'tab-B', view: 'meruhen'};
+  await phaseStarted('drive', {...A, locks: locks.as('tab-A'), now: at('2026-12-15T00:00:00Z')});
+  late.lag();
+  phaseFinished('drive', {...A, now: at('2026-12-15T00:00:30Z'), settle: 40});
+  await pause(0);
+  await phaseStarted('drive', {...B, locks: locks.as('tab-B'), now: at('2026-12-15T00:00:30Z')});   // 古い記録を読み、古い一覧を書き戻す
+  late.catchUp();
+  phaseFinished('drive', {...B, now: at('2026-12-15T00:00:40Z'), settle: 40});
+  await pause(150);
+  // 両方が次の区切りを始めても、復活した記録を数えない。
+  await phaseStarted('check', {...A, locks: locks.as('tab-A'), now: at('2026-12-15T00:01:00Z')});
+  await phaseStarted('open', {...B, locks: locks.as('tab-B'), now: at('2026-12-15T00:01:01Z')});
+  const log = JSON.parse(shared.getItem(DIAG_KEY));
+  assert.equal(log.phases.drive.unfinished, 0, '終わった更新を途中に数えない');
+  assert.equal(log.drive_halt, undefined, '自動更新を止めない');
+  assert.equal(log.phases.drive.count, 2, '書き戻しで消えた「最後まで終わった」も、1回だけ数え直す');
+  assert.deepEqual(Object.values(log.runs).map(r => `${r.page}:${r.phase}`).sort(), ['tab-A:check', 'tab-B:open']);
+});
+
+test('別のタブの書き戻しで消えても、本当に途中で終わった印は残る（保険を弱めない、2026-12-23）', async () => {
+  const shared = memoryStorage(), locks = fakeLocks(), late = laggingStorage(shared);
+  await phaseStarted('drive', {storage: shared, page: 'tab-X', view: 'meruhen', locks: locks.as('tab-X'), now: at('2026-12-15T02:00:00Z')});
+  await phaseStarted('open', {storage: late, page: 'tab-C', view: 'meruhen', locks: locks.as('tab-C'), now: at('2026-12-15T02:00:01Z')});
+  locks.crash('tab-X');
+  late.lag();
+  await phaseStarted('open', {storage: shared, page: 'tab-B', view: 'meruhen', locks: locks.as('tab-B'), now: at('2026-12-15T02:05:00Z'), settle: 20});
+  assert.equal(JSON.parse(shared.getItem(DIAG_KEY)).phases.drive.unfinished, 1);
+  phaseFinished('open', {storage: late, page: 'tab-C', now: at('2026-12-15T02:05:00Z'), settle: 20});               // 印の無い古い記録を書き戻す
+  late.catchUp();
+  await pause(120);
+  const log = JSON.parse(shared.getItem(DIAG_KEY));
+  assert.equal(log.phases.drive.unfinished, 1, '途中で終わった回数は1回');
+  assert.equal(driveHold({storage: shared, now: at('2026-12-15T02:05:00Z')}), '2026-12-15T08:00:00.000Z');
+  assert.equal(log.phases.open.count, 1);
 });
 
 test('メルヘン版とP’s CUBE版を両方開く：互いの進行中の更新を途中に数えない（2026-12-15）', async () => {
@@ -544,6 +594,41 @@ test('実際の2つのタブ（Web Locks）：開くだけでは数えず、閉�
     assert.equal(l.phases.drive.unfinished, 1, '閉じたタブの更新は途中で終わったと数える');
     assert.ok(l.drive_halt?.at, '自動更新を止める印を残す');
     await call(c, 'open', true);
+    await context.close();
+  } finally { await browser.close(); await new Promise(r => server.close(r)); }
+});
+
+test('実際の2つのタブで区切りを重ね続けても、途中と数え違えず、最後まで終わった回数も失わない（2026-12-23、CI 51203087686）', async () => {
+  const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const code = await fs.readFile(process.env.STORAGE_REPORT || new URL('../web/storage_report.mjs', import.meta.url));
+  const server = http.createServer((req, res) => {
+    res.setHeader('content-type', req.url === '/storage_report.mjs' ? 'text/javascript' : 'text/html');
+    res.end(req.url === '/storage_report.mjs' ? code : '<!doctype html><meta charset="utf-8"><title>タブ試験</title>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  // タブごとに別プロセスにする（localStorage の変更が遅れて届く、実際の形）。
+  const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox', '--site-per-process']});
+  try {
+    const context = await browser.newContext(), pages = [await context.newPage(), await context.newPage()];
+    for (const p of pages) await p.goto(`http://127.0.0.1:${server.address().port}`);
+    await Promise.all(pages.map(p => p.evaluate(async () => {
+      const diag = await import('/storage_report.mjs'), wait = ms => new Promise(r => setTimeout(r, ms));
+      for (let n = 0; n < 150; n++) {
+        const phase = ['open', 'drive', 'check'][n % 3];
+        await diag.phaseStarted(phase);
+        await wait(Math.random() * 6);
+        diag.phaseFinished(phase);
+      }
+    })));
+    await pause(3500);   // 書いた内容の確かめ直し（1秒ごと、3回まで）が終わるまで
+    const log = await pages[0].evaluate(() => JSON.parse(localStorage.getItem('database-viewer-diag')));
+    const phases = Object.values(log.phases);
+    assert.equal(phases.reduce((a, p) => a + p.unfinished, 0), 0, '終わった区切りを途中に数えない');
+    assert.equal(phases.reduce((a, p) => a + p.count, 0), 300, '最後まで終わった回数');
+    assert.equal(log.drive_halt, undefined);
+    assert.equal(log.running, null);
+    assert.deepEqual(log.runs, {});
+    assert.deepEqual(await pages[0].evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('database-viewer-run:'))), [], '実行中の印は残らない');
     await context.close();
   } finally { await browser.close(); await new Promise(r => server.close(r)); }
 });
