@@ -7,7 +7,7 @@ from pathlib import Path
 
 from core import (Store, date_event_in_advance, export_backup, export_viewer, import_backup,
                   merge_date_events, read_backup_file)
-from event_calendar import LATE_MARK, cell_text, month_weeks, range_days, shift_month
+from event_calendar import latest_record_notice, LATE_MARK, cell_text, month_weeks, range_days, shift_month
 
 JST = timezone(timedelta(hours=9))
 
@@ -25,6 +25,18 @@ class EventCalendarStoreTests(unittest.TestCase):
 
     def event(self, day, location='nagamachiminami', removed=False):
         return next((e for e in self.db.date_events(location=location, day=day, include_removed=removed)), None)
+
+    def test_latest_records_ignore_future_events_and_follow_backfill(self):
+        def add(store, day):
+            self.db.db.execute("INSERT INTO days VALUES(?,?,?,1,'{}')", (store, day, 'ハナハナ'))
+        self.assertEqual(latest_record_notice(self.db), '')
+        add('nagamachiminami', '2026-12-31')
+        self.assertEqual(latest_record_notice(self.db), '')
+        add('saiwaichou', '2027-01-01')
+        self.db.set_date_event_days('nagamachiminami', ['2027-01-02'], '特日')
+        self.assertEqual(latest_record_notice(self.db), '2027-01-01の記録なし　長町南（2026-12-31まで）')
+        add('nagamachiminami', '2027-01-01')
+        self.assertEqual(latest_record_notice(self.db), '')
 
     def test_entering_stamps_the_time_and_future_days_are_allowed(self):
         self.db.set_date_event('saiwaichou', '2026-12-31', ' 華の日 ', now=at('2026-10-07T22:00:00+09:00'))

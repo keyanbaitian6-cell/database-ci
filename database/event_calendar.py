@@ -12,7 +12,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from core import (RAINBOW_MARK, STORE_NAMES, Store, date_event_in_advance, implausible_numbers, is_hidden_machine,
+from core import (RAINBOW_MARK, SHORT_STORE_NAMES, STORE_NAMES, Store, date_event_in_advance, implausible_numbers, is_hidden_machine,
                   rack_net, rack_won, show_win_rate, signed_medals, win_rate_text)
 
 WEEKDAYS = '日月火水木金土'
@@ -425,6 +425,21 @@ def ask_event_name(parent, title, current, names, birthdays=()):
     return result[0]
 
 
+def latest_record_notice(db):
+    """予定日は含めず、記録のある店だけを比較する。日付順の索引で各店の先頭を探す。"""
+    latest = {}
+    for store in STORE_NAMES:
+        for day, machine in db.db.execute(
+                'SELECT day, machine FROM days WHERE store=? AND day IS NOT NULL '
+                'AND json_valid(payload) ORDER BY day DESC', (store,)):
+            if not is_hidden_machine(store, machine):
+                latest[store] = day
+                break
+    newest = max(latest.values(), default=None)
+    behind = [f'{SHORT_STORE_NAMES.get(k, k)}（{d}まで）' for k, d in latest.items() if d != newest]
+    return f'{newest}の記録なし　' + '・'.join(behind) if behind else ''
+
+
 class MeruhenEvents:
     """メルヘン2店舗のイベント（database.sqlite3）。"""
     title = 'イベントカレンダー'
@@ -432,10 +447,13 @@ class MeruhenEvents:
     def __init__(self, db_path, on_changed=None):
         self.db_path, self.on_changed = db_path, on_changed
         self.stores = dict(STORE_NAMES)
+        self.latest_notice = None
 
     def load(self, location):
         db = Store(self.db_path)
         try:
+            if self.latest_notice is None:
+                self.latest_notice = latest_record_notice(db)
             return {e['day']: e for e in db.date_events(location=location)}, db.date_event_names(location)
         finally:
             db.close()
@@ -604,6 +622,7 @@ def open_event_calendar(root, db_path, location=None, on_changed=None, today=Non
     ttk.Button(bar, text='次の月 ▶', command=lambda: move(1)).pack(side='left', padx=(4, 16))
     ttk.Checkbutton(bar, text='期間でまとめて入力', variable=picking,
                     command=lambda: reset_pick()).pack(side='left')
+    gap = ttk.Label(body, foreground='#884400', wraplength=700)
     grid = ttk.Frame(body)
     grid.pack(fill='both', expand=True)
     ttk.Label(body, textvariable=status, style='Sub.TLabel').pack(anchor='w', pady=(6, 0))
@@ -699,6 +718,9 @@ def open_event_calendar(root, db_path, location=None, on_changed=None, today=Non
         first = month[0]
         month_label.configure(text=f'{first.year}年{first.month}月')
         entries, _names = events_for(current_location())
+        if notice := getattr(events, 'latest_notice', None):
+            gap.configure(text=notice)
+            gap.pack(before=grid, anchor='w', pady=(0, 6))
         nets = month_nets()
         for column, name in enumerate(WEEKDAYS):
             ttk.Label(grid, text=name, style='H3.TLabel', anchor='center').grid(row=0, column=column, sticky='ew')

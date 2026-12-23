@@ -1,6 +1,7 @@
 // 閲覧専用の共有ページ（2026-10-09）のデータ：Driveのファイル（読むだけのスクリプトが返す）から、
 // 店ごとの台・日別の総差枚・イベント・その日のTOP10と強かった機種5選を作る。数え方は
 // database_android の dailyNet・calendarDaySummary・PC event_calendar と同じ。
+export {roundHalfAway};
 import {meruhenNetDetail, meruhenNetHidden, roundHalfAway} from './net.mjs';
 
 export const MERUHEN_STORES = {
@@ -1078,7 +1079,7 @@ export function suffixReport(byDay, store, day, days = 1) {
   }
   const order = (a, b) => b.day.localeCompare(a.day) || a.rack - b.rack;
   const summaries = [...suffixes.map(s => summarizeSuffix(s, grouped.get(s).sort(order))), summarizeSuffix(ZOROME, zorome.sort(order))];
-  const shown = s => Math.round(s.averageNet);
+  const shown = s => roundHalfAway(s.averageNet);
   const ranked = summaries.filter(s => s.averageNet != null).sort((a, b) => shown(b) - shown(a) || a.suffix - b.suffix);
   const rankOf = s => 1 + ranked.filter(x => shown(x) > shown(s)).length;
   const plain = summaries.filter(s => s.suffix !== ZOROME);
@@ -1210,7 +1211,7 @@ export function dayComment({day, event = null, racks, recent = []}) {
     const byMachine = new Map();
     for (const r of nets) byMachine.set(r.machine, [...(byMachine.get(r.machine) ?? []), r.net]);
     const machines = [...byMachine].filter(([, list]) => list.length >= COMMENT_MACHINE_MIN)
-      .map(([machine, list]) => ({machine, count: list.length, average: Math.round(list.reduce((s, n) => s + n, 0) / list.length)}))
+      .map(([machine, list]) => ({machine, count: list.length, average: roundHalfAway(list.reduce((s, n) => s + n, 0) / list.length)}))
       .sort((a, b) => b.average - a.average || b.count - a.count || (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0));
     if (machines.length && machines[0].average > 0) {
       const best = machines[0];

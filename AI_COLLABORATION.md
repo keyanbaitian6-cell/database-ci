@@ -2909,6 +2909,41 @@
 - 利用者の報告では、12/18 の長町南は元サイトでデータが更新されず取り込めなかった。幸町など他店舗は取り込めたため、利用者は取得済みの分をそのまま公開するよう指示した。
 - Google Drive の閲覧用の日別一覧と参照先の12/18パーツを直接確認した。メルヘン系は12/19 00:45 JSTに幸町532台・ベガス名掛丁256台を反映済み。P-STATIONは00:31に269台を反映済み。両方とも処理待ち・入力失敗は0件。長町南の最新日は12/17で、12/18の長町南は欠測のまま。他店分は既存の同期で閲覧用データまで届いていたため、再同期やWebの再公開は行わなかった。
 - 今回は長町南1日分の欠測として記録。元サイトを再確認しておらず、公開終了かどうかは未確認。終了時の扱いは `DATA_END_RULE_20261217.md` に従う。
+
+## 2026-12-21 Codex クラウド　閲覧ページの日別更新と共有カレンダーの5件
+
+利用者「ぜんぶ修正して」。基準 database-ci/main 525b170（正本9533484を含む、送信前も両mainの追加0）。引渡しは imakurudev-eng/database の cloud/20261221-viewer-calendar。PC・Androidアプリの画面、採点、学習条件、取得処理に変更なし。欠測案内は共有カレンダーの店舗比較に限定した。
+
+|要件|結果|証拠|
+|---|---|---|
+|読み足し中の無反応|済|viewer_main.dart で更新を無効化し説明を変更。重なる接続設定とファイル読み込みも無効化。viewer_window_home_test.dart で停止と復帰を確認|
+|平均差枚|済|share_viewer/app.mjs・data.mjs の末尾順位と表示、イベント比較、ひとことを roundHalfAway に統一。−100.5と−100を別順位にした。node tool/test_share_viewer.mjs 50件合格|
+|最新日の違い|済|app.mjs・index.html で比較対象の最新日の記録がない店に日付を明示。元の日と値は維持し、HTML勝率のみの日も記録あり。stage_share_viewer.py の出力で test_share_viewer*browser.mjs 7本合格。insights は320/393/1280px|
+|更新時のメモリ|済|viewer_data.dart・viewer_main.dart で生の行を1日ずつ変換、重複統合と除外数は従来通り。calendar_day_net.dart・viewer_window.dart で差枚表と索引の行変換を共用。下記の条件で保存結果一致|
+|365日|済|flutter test --no-pub test/viewer_window_test.dart test/viewer_window_home_test.dart test/calendar_day_net_test.dart 17件合格。365日から直近31日延べ3103台を全期間計算と照合。推移3091件は窓で足り、12件は読み足し判定。365日全日の差枚、除外数・台キー・回転数も照合|
+
+変更したDart7ファイルは flutter analyze --no-pub --no-fatal-infos 指摘0。手動更新試験の最初の失敗は説明部品をボタンにキャストしていたため、更新アイコンを持つボタンを検査するよう修正。店舗比較の旧文字列の期待に新しい案内を追加。閲覧ページはビルドのキャッシュ再利用を避け --dart-define=CHECK_REV=20261221 で再ビルド、stage_viewer.py 後の test_viewer_window_browser.mjs 合格。
+
+メモリは Linux Chromium、tool/measure_viewer_update_peak.mjs の測定用コピーで Windows プロセス計測を省き、WINDOW=1 SCENARIOS=changed1、180日×730台、1日更新。初回は他試験と重なり更新後15秒打ち切りで370.6→387MiB。差枚表作成完了を保証できず、単独で変更前後を順に各1回、driveDoneAt があり localStorage の database-viewer-day-net が入るまで待ち直した。JSヒープ最大559.1→389.9MiB。保存差枚表の文字列17,897文字と外枠の書出時刻一致、ページエラーなし。実機や繰り返し測定での効果は未確認。
+
+全体ゲート・CI・実Drive・iPhone Safariは未確認。main反映、Web公開、Googleスクリプト変更、APK作成なし。PC側で取り込み時に最新と統合し全体確認後、閲覧・共有を各stage経由で公開する。
+
+### 2026-12-21 Codex 追記　全4画面への最新日案内とWeb公開
+
+利用者が画面確認に「PC・Android・iPhone閲覧ページ・共有カレンダーの全部」と回答し、「終わったら公開していいからね」と指定。前節の未公開と対象範囲を更新。前節 34d4dc2（database-ci/main 525b170 を含む）から同じ cloud/20261221-viewer-calendar に製品 148e21f、試験だけ c9cba03。ソースmainへの統合はPC側で行う。両mainは再取得し作業中の追加なし。
+
+|要件|結果|証拠|
+|---|---|---|
+|PC・Android・iPhoneの店舗差|済|database/event_calendar.py、database_android/lib/event_calendar_page.dart・main.dart・viewer_main.dart・pscube_import_page.dart。各カレンダーで記録がある店同士を比較。店舗選択の下で最新日と遅れている店の最終日を案内。予定だけの日や別データベースの店は比べない。閲覧版は差枚表でも補う。PC仮DBで12/18と12/17の表示をTkで確認、test_event_calendar.py 33件、event_calendar_test.dart 32件合格。実機は未確認|
+|全体確認|済（2本のみ再試験）|CHECK_JS_JOBS=2 CHECK_BUILD_WORK=/workspace/scratch/gate4 bash database_android/tool/check_before_build.sh。PC 1666件中1スキップ、UTC 33件、Flutter 1007件、解析info34件のみ。両stage成功、JS初回110/112。本体変更なしで次の2本が単独合格。初回の全体出力自体は失敗で、全体の再実行なし|
+|閲覧ページ公開|済|[e0d659a 配信成功](https://github.com/keyanbaitian6-cell/database-viewer/actions/runs/50733366964)（前版1da0fa0）。本体・NOTICES・改行差2件の計4ファイル|
+|共有カレンダー公開|済|[0afca65 配信成功](https://github.com/keyanbaitian6-cell/database-share/actions/runs/50733369559)（前版1077cc3）。版81db8a19f962、9ファイル。店舗比較の欠測、平均差枚と順位も公開|
+|PC導入・Android実機|未確認|PCの作業コピーに未統合。APK未更新（利用者の指示待ち）。同期・スクリプト変更なし|
+
+失敗の内訳。2タブの test_viewer_drive_hold_browser はタブAの表示待ちで60秒切れ。過去の drive_halt 残留とは違う箇所で、単独で中断なし・印の消去も通った。test_viewer_replacement_browser は固定2200px移動後に一覧の見出しが出ず単独でも時間切れ。両版とも330pxずつ動かすと見出しが出ることを調べ、試験だけを見出しを探しながら送る方式へ変更。期待文言・操作は維持。AGENTS.md の落ちた項目のみの例外を適用。同じゲートの viewer/ を VIEWER_WEB_ROOT に指定し database_android で node --test tool/test_viewer_drive_hold_browser.mjs と node --test tool/test_viewer_replacement_browser.mjs を単独実行、各1本合格（後者はメルヘン・P-STATION 320/393/768px）。
+
+公開先 keyanbaitian6-cell/database-viewer と database-share はゲートの各stageと diff -rq --exclude=.git 一致。公開URLで変更した13ファイルのSHA-256が全件一致。ソースのCIは未実行。今後PCで取り込む際は両mainを確認し、前節とこの節を含む同一ブランチを統合する。
+
 ## 2026-12-22 0時台 Claude（Opus 5.5）：幸町5窓の取り込みでサイトの保護ページに転送された（分析・操作のみ、コード変更なし）
 
 - 依頼：利用者「メルヘンの幸町だけを、上下、10機種目から、17機種目から、28機種目から。と五パターン取り込み開始して」（12/21分）。一括取り込みは上・下・10機種目からにしか対応していない（`BULK_DIRECTION_LABELS`）ため、上・下・10は `meruhen_bulk.BulkLauncher` で、17・28は普通の取り込み窓2つを開いて日付12/21・開始ボタンを押した（0:15〜0:18）。同時にベガス名掛丁の一括3窓も動いていた。

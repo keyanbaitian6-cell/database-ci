@@ -361,6 +361,7 @@ class _PscubeImportPageState extends State<PscubeImportPage>
       MaterialPageRoute<void>(
         builder: (_) => EventCalendarPage(
           stores: stores,
+          latestDays: latestRecordDays(records),
           initialStore: stores.keys.first,
           eventFor: (scope, day) => events['$scope|$day'],
           namesFor: (_) => names,

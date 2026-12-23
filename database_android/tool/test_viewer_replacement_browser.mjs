@@ -64,8 +64,14 @@ for(const source of ['meruhen','pscube']) {
     await button.scrollIntoViewIfNeeded();await button.click();await page.getByText('データ表示',{exact:true}).waitFor();
   }
   await home();
-  await page.mouse.move(200,700);await page.mouse.wheel(0,2200);await page.waitForTimeout(300);
-  await page.getByText('この日の機種一覧　2機種・8台',{exact:true}).scrollIntoViewIfNeeded();
+  // 初回描画中の大きなスクロールが反映されない場合がある。見出し自体も機種ボタンと同様に探す。
+  const heading = page.getByText('この日の機種一覧　2機種・8台', {exact:true});
+  await page.mouse.move(200,700);
+  for (let i=0; i<40 && !(await heading.count()); i++) {
+    await page.mouse.wheel(0,330);
+    await page.waitForTimeout(430);
+  }
+  await heading.scrollIntoViewIfNeeded();
   await machine('化物語');
   await page.getByText('1085',{exact:true}).first().click();
   await page.getByText('1085番台',{exact:true}).waitFor();

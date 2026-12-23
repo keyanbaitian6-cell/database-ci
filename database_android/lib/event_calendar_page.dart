@@ -57,6 +57,28 @@ String? dayNetCellLabel(DayNet? net) => net == null
     ? null
     : signedMedals(net.total!);
 
+/// 予定日や現在の月に左右されず、台の記録がある店同士で比較する。
+Map<String, String> latestRecordDays(Iterable<SlotRecord> records) {
+  final days = <String, String>{};
+  for (final r in records) {
+    if (r.day.compareTo(days[r.store] ?? '') > 0) days[r.store] = r.day;
+  }
+  return days;
+}
+
+String latestRecordNotice(Iterable<String> stores, Map<String, String> days) {
+  final known = stores.where(days.containsKey).toList();
+  if (known.length < 2) return '';
+  final newest = known
+      .map((s) => days[s]!)
+      .reduce((a, b) => a.compareTo(b) > 0 ? a : b);
+  final behind = [
+    for (final s in known)
+      if (days[s] != newest) '${storeShortName(s)}（${days[s]}まで）',
+  ];
+  return behind.isEmpty ? '' : '$newestの記録なし　${behind.join('・')}';
+}
+
 /// イベントカレンダー（メルヘン2店舗・P’s CUBE。Android版・閲覧ページ共通、`EVENT_CALENDAR.md`）。
 /// 先の日にもイベント名を入れられる。保存は [onSave]（名前 null は消す）。
 /// [netFor] があれば、各日にその店の総差枚も出す（2026-10-08 利用者指定）。
@@ -68,6 +90,7 @@ class EventCalendarPage extends StatefulWidget {
     required this.eventFor,
     required this.namesFor,
     required this.onSave,
+    this.latestDays = const {},
     this.actions = const [],
     this.note,
     this.today,
@@ -81,6 +104,7 @@ class EventCalendarPage extends StatefulWidget {
   });
 
   final Map<String, String> stores;
+  final Map<String, String> latestDays;
   final String initialStore;
   final DateEvent? Function(String store, String day) eventFor;
   final List<String> Function(String store) namesFor;
@@ -345,6 +369,9 @@ class _EventCalendarPageState extends State<EventCalendarPage> {
             short: true,
             stores: widget.stores,
           ),
+          if (latestRecordNotice(widget.stores.keys, widget.latestDays)
+              case final notice when notice.isNotEmpty)
+            Notice(text: notice),
           const SizedBox(height: 8),
           Row(
             children: [
