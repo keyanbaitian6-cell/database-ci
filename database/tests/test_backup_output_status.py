@@ -26,6 +26,11 @@ class BackupOutputStatusTests(unittest.TestCase):
                     for place, rack in [('saiwaichou', 537), ('nagamachiminami', 101)]])
         return closing(store)
 
+    def test_headings_name_every_store_in_the_file(self):
+        from backup_status import status_text
+        from core import ALL_STORES_NAME
+        self.assertTrue(status_text(self.data, 'meruhen', self.shared).startswith(ALL_STORES_NAME))
+
     def test_success_is_recorded_only_after_copy_and_includes_both_stores(self):
         import core
         real_copy, during = core.atomic_copy, []

@@ -3,7 +3,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-from backup_status import status_text
+from backup_status import SOURCE_LABELS, status_text
 from input_versions import recording_status_lines
 from sync_health import synced_status, sync_status_lines
 
@@ -32,8 +32,7 @@ class BackupStatusPanel(ttk.Frame):
     def source_text(self, source):
         name = 'database.sqlite3' if source == 'meruhen' else 'pscube.sqlite3'
         if not (Path(self.data_dir) / name).is_file():
-            label = '長町南・幸町' if source == 'meruhen' else 'P’s CUBE'
-            return f'{label}：PC内の記録ファイルなし'
+            return f'{SOURCE_LABELS[source]}：PC内の記録ファイルなし'
         return status_text(self.data_dir, source, self.folder())
 
     def refresh(self):
@@ -56,7 +55,7 @@ class BackupStatusPanel(ttk.Frame):
                 f'同期フォルダ：{self.folder() or "未設定"}\n\n' +
                 '\n\n'.join(self.source_text(source) for source in ('meruhen', 'pscube')) +
                 '\n\nGoogle側の状況（同期フォルダに届いた情報。最新とは限りません）\n' +
-                '\n\n'.join(('長町南・幸町' if source == 'meruhen' else 'P’s CUBE') + '\n' +
+                '\n\n'.join(SOURCE_LABELS[source] + '\n' +
                             '\n'.join(sync_status_lines(synced_status(self.folder(), source)))
                             for source in ('meruhen', 'pscube')) +
                 # 検証記録の行は、記録をやめた後（2026-11-26）は無いので、空行も足さない。

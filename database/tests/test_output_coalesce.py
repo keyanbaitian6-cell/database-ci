@@ -105,6 +105,31 @@ class UnchangedSnapshotTests(CoalesceCase):
         share('😍', '2026-12-02T00:00:00Z')
         self.assertEqual([close_window() for _ in range(2)], ['success', 'unchanged'], '中身が変わったときは必ず書く')
 
+    def test_day_summaries_beside_the_database_reach_the_viewer_files(self):
+        # 2026-12-23：書き出しは一時フォルダの写しから作るので、本体DBの隣にある日ごとの勝率まとめが毎回抜けていた。
+        import html_day_summary as summary
+        from output_worker import refresh_outputs
+
+        def summaries(won):
+            days = [{'store': 'saiwaichou', 'day': '2025-09-15', 'racks': 6, 'judged': 5, 'won': won}]
+            (self.data / summary.SUMMARY_NAME).write_text(
+                json.dumps({'format': summary.FORMAT, 'version': 1, 'days': days}), encoding='utf-8')
+            return days
+
+        def shared():
+            return json.loads((self.sync / VIEWER_FILE_NAME).read_text(encoding='utf-8')).get('day_summaries')
+
+        backup_from_snapshot(self.db_path, self.data)
+        self.assertIsNone(shared())
+        days = summaries(2)
+        backup_from_snapshot(self.db_path, self.data)      # まとめを作っただけ（本体DBは同じ）でも書く
+        self.assertEqual(shared(), days)
+        backup_from_snapshot(self.db_path, self.data)
+        self.assertEqual([run['results']['meruhen'] for run in self.runs()], ['success', 'success', 'unchanged'])
+        days = summaries(3)
+        refresh_outputs(self.db_path, self.data, self.root / 'reports', backup=True)
+        self.assertEqual(shared(), days)
+
     def test_a_save_between_outputs_is_written(self):
         backup_from_snapshot(self.db_path, self.data)
         self.save(538)

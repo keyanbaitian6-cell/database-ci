@@ -26,8 +26,8 @@ def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscu
     from contextlib import closing, contextmanager
     from pathlib import Path
     from time import perf_counter
-    from core import (HistoryReportCancelled, Store, auto_backup, file_sha256, sync_shared_history,
-                      history_report)
+    from core import (HistoryReportCancelled, Store, auto_backup, day_summaries_beside, digest_with_summaries,
+                      file_sha256, sync_shared_history, history_report)
 
     @contextmanager
     def snapshot_store(path, factory, source_name):
@@ -45,7 +45,12 @@ def _refresh_outputs(database_path, data_dir, reports_dir, history, backup, pscu
                     written(snapshot)
                     # 写しを開く前のファイルの指紋。次の書き出しが、中身が変わったかをこれで見分ける（全期間のときだけ）。
                     digest = file_sha256(snapshot) if source_name == 'meruhen' and backup and full else None
+                    # 日ごとの勝率まとめは本体DBの隣にあるので、写しに持たせる（写しの隣には無い。2026-12-23）。
+                    summaries = day_summaries_beside(path) if source_name == 'meruhen' else None
                     store = factory(snapshot, recording=False)
+                if summaries is not None:
+                    store.day_summaries = summaries
+                    digest = digest_with_summaries(digest, summaries)
                 store.output_ticket = ticket
                 if digest:
                     store.output_digest = digest

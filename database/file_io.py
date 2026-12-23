@@ -12,6 +12,12 @@ import error_log
 
 
 _ATOMIC_JSON_TEMP = re.compile(r'\..*\.json(?:\.checking)?-[a-z0-9_]{8}\.tmp', re.DOTALL)
+# 書き出して中身を確かめている途中のバックアップ（core.export_backup_or_rescue）。強制終了のときだけ残る。
+_CHECKING_JSON = re.compile(r'\..*\.json\.checking', re.DOTALL)
+# DBの写しを置く一時フォルダ（output_worker・core.snapshot_store・daily_learning_runtime）。中身は snapshot.sqlite3 だけ。
+_SNAPSHOT_FOLDER = re.compile(r'database-(?:output|snapshot|daily-read)-[a-z0-9_]{8}')
+_SNAPSHOT_FILE = re.compile(r'snapshot\.sqlite3(?:-wal|-shm|-journal)?')
+LEFTOVER_AGE = 24 * 60 * 60   # 上の2つは、使っている最中のものに触らないよう1日を過ぎたものだけ片付ける（秒）
 TEMP_CLEANUP_RETRY_MS = 2 * 60_000
 TEMP_CLEANUP_INTERVAL_MS = 60 * 60_000
 
@@ -58,13 +64,18 @@ def atomic_copy(source, destination):
 
 
 def remove_stale_temp_files(folder, *, older_than=3600, now=None, log_dir=None):
-    """直下に残った古いJSON書き出し用の一時ファイルを消し、消した数を返す。"""
-    cutoff = (time.time() if now is None else now) - older_than
+    """直下に残った古いJSON書き出し用の一時ファイルを消し、消した数を返す。
+    確かめている途中のバックアップ（`.checking`）は1日を過ぎたものだけ（LEFTOVER_AGE、2026-12-23）。"""
+    now = time.time() if now is None else now
     removed = 0
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if not _ATOMIC_JSON_TEMP.fullmatch(entry.name):
+                if _ATOMIC_JSON_TEMP.fullmatch(entry.name):
+                    cutoff = now - older_than
+                elif _CHECKING_JSON.fullmatch(entry.name):
+                    cutoff = now - max(older_than, LEFTOVER_AGE)
+                else:
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
@@ -83,6 +94,57 @@ def remove_stale_temp_files(folder, *, older_than=3600, now=None, log_dir=None):
         if log_dir is not None:
             error_log.record(log_dir, 'file_io.temp_cleanup', error)
     return removed
+
+
+def remove_stale_snapshot_folders(folder=None, *, now=None, log_dir=None):
+    """強制終了で残ったDBの写し（1つで数百MB）のフォルダを消し、消した数を返す（2026-12-23）。
+
+    ``folder`` は一時フォルダの場所（既定は %TEMP%）。名前が決まった形で、中が写しのファイルだけで、フォルダも中身も
+    1日以上変わっていないものだけを消す。ほかのもの・リンクには触らない。"""
+    cutoff = (time.time() if now is None else now) - LEFTOVER_AGE
+    removed = 0
+
+    def stale(info, kind):
+        return kind(info.st_mode) and info.st_mtime < cutoff
+
+    try:
+        with os.scandir(tempfile.gettempdir() if folder is None else folder) as entries:
+            places = [entry for entry in entries if _SNAPSHOT_FOLDER.fullmatch(entry.name)]
+        for place in places:
+            try:
+                if not stale(place.stat(follow_symlinks=False), stat.S_ISDIR):
+                    continue
+                with os.scandir(place.path) as inside:
+                    files = list(inside)
+                if not all(_SNAPSHOT_FILE.fullmatch(f.name) and stale(f.stat(follow_symlinks=False), stat.S_ISREG)
+                           for f in files):
+                    continue
+                for file in files:
+                    os.unlink(file.path)
+                os.rmdir(place.path)
+                removed += 1
+            except FileNotFoundError:
+                pass   # 別の画面が先に片付けた
+            except OSError as error:
+                if log_dir is not None:
+                    error_log.record(log_dir, 'file_io.snapshot_cleanup', error)
+    except OSError as error:
+        if log_dir is not None:
+            error_log.record(log_dir, 'file_io.snapshot_cleanup', error)
+    return removed
+
+
+def start_snapshot_folder_cleanup(data_dir):
+    """残ったDBの写しの片付けを裏のスレッドで始める。返す形は start_export_temp_cleanup と同じ。"""
+    import threading
+    result = {'removed': 0, 'sync_available': True}
+
+    def run():
+        result['removed'] = remove_stale_snapshot_folders(log_dir=data_dir)
+
+    thread = threading.Thread(target=run, name='snapshot-folder-cleanup', daemon=True)
+    thread.start()
+    return thread, result
 
 
 def cleanup_export_temp_files(data_dir, sync_folder):

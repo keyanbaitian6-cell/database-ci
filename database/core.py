@@ -353,9 +353,18 @@ def pull_shared_events(store, folder):
     if not isinstance(events, list):
         return 0
     timed = [e for e in events if _valid_date_event(e) and 'updated_at' in e]
-    merged, changed, _conflicts = merge_date_events(store.date_events(include_removed=True), timed)
-    if changed:
-        store.set_date_events(merged)
+
+    def merge():
+        merged, changed, _conflicts = merge_date_events(store.date_events(include_removed=True), timed)
+        return merged, changed
+
+    if not merge()[1]:   # ふだんは変わらないので、書き込み権を取らずに終わる
+        return 0
+    with store.db:
+        store._begin_write()
+        merged, changed = merge()   # 鍵を取るまでに別の画面が保存した分も入れて合わせ直す
+        if changed:
+            store._write_date_events(store._date_events_payload(merged))
     return changed
 
 
@@ -883,6 +892,13 @@ class Store:
         with the entry time. Unchanged days keep their old time, so re-entering the
         same name does not turn an event entered in advance into a late one."""
         cleaned = name.strip() if isinstance(name, str) and name.strip() else None
+        # 読む前に書き込み権を取る（2026-12-23、P-STATION と同じ直し）。読んでから全体を書き戻すので、間に別の画面が
+        # 保存した日が消えた。
+        with self.db:
+            self._begin_write()
+            self._set_date_event_days(location, days, cleaned, now)
+
+    def _set_date_event_days(self, location, days, cleaned, now):
         events = {(e['store'], e['day']): e for e in self.date_events(include_removed=True)}
         stamp = (now or datetime.now()).astimezone(EVENT_JST)
         stamp_ms = stamp.replace(microsecond=(stamp.microsecond // 1000) * 1000)
@@ -903,7 +919,7 @@ class Store:
             events[(location, day)] = event
             changed = True
         if changed:
-            self.set_date_events(events.values())
+            self._write_date_events(self._date_events_payload(events.values()))
 
     def _log_observation(self, row, keep_days=OBSERVATION_KEEP_DAYS):
         """Append one "what was written when" line, and drop worn-out ones.
@@ -1526,8 +1542,11 @@ def export_viewer(store, path, days=VIEWER_DAYS, only_store=None, split_stores=N
                        if cutoff is None or event['day'] >= cutoff]
         # 保存したアナスロのHTMLからの日ごとの「何台中何台プラス」（台の数値は無い。共有ページのカレンダーが
         # 台データの無い日にだけ使う。2026-10-18、html_day_summary.py）。DBの隣のファイルが無ければ載せない。
-        import html_day_summary
-        summaries = html_day_summary.load_days(Path(store.path).parent / html_day_summary.SUMMARY_NAME)
+        # 写しは一時フォルダにあって隣にファイルが無いので、写したときに本体の隣から読んだ分を使う（2026-12-23。
+        # 自動の書き出しでは毎回抜けていた）。
+        summaries = getattr(store, 'day_summaries', None)
+        if summaries is None:
+            summaries = day_summaries_beside(store.path)
         # 当時の翌日候補（答え合わせ用、saved_answer_candidates）。前の日の候補で照らすので1日前から。
         answers = saved_answer_candidates(store, (date.fromisoformat(cutoff) - timedelta(days=1)).isoformat()) if cutoff else {}
     if only_store:
@@ -1567,6 +1586,20 @@ def export_viewer(store, path, days=VIEWER_DAYS, only_store=None, split_stores=N
     return count
 
 
+def day_summaries_beside(path):
+    """本体DB（``path``）の隣にある、日ごとの「何台中何台プラス」（html_day_summary.py）。無い・読めないときは []。"""
+    import html_day_summary
+    return html_day_summary.load_days(Path(path).parent / html_day_summary.SUMMARY_NAME)
+
+
+def digest_with_summaries(digest, summaries):
+    """写しの指紋に、一緒に書き出す日ごとのまとめも含める。まとめだけを作り直したときに「変化なし」と省かないため。"""
+    if not digest or not summaries:
+        return digest
+    import hashlib
+    return digest + '-' + hashlib.sha256(json.dumps(summaries, sort_keys=True).encode()).hexdigest()
+
+
 def snapshot_store(path, order=None, *, unless_covered=None, digest=None):
     """本体DBを1つの時点で写し、その写しを開いた Store を渡す（with で使う）。
 
@@ -1576,7 +1609,8 @@ def snapshot_store(path, order=None, *, unless_covered=None, digest=None):
 
     ``unless_covered``（order と一緒に使う）：依頼の時点（backup_status.request_mark）。それより後に写した出力が
     閲覧用・全期間ともに書き終えていれば、写さずに None を渡す（2026-12-05、backup_status.covered_since）。
-    ``digest``：写しのファイルを読む関数（例 file_sha256）。開く前の写しに使い、``store.output_digest`` に付ける。
+    ``digest``：写しのファイルを読む関数（例 file_sha256）。開く前の写しに使い、日ごとのまとめと合わせて
+    ``store.output_digest`` に付ける（digest_with_summaries）。
 
     export_backup はイベント・削除印を読んでから台を読む。その間に別の接続が台を消すと、
     台も削除印も入っていないバックアップになっていた（2026-11-01、Codexの洗い出し4）。
@@ -1606,7 +1640,10 @@ def snapshot_store(path, order=None, *, unless_covered=None, digest=None):
                 return
             # 写しを開く前のファイルで比べる（同じ中身の写しはバイト単位で同じ。backup_status.unchanged_since）。
             value = digest(copy) if digest is not None else None
+            summaries = day_summaries_beside(path)
+            value = digest_with_summaries(value, summaries)
             store = Store(copy, recording=False)
+            store.day_summaries = summaries
             store.output_ticket = ticket
             store.output_digest = value
             try:
@@ -2435,6 +2472,7 @@ def export_recent_backup(store, data_dir, folder, *, written=None):
 
 UNDO_NAME = 'last_save.json'
 SHORT_STORE_NAMES = {'nagamachiminami': '長町南', 'saiwaichou': '幸町', 'vegasnakakecho': 'ベガス名掛丁'}
+ALL_STORES_NAME = '・'.join(SHORT_STORE_NAMES.values())
 
 
 def remember_for_undo(store, data_dir, label, rows, previous=None):
@@ -2455,6 +2493,22 @@ def remember_for_undo(store, data_dir, label, rows, previous=None):
                        entries=entries), out, ensure_ascii=False)
 
 
+def delete_options(location, day, machine, counts):
+    """「まとめて削除」で選ぶ範囲 [(鍵, 画面の文, delete_records に渡す範囲)]。``counts`` は鍵ごとの台数。
+
+    全店舗は登録している店のすべて。ベガス名掛丁を足したあとも「両店舗」と出ていて、名掛丁も消えることが
+    分からなかった（2026-12-23。3店とも消す動きのまま、店の名前を出す）。"""
+    shop = STORE_NAMES[location]
+    return [
+        ('machine', f'この機種だけ：{shop}　{day}　{machine}（{counts["machine"]}台）',
+         dict(location=location, machine=machine)),
+        ('store', f'この店舗のこの日すべて：{shop}　{day}（{counts["store"]}台）',
+         dict(location=location, machine=None)),
+        ('all', f'全店舗のこの日すべて：{ALL_STORES_NAME}　{day}（{counts["all"]}台）',
+         dict(location=None, machine=None)),
+    ]
+
+
 def delete_records(store, data_dir, day, location=None, machine=None, *, defer_outputs=False):
     """機種ごと・日付ごとにまとめて削除する。消した台数を返す。
 
@@ -2465,7 +2519,7 @@ def delete_records(store, data_dir, day, location=None, machine=None, *, defer_o
     rows = store.rows(day, machine, location)
     if not rows:
         raise ValueError('削除できる記録がありません。')
-    where = ' '.join(x for x in (day, SHORT_STORE_NAMES.get(location, '両店舗'), machine) if x)
+    where = ' '.join(x for x in (day, SHORT_STORE_NAMES.get(location, '全店舗'), machine) if x)
     previous = store.payload_map([
         (r['store'], r['day'], r['machine'], int(r['rack'])) for r in rows
     ])

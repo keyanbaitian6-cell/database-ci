@@ -60,8 +60,11 @@ class BackupStatus:
             return False
 
 
+SOURCE_LABELS = {'meruhen': '長町南・幸町・ベガス名掛丁', 'pscube': 'P’s CUBE'}
+
+
 def status_text(data_dir, source, folder):
-    label = '長町南・幸町' if source == 'meruhen' else 'P’s CUBE'
+    label = SOURCE_LABELS[source]
     status = read_status(data_dir, source)
     if not folder:
         return f'{label}：同期フォルダ未設定'

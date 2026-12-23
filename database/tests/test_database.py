@@ -1102,8 +1102,8 @@ class BackupSharingTests(unittest.TestCase):
             db.close()
 
     def test_delete_records_by_machine_store_day_and_undo(self):
-        """取り込みミスを機種ごと・店舗の日付ごと・両店舗の日付ごとに消せる。1回分は元に戻せる。"""
-        from core import delete_records, undo_last_save
+        """取り込みミスを機種ごと・店舗の日付ごと・全店舗の日付ごとに消せる。1回分は元に戻せる。"""
+        from core import delete_options, delete_records, undo_last_save
         with tempfile.TemporaryDirectory(dir=Path(__file__).parents[1]) as folder:
             folder = Path(folder)
             db = Store(folder / 'test.db')
@@ -1112,24 +1112,27 @@ class BackupSharingTests(unittest.TestCase):
                 dict(row(rack=3), machine='別機種'),
                 dict(row(rack=4), store='saiwaichou'),
                 dict(row(rack=5), day='2026-09-12'),
+                dict(row(rack=6), store='vegasnakakecho'),
             ])
             key = lambda: sorted((r['rack'], r['store'], r['day'], r['machine']) for r in db.rows())
             racks = lambda: [k[0] for k in key()]
             before = key()
             # 機種ごと：同じ店舗・日付の別機種、別店舗、別日は残る
             self.assertEqual(delete_records(db, folder, '2026-09-13', 'nagamachiminami', 'テスト'), 2)
-            self.assertEqual(racks(), [3, 4, 5])
+            self.assertEqual(racks(), [3, 4, 5, 6])
             # 取り消すと元どおり
             self.assertIn('テスト', undo_last_save(db, folder))
             self.assertEqual(key(), before)
             # 店舗の日付ごと：その店舗のその日だけ
             self.assertEqual(delete_records(db, folder, '2026-09-13', 'nagamachiminami'), 3)
-            self.assertEqual(racks(), [4, 5])
+            self.assertEqual(racks(), [4, 5, 6])
             undo_last_save(db, folder)
-            # 両店舗の日付ごと：その日の両店舗すべて。別日は残る
-            self.assertEqual(delete_records(db, folder, '2026-09-13'), 4)
+            # 全店舗の日付ごと：その日のベガス名掛丁も含む3店すべて。別日は残る。画面の文も3店の名前を出す（2026-12-23）
+            label, scope = delete_options('nagamachiminami', '2026-09-13', 'テスト', dict(machine=2, store=3, all=5))[-1][1:]
+            self.assertEqual(label, '全店舗のこの日すべて：長町南・幸町・ベガス名掛丁　2026-09-13（5台）')
+            self.assertEqual(delete_records(db, folder, '2026-09-13', **scope), 5)
             self.assertEqual(racks(), [5])
-            undo_last_save(db, folder)
+            self.assertIn('全店舗', undo_last_save(db, folder))
             self.assertEqual(key(), before)
             # 該当なし・機種だけの指定は消さない
             with self.assertRaises(ValueError):

@@ -21,13 +21,13 @@ import input_versions
 import pscube_import
 from event_calendar import PscubeEvents, open_event_calendar
 from event_history import open_event_history as show_event_history, auto_create_variety_weeks, auto_insert_faces
-from file_io import schedule_export_temp_cleanup, start_export_temp_cleanup
+from file_io import schedule_export_temp_cleanup, start_export_temp_cleanup, start_snapshot_folder_cleanup
 from machine_list import build_machine_list_tab
 from variety_rainbow import build_variety_tab
 from output_worker import OutputWorker, refresh_outputs
 from backup_status_ui import BackupStatusPanel
 
-from core import (CONFIRMED_SETTING_OPTIONS, DATE_EVENT_OPTIONS, STORE_NAMES, Store, delete_records, export_backup, snapshot_store, import_backup, normalize_machine_name,
+from core import (CONFIRMED_SETTING_OPTIONS, DATE_EVENT_OPTIONS, STORE_NAMES, Store, delete_options, delete_records, export_backup, snapshot_store, import_backup, normalize_machine_name,
                   latest_backup_file, list_snapshots, load_settings, new_backup_files, report, resolve_sync_dir, restore_backup, save_settings, write_sync_mark,
                   summary_report, undo_last_save, pull_shared_events, pull_shared_rainbow, pull_shared_history, db_changed_at, enable_wal)
 
@@ -2422,19 +2422,11 @@ def _main_window():
                 counts = dict(
                     machine=len(db.rows(target, name, location)) if name else 0,
                     store=len(db.rows(target, None, location)),
-                    both=len(db.rows(target)),
+                    all=len(db.rows(target)),
                 )
             finally:
                 db.close()
-            store_label = STORE_NAMES[location]
-            options = [
-                ('machine', f'この機種だけ：{store_label}　{target}　{name}（{counts["machine"]}台）',
-                 dict(location=location, machine=name)),
-                ('store', f'この店舗のこの日すべて：{store_label}　{target}（{counts["store"]}台）',
-                 dict(location=location, machine=None)),
-                ('both', f'両店舗のこの日すべて：{target}（{counts["both"]}台）',
-                 dict(location=None, machine=None)),
-            ]
+            options = delete_options(location, target, name, counts)
 
             dialog = tk.Toplevel(root)
             dialog.title('まとめて削除')
@@ -2897,6 +2889,12 @@ def _main_window():
         lambda: start_export_temp_cleanup(DATA_DIR, pscube_import.sync_folder),
         root.after,
         lambda count: tell(f'書き出しの途中で残った一時ファイルを{count}個片付けました。\n'),
+        closing=lambda: closing[0],
+    )
+    schedule_export_temp_cleanup(
+        lambda: start_snapshot_folder_cleanup(DATA_DIR),
+        root.after,
+        lambda count: tell(f'途中で止まった処理が残したDBの写しを{count}個片付けました。\n'),
         closing=lambda: closing[0],
     )
     root.after(0, refresh_bulk_rows)  # 前の親画面に残った取り込み窓を、日次学習の起動時確認より先に引き継ぐ

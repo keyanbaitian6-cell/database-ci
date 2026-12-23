@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from file_io import cleanup_export_temp_files, remove_stale_temp_files
+import file_io
+from file_io import cleanup_export_temp_files, remove_stale_snapshot_folders, remove_stale_temp_files
 
 
 class TempCleanupTests(unittest.TestCase):
@@ -117,13 +118,90 @@ class TempCleanupTests(unittest.TestCase):
             'data/backups/..database-backup-2026-12-23.json.checking-g4nt8wp2.tmp',
             'sync/..database-backup-auto.json.checking-abcd1234.tmp')]
         kept = [self.write_temp(name) for name in (
-            'sync/backups/database-backup-2026-12-23.json', 'sync/backups/.database-backup-2026-12-23.json.checking',
+            'sync/backups/database-backup-2026-12-23.json', 'sync/backups/.database-backup-2026-12-23.json.checking',   # 1日以内
             'sync/backups/.database-backup-2026-12-23.txt.checking-abcd1234.tmp')]
         kept.append(self.write_temp('sync/backups/..database-backup-2026-12-23.json.checking-abcd1235.tmp', age=3599))
         with patch('file_io.time.time', return_value=self.NOW):
             self.assertEqual(cleanup_export_temp_files(self.folder / 'data', lambda _: self.folder / 'sync'), 4)
         self.assertFalse([path.name for path in stale if path.exists()])
         self.assertTrue(all(path.is_file() for path in kept))
+
+
+    def test_a_backup_left_while_being_checked_is_removed_after_a_day(self):
+        day = 24 * 60 * 60
+        stale = self.write_temp('.database-backup-2026-12-21.json.checking', age=day + 1)
+        kept = [self.write_temp('.database-backup-2026-12-22.json.checking', age=day),
+                self.write_temp('database-backup-2026-12-21.json.checking', age=day + 1),
+                self.write_temp('.memo.txt.checking', age=day + 1)]
+        self.assertEqual(remove_stale_temp_files(self.folder, now=self.NOW), 1)
+        self.assertFalse(stale.exists())
+        self.assertTrue(all(path.is_file() for path in kept))
+
+
+class SnapshotFolderCleanupTests(unittest.TestCase):
+    """2026-12-23：強制終了で %TEMP% に残ったDBの写し（1つで数百MB）を、1日を過ぎたものだけ片付ける。"""
+    NOW, DAY = TempCleanupTests.NOW, 24 * 60 * 60
+    setUp = TempCleanupTests.setUp
+
+    def snapshot(self, name, *, age, files=('snapshot.sqlite3',), folder_age=None):
+        place = self.folder / name
+        place.mkdir()
+        for file in files:
+            (place / file).write_bytes(b'db')
+            os.utime(place / file, (self.NOW - age,) * 2)
+        os.utime(place, (self.NOW - (age if folder_age is None else folder_age),) * 2)
+        return place
+
+    def clean(self, **options):
+        return remove_stale_snapshot_folders(self.folder, now=self.NOW, **options)
+
+    def test_removes_only_old_snapshot_folders(self):
+        old = self.DAY + 1
+        stale = [self.snapshot('database-output-abcd1234', age=old),
+                 self.snapshot('database-snapshot-ab_d1234', age=old, files=('snapshot.sqlite3', 'snapshot.sqlite3-wal', 'snapshot.sqlite3-shm')),
+                 self.snapshot('database-daily-read-abcd1234', age=old, files=())]
+        kept = [self.snapshot('database-output-abcd1235', age=self.DAY),
+                self.snapshot('database-output-abcd1236', age=10, folder_age=old),        # 中を書いている最中
+                self.snapshot('database-output-abcd1237', age=old, files=('snapshot.sqlite3', 'memo.txt')),
+                self.snapshot('database-other-abcd1234', age=old),
+                self.snapshot('database-output-abcd1234-copy', age=old)]
+        self.assertEqual(self.clean(), 3)
+        self.assertEqual([path.name for path in stale if path.exists()], [])
+        self.assertEqual([path.name for path in kept if not (path / 'snapshot.sqlite3').is_file()], [])
+
+    def test_a_link_is_not_followed(self):
+        outside = self.snapshot('real', age=self.DAY + 1)
+        try:
+            os.symlink(outside, self.folder / 'database-output-abcd1234', target_is_directory=True)
+        except OSError:
+            self.skipTest('この環境ではリンクを作れない')
+        self.assertEqual(self.clean(), 0)
+        self.assertTrue((outside / 'snapshot.sqlite3').is_file())
+
+    def test_a_folder_that_cannot_be_removed_is_logged_and_the_next_one_is_removed(self):
+        first, second = (self.snapshot(f'database-output-abcd123{n}', age=self.DAY + 1) for n in (4, 5))
+        real, error = os.unlink, PermissionError('使用中')
+
+        def unlink(path):
+            if Path(path).parent == first:
+                raise error
+            real(path)
+
+        with patch('file_io.os.unlink', side_effect=unlink), patch('file_io.error_log.record') as record:
+            self.assertEqual(self.clean(log_dir=self.folder), 1)
+        record.assert_called_once_with(self.folder, 'file_io.snapshot_cleanup', error)
+        self.assertTrue(first.is_dir())
+        self.assertFalse(second.exists())
+
+    def test_names_match_what_the_program_creates(self):
+        import re
+        root = Path(__file__).resolve().parent.parent
+        made = {prefix for name in ('core.py', 'output_worker.py', 'daily_learning_runtime.py')
+                for prefix in re.findall(r"TemporaryDirectory\(prefix='(database-[a-z-]+-)'", (root / name).read_text(encoding='utf-8'))}
+        self.assertEqual(made, {'database-output-', 'database-snapshot-', 'database-daily-read-'})
+        for prefix in made:
+            with tempfile.TemporaryDirectory(prefix=prefix, dir=self.folder) as name:
+                self.assertRegex(Path(name).name, f'^(?:{file_io._SNAPSHOT_FOLDER.pattern})$')
 
 
 class StartupCleanupThreadTests(unittest.TestCase):
