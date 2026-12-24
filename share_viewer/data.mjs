@@ -212,6 +212,49 @@ export function indexRecords(records) {
   return byDay;
 }
 
+/**
+ * 1日ずつ作る（2026-12-25 利用者「メモリ処理も重くなってないか確認してね。クオリティを落とさないように気をつけて」）。
+ * 読んだ行（1日ぶん。古いスクリプトの全文なら全部）を台に直して重複・競合を判定し、画面で使う項目だけの小さな記録にする。
+ * 元の行は呼び出し側が手放す。1台は日をまたがないので、joinDayRacks でつなぐと、全日をまとめて indexRecords に掛けたときと
+ * 並び・重複・競合まで同じになる（値はどれも変えない）。strings は、同じ文字（店・日・機種名など）を1つだけ持つための表。
+ */
+export function dayRacks(site, rows, strings = new Map()) {
+  const one = text => {
+    if (typeof text !== 'string') return text;
+    if (!strings.has(text)) strings.set(text, text);
+    return strings.get(text);
+  };
+  const byDay = indexRecords(site === 'pscube' ? pscubeRecords({format: 'pscube-viewer', records: rows}) : meruhenRecords({records: rows}));
+  const slim = site === 'pscube' ? slimPscube : slimMeruhen;
+  return {racks: new Map([...byDay].map(([key, list]) => [key, list.map(r => slim(r, one))])), issues: byDay.issues};
+}
+
+// 画面で使う項目だけの記録（項目を1つずつ書くのは、書き写しの { ...r } より1台あたりの大きさが小さくなるため）。
+// 競合の判定は、減らす前の全項目で済ませてある。meruhenRecords・pscubeRecords に項目を足したら、ここにも足す
+// （test_share_day_racks.mjs が書き忘れを見つける）。グラフは、勝ち負けと70点判定に使う3つの高さだけを持つ。
+const slimMeruhen = (r, one) => ({
+  store: one(r.store), day: one(r.day), machine: one(r.machine), rack: r.rack, games: r.games, bb: r.bb, rb: r.rb, output: r.output,
+  rainbow: r.rainbow, rainbowAt: one(r.rainbowAt),
+  graph: r.graph && typeof r.graph === 'object' ? {baseline_y: r.graph.baseline_y, peak_y: r.graph.peak_y, end_y: r.graph.end_y} : r.graph,
+  net: r.net, needsCheck: r.needsCheck, estimated: r.estimated,
+});
+// 差枚を取ったときの控え（net_capture）は、共有カレンダーでは表示に使わないので持ち続けない。
+const slimPscube = (r, one) => ({
+  store: one(r.store), day: one(r.day), machine: one(r.machine), rack: r.rack, games: r.games, bb: r.bb, rb: r.rb, output: r.output,
+  net: r.net, needsCheck: r.needsCheck, estimated: r.estimated, source_site: one(r.source_site), model_code: one(r.model_code),
+});
+
+/** dayRacks の結果を順につなぐ（indexRecords と同じ形）。台の配列と記録は写さず、そのまま使う。 */
+export function joinDayRacks(parts) {
+  const byDay = new Map();
+  byDay.issues = [];
+  for (const {racks, issues} of parts) {
+    for (const [key, list] of racks) byDay.set(key, list);
+    for (const issue of issues) byDay.issues.push(issue);
+  }
+  return byDay;
+}
+
 /** 混在する取得元を列挙する。画像由来にアナスロの誤差を流用しない。 */
 export function netEstimateNote(records) {
   const sources = new Set(records.filter(r => r.estimated && r.net != null).map(r =>
@@ -779,8 +822,20 @@ export function validMark(m) {
     && Number.isInteger(m.rack) && m.rack > 0 && typeof m.on === 'boolean' && parseEventTime(m.updated_at) != null;
 }
 
+/**
+ * 🌈を付け外しする前の値を控える（はじめの1回だけ）。更新で変わらなかった日の記録はそのまま使い回すので、印を付け直す前に
+ * restoreRainbows で読んだときの値へ戻す（戻さないと、共有から消えた印が残る。2026-12-25）。
+ */
+export function keepRainbow(before, r) {
+  if (before && !before.has(r)) before.set(r, [r.rainbow, r.rainbowAt]);
+}
+export function restoreRainbows(before) {
+  for (const [r, [rainbow, rainbowAt]] of before) { r.rainbow = rainbow; r.rainbowAt = rainbowAt; }
+  before.clear();
+}
+
 /** 印を台に反映する（小数6桁の時刻比較。新しい方、小数6桁まで同じ時刻なら印を優先し、同内容なら無変更）。変えた台の数を返す。 */
-export function applyRainbowMarks(byDay, marks) {
+export function applyRainbowMarks(byDay, marks, before = null) {
   let changed = 0;
   for (const m of marks) {
     if (!validMark(m)) continue;
@@ -790,6 +845,7 @@ export function applyRainbowMarks(byDay, marks) {
       const rowAt = r.rainbowAt ? parseEventTime(r.rainbowAt) : null;
       if (rowAt && compareEventTime(markAt, rowAt) < 0) continue;
       if (Boolean(r.rainbow) === m.on && r.rainbowAt === m.updated_at) continue;
+      keepRainbow(before, r);
       r.rainbow = m.on;
       r.rainbowAt = m.updated_at;
       changed++;

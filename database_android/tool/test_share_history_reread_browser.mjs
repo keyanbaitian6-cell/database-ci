@@ -1,6 +1,8 @@
 // 共有カレンダーは、日別の部品から組み立てた内容の日がすべて端末の日別キャッシュにあれば、端末の全履歴をまとめて
 // 読み直さない（2026-11-22、Codexの点検 #10・Gemini H-5。以前は rememberViewerHistory が端末の全日の部品を1回の
 // 読み出しで集め、2店分の内容と同時にメモリに載っていた）。読み込み・表示・オフラインで開き直したときの内容は変えない。
+// 2026-12-25：1日ずつ読む作りに替えたので、全日をまとめて読む読み出しは1回も無くなった（それまでは部品を読む前の1回だけ）。
+// 代わりに、どの日の本文を読んだかを数え、開いたときに各日を1回だけ読むこと・更新のために読み直さないことを確かめる。
 // 偽のGoogleは、本物の同期スクリプトの部品の作り方（partsPublisher の vpPublish・vpGet）で返事を作る。
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -62,27 +64,36 @@ try {
   await context.route('**/character_birthdays.json*', r => r.fulfill({json: {entries: []}}));
   // 端末の日別キャッシュを「全日まとめて読む」読み出し（3つの保存先をまとめて読む読み取り専用の取引）を数える。
   await context.addInitScript(() => {
-    window.__bulkReads = 0;
+    window.__bulkReads = 0; window.__dayReads = [];
     const original = IDBDatabase.prototype.transaction;
     IDBDatabase.prototype.transaction = function (stores, mode) {
       if (this.name === 'database-viewer-parts-v1' && Array.isArray(stores) && stores.includes('history-days') && mode !== 'readwrite') window.__bulkReads++;
       return original.call(this, stores, mode);
+    };
+    // 1日ぶんの本文の読み出し。中身があった日だけを数える（無い日は「まだ無い」と確かめただけ）。
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      const request = get.call(this, key);
+      if (this.name === 'history-days') request.addEventListener('success', () => { if (request.result) window.__dayReads.push(String(key).split('|').at(-1)); });
+      return request;
     };
   });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   const open = async () => {
+    await page.goto('about:blank'); // 同じ住所へ移るだけでは読み直しにならず、2回目を確かめられない（2026-12-25）
     await page.goto(`http://127.0.0.1:${server.address().port}/#s=AKfycbTEST${'x'.repeat(40)}`);
     await page.waitForSelector('.grid', {timeout: 30000});
     await page.waitForFunction(() => !document.querySelector('#reload')?.disabled, null, {timeout: 30000});
   };
-  // 1回目（端末に何も無い）：部品を読んで保存する読み出しの1回だけ。保存したあとに全履歴を読み直さない。
+  const reads = () => page.evaluate(() => [window.__bulkReads, window.__dayReads.sort()]);
+  // 1回目（端末に何も無い）：部品を読んで保存する。保存したあとに読み直さない。
   await open();
-  assert.equal(await page.evaluate(() => window.__bulkReads), 1, '初回：部品を読む前の1回だけ');
-  // 2回目（端末に全日ある）：同じく1回だけ。
+  assert.deepEqual(await reads(), [0, []], '初回：保存したものを読み直さない');
+  // 2回目（端末に全日ある）：画面に出すために各日を1回だけ読む。続く更新では、変わりが無いので読み直さない。
   await open();
-  assert.equal(await page.evaluate(() => window.__bulkReads), 1, '2回目：保存済みでも読み直さない');
+  assert.deepEqual(await reads(), [0, ['2026-11-09', '2026-11-10']], '2回目：各日を1回だけ');
   // オフラインで開き直しても、端末の日別キャッシュから同じ日が出る（保存は前と同じに済んでいる）。
   const days = await page.evaluate(async () => {
     const {readViewerHistory} = await import('/viewer_parts.mjs');

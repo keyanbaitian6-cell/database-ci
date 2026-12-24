@@ -11,14 +11,14 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 // 差分読み込み用の日別キャッシュもIndexedDBに保存する。端末に覚える設定は接続先（スクリプトのID）・選んだ店・回っていない台の期間とゲーム数・バラエティ🌈の並べ方・付けた🌈だけで、
 // 利用者自身の閲覧ページ（database-viewer の保存名）とは別の名前を使う。スクリプトのIDはページに書かず、渡すリンクの # の後ろに付ける。
 import {parseSao, saoDayHtml, saoDays, saoRackHtml, saoSection} from './sao.mjs';
-import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
+import {fetchViewerDocument, loadViewerDays, rememberViewerHistory, syncViewerDays, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
 import {roundHalfAway, absentDayText, parseAbsentDays,
-  MERUHEN_STORES, netEstimateNote, netBreakdown, netBreakdownText, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, indexRecords, lowGamesNote,
-  meruhenRecords, mergeEvents, monthWeeks, pscubeRecords, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
+  MERUHEN_STORES, netEstimateNote, netBreakdown, netBreakdownText, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, lowGamesNote,
+  dayRacks, joinDayRacks, mergeEvents, monthWeeks, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
   IDLE_DAY_CHOICES, IDLE_DEFAULT_DAYS, IDLE_DEFAULT_GAMES, IDLE_GAMES_CHOICES, idleVarietyRacks, storeDays,
   sharedRainbowCanBatch, storedRainbowMarks, sendRainbowBatches, RAINBOW, lastRainbowDay, lastRainbowText, rackMark, storeHasRainbow,
-  RAINBOW_COUNT_DAYS, applyRainbowMarks, markTime, mergeMarks, varietyRecordRows, rackSuffix,
+  RAINBOW_COUNT_DAYS, applyRainbowMarks, keepRainbow, restoreRainbows, markTime, mergeMarks, varietyRecordRows, rackSuffix,
   ROTATION_DAYS, ROTATION_SORTS, byLongestGap, daysSinceRainbow, rackDays, rainbowVarietyMax, rotationOrder, windowDays,
   SUFFIX_PERIODS, hasSuffixSummary, suffixesOf, zoromeEndingsOf, suffixLabel, suffixReport,
   varietyWeek, varietyMaxRacksFor, rainbowTodayRows,
@@ -70,7 +70,9 @@ document.addEventListener('click',event=>{
 });
 let statsObserver;
 const state = {id: null, name: null, model: null, store: null, year: 0, month: 0, loading: false, notice: '',
-  birthdays: new Map(), eventHistory: null, eventCandidates: null, eventCandidatesStatus: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:''};
+  birthdays: new Map(), eventHistory: null, eventCandidates: null, eventCandidatesStatus: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:'',
+  // 画面に出している日ごとの記録（更新で変わらなかった日は使い回す）・同じ文字を1つだけ持つ表・🌈を付け直す前の値（2026-12-25）。
+  shown: {}, strings: new Map(), rainbowBefore: new Map()};
 const HISTORY_LOCAL_KEY='database-share-history-edits:';
 const historySending=new Set();
 
@@ -248,13 +250,32 @@ async function load() {
   }
 }
 
+/** 読んだ1日ぶんの行を、画面で使う小さな記録にする（元の行は持ち続けない。2026-12-25）。 */
+function dayBuilder(site) {
+  const {strings} = state;
+  return (day, rows) => dayRacks(site, rows, strings);
+}
+
+/**
+ * 読んだ内容を、画面に渡す形 {doc（見出し）, stamp（端末の保存の版）, days（日 → 小さな記録）} にそろえる。
+ * 部品で読めなかったとき（古いスクリプトの全文・旧形式の保存からの移行）は、全文を1つにまとめて小さな記録にする。
+ */
+function dayView(site, value) {
+  if (!value || value.days instanceof Map) return value;
+  const {records, ...doc} = value;
+  return {doc, stamp: null, days: new Map([['', {sig: null, value: dayBuilder(site)('', Array.isArray(records) ? records : [])}]])};
+}
+
 async function updateDocuments(loadingId) {
-  const base = `https://script.google.com/macros/s/${loadingId}/exec`;
+  const base = `https://script.google.com/macros/s/${loadingId}/exec`, held = state.shown;
+  // 部品で更新できるときは1日ずつ読む。いま画面に出している日は、変わっていなければ読み直さない（2026-12-25）。
+  const readDays = (q, site) => fetchViewerDocument(base + q, site, getJson, undefined,
+    parts => syncViewerDays(base, site, parts, getJson, dayBuilder(site), held[site]));
   const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates, pscubeAbsent, sao] = await Promise.allSettled(
     [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates', '?file=pscube-absent', '?file=sao']
-      .map((q, i) => i < 2 ? fetchViewerDocument(base + q, i === 0 ? 'meruhen' : 'pscube', getJson) : getJson(base + q)));
+      .map((q, i) => i < 2 ? readDays(q, i === 0 ? 'meruhen' : 'pscube') : getJson(base + q)));
   const doc = (r) => (r.status === 'fulfilled' && r.value && !r.value.error ? r.value : null);
-  const m = doc(meruhen), p = doc(pscube);
+  const m = dayView('meruhen', doc(meruhen)), p = dayView('pscube', doc(pscube));
   // どの店が何で失敗したかを、知らせの文にそのまま出す（2026-10-18）。
   const why = loadFailureText([['メルヘン', meruhen], ['P-STATION', pscube]]);
   if (loadingId !== state.id) return;
@@ -291,32 +312,35 @@ async function updateDocuments(loadingId) {
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
   for(const [site,value] of [['meruhen',m],['pscube',p]]) if(value) metadata.health[site]={
-    loaded_at:loadedAt,exported_at:value.exported_at ?? value.header?.exported_at,
-    sync_status:value.sync_status ?? value.header?.sync_status};
+    loaded_at:loadedAt,exported_at:value.doc.exported_at ?? value.doc.header?.exported_at,
+    sync_status:value.doc.sync_status ?? value.doc.header?.sync_status};
   state.historyNotice = fresh.eventHistory ? '' : '最新の履歴を取得できません。保存済みの履歴があれば表示します。';
   // 旧Googleスクリプトの全件応答も、端末履歴へ初回移行できる。
   // 日別の部品から組み立てた内容（history）で、その日がすべて端末の日別キャッシュにあるときは、rememberViewerHistory は
   // 何もしないので呼ばない（2026-11-22、Codexの点検 #10・Gemini H-5。呼ぶと端末の全履歴を一度にまとめて読み、2店分の
   // 内容と同時にメモリに載っていた）。確かめは1日ずつ読む viewerHistoryCovers（閲覧ページと同じ）。
+  // 1日ずつ読んだ分（days）は、syncViewerDays が読みながら端末に保存してある（2026-12-25）。
   const remember = async (site, doc) => {
+    if (!doc || doc.days instanceof Map) return;
     if (doc.history && Array.isArray(doc.records) && await viewerHistoryCovers(base, site, new Set(doc.records.map(r => r?.day).filter(d => typeof d === 'string')))) return;
     await rememberViewerHistory(base, site, doc, undefined, !doc.history);
   };
   try {
-    if (m) await remember('meruhen', m);
-    if (p) await remember('pscube', p);
+    await remember('meruhen', doc(meruhen));
+    await remember('pscube', doc(pscube));
     await saveOfflineMetadata(loadingId, metadata);
   } catch {
     if (loadingId === state.id) state.notice = '端末への保存に失敗しました。空き容量とブラウザの保存設定を確認してください。';
   }
-  const localM = m || await readViewerHistory(base, 'meruhen').catch(() => null);
-  const localP = p || await readViewerHistory(base, 'pscube').catch(() => null);
+  const localM = m || await loadViewerDays(base, 'meruhen', dayBuilder('meruhen'), held.meruhen).catch(() => null);
+  const localP = p || await loadViewerDays(base, 'pscube', dayBuilder('pscube'), held.pscube).catch(() => null);
   if (loadingId !== state.id) return;
   state.notice ||= (!m || !p) ? `一部の更新に失敗しました（${why}）。保存済みのデータを併用しています。` : '';
   showDocuments(localM, localP, metadata);
   flushHistoryEdits();
 }
 
+/** m（メルヘン）・p（P-STATION）は loadViewerDays・syncViewerDays・dayView が返す {doc, stamp, days}。無ければ null。 */
 function showDocuments(m, p, metadata = {}) {
   state.eventHistory = null;
   state.eventCandidates = parseEventCandidates(metadata.eventCandidates);
@@ -326,20 +350,24 @@ function showDocuments(m, p, metadata = {}) {
   try {
     if (metadata.eventHistory) state.eventHistory = parsePrivateHistory(mergeHistoryCells(metadata.eventHistory,localHistoryEdits(),{strict:false}));
   } catch (error) { state.historyNotice = `履歴ファイルを読めません：${error.message}`; }
-  const records = [...meruhenRecords(m), ...pscubeRecords(p)];
-  const byDay = indexRecords(records);
+  const parts = (view) => [...(view?.days.values() ?? [])].map(d => d.value);
+  const byDay = joinDayRacks([...parts(m), ...(p?.doc.format === 'pscube-viewer' ? parts(p) : [])]);
+  state.shown = {meruhen: m, pscube: p};
   // ほかの端末（閲覧ページ・共有ページ）で付け外しした🌈と、この端末の分（PCが取り込む前でも出す）。
   const sharedMarks = metadata.rainbow?.marks;
   const marks = mergeMarks(Array.isArray(sharedMarks) ? sharedMarks : [], localMarks());
-  applyRainbowMarks(byDay, marks);
-  const summaries = daySummaries(m);
+  // 使い回した日の🌈は、読んだときの値に戻してから付け直す（共有から消えた印を残さない）。
+  restoreRainbows(state.rainbowBefore);
+  applyRainbowMarks(byDay, marks, state.rainbowBefore);
+  const summaries = daySummaries(m?.doc);
   for (const issue of byDay.issues) if (issue.kind === 'conflict') summaries.delete(`${issue.store}|${issue.day}`);
-  const stores = [...Object.keys(MERUHEN_STORES), ...new Set(records.map(r => r.store).filter(s => s.startsWith('pscube:')))]
-    .filter(s => records.some(r => r.store === s) || [...summaries.keys()].some(k => k.startsWith(s + '|')));
+  const recorded = [...new Set([...byDay.keys()].map(key => key.slice(0, key.lastIndexOf('|'))))];
+  const stores = [...Object.keys(MERUHEN_STORES), ...recorded.filter(s => s.startsWith('pscube:'))]
+    .filter(s => recorded.includes(s) || [...summaries.keys()].some(k => k.startsWith(s + '|')));
   state.model = {
     byDay, stores, marks, health:metadata.health || {}, summaries,
-    events: mergeEvents(m?.date_events, metadata.events?.events, p?.date_events, metadata.pscubeEvents?.events),
-    exportedBySite: {meruhen:m?.exported_at ?? m?.header?.exported_at, pscube:p?.exported_at ?? p?.header?.exported_at},
+    events: mergeEvents(m?.doc.date_events, metadata.events?.events, p?.doc.date_events, metadata.pscubeEvents?.events),
+    exportedBySite: {meruhen:m?.doc.exported_at ?? m?.doc.header?.exported_at, pscube:p?.doc.exported_at ?? p?.doc.header?.exported_at},
   };
   if (!stores.includes(state.store)) state.store = stores.includes(store.get(STORE_KEY)) ? store.get(STORE_KEY) : stores[0];
   render();
@@ -1588,6 +1616,7 @@ async function toggleRainbow(key) {
     toast('🌈をこの端末に保存できませんでした。空き容量やブラウザの保存設定を確認して、もう一度押してください。');
     return;
   }
+  if (actual) keepRainbow(state.rainbowBefore, actual);
   r.rainbow = mark.on;
   r.rainbowAt = mark.updated_at;
   state.model.marks = mergeMarks(state.model.marks, [mark]);
@@ -1868,6 +1897,7 @@ async function connect(id) {
     state.model = null; state.eventHistory=null; state.eventCandidates=null; state.eventCandidatesStatus=null; state.historyDocument=null; state.historySaveNotice='';state.recommendationNotice='';
     document.querySelectorAll('.sheet-backdrop [data-close]').forEach(e=>e.click());
     state.historyRedraw=null;
+    state.shown = {}; state.strings = new Map(); state.rainbowBefore = new Map();
     app.innerHTML='<p class="status">保存した記録を読み込んでいます…</p>';
   }
   state.loading = false; reload.disabled = true;
@@ -1878,7 +1908,9 @@ async function connect(id) {
   reload.hidden = false;
   const base = `https://script.google.com/macros/s/${id}/exec`;
   try {
-    const results = await Promise.allSettled([readViewerHistory(base, 'meruhen'), readViewerHistory(base, 'pscube'), readOfflineMetadata(id)]);
+    // 1日ずつ読んで小さな記録にする。同じ接続先を開き直したときは、画面に出している日を使い回す（2026-12-25）。
+    const saved = site => loadViewerDays(base, site, dayBuilder(site), state.shown[site]);
+    const results = await Promise.allSettled([saved('meruhen'), saved('pscube'), readOfflineMetadata(id)]);
     const [m, p, metadata] = results.map(r => r.status === 'fulfilled' ? r.value : null);
     if (state.id !== id) return;
     const held = shareRefreshHeld(id);
