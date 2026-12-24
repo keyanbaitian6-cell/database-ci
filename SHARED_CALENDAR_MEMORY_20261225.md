@@ -5,7 +5,7 @@
 ## 1. 結論
 
 1. **読む間だけメモリが増えていた原因は、全日分の元の本文と行を同時に持つこと。** 解析そのものは重くない。1日ずつ「読む→照合→解析→小さな記録にする→元を捨てる」形にし、「最新を読む」では変わった日だけを差し替える。画面と計算は変えなくてよい。
-2. **目安は、Linux の Chromium の描画プロセスの最大で600MB以下（合格線）、400MB以下（目標）。** 架空15.3万件で、直した版は 初めて読む 498MB・開く 374MB・最新を読む 176MB。直す前は 964・530・1,011MB。
+2. **目安は、Linux の Chromium の描画プロセスの最大で600MB以下（合格線）、400MB以下（目標）。** 架空15.3万件で、直した版は 初めて読む 498MB（493〜604MB）・開く 374MB・最新を読む 176MB。直す前は 964・530・1,011MB。**余裕がいちばん少ないのは、初めて読むとき。**
 3. **実機の iPhone では測っていない。** 600MB は、確認できた低いほうの上限 1,536MB の8割（警告が出る量）の半分という推定の線。
 
 ## 2. iPhone の上限と落ち方
@@ -20,7 +20,7 @@
 | 上限は前面でも裏でも同じ。裏のページは、端末の空きが減ると先に終わる | [AvailableMemory.cpp](https://github.com/WebKit/WebKit/blob/main/Source/WTF/wtf/AvailableMemory.cpp)、[XNU memorystatus.md](https://github.com/apple-oss-distributions/xnu/blob/main/doc/vm/memorystatus.md) |
 | Android の Chrome は、JavaScript の上限が搭載メモリの4分の1（4GB機で1GB） | [V8 heap.cc](https://github.com/v8/v8/blob/main/src/heap/heap.cc) |
 
-- 3GB の iPhone（SE 第2世代など）の値は見つからなかった。2017年の 840MB は古い値で、いまの機種には当てはまらない。
+- 3GB の iPhone（SE 第2世代など）の値は見つからなかった。2017年の 840MB を仮に当て、実機で2倍にふくらむとみると、開く・最新を読むは収まり、初めて読むときだけ超える（推定）。
 
 ## 3. 方法の比較
 
@@ -47,4 +47,5 @@
 - Chromium 160 相当（V8 16.0）から、掃除の時期を決める式の既定が変わる。版が変わったら、基準の数字は取り直す。
 - Linux の bun は iPhone の Safari と同じエンジンだが、描画と通信が入らず、山の大きさは iPhone と一致しない。前後の比だけを見る。
 - iPhone で「勝手に読み直される」ときは、設定 → プライバシーとセキュリティ → 解析と改善 → 解析データ の `JetsamEvent_日時` に、メモリの使いすぎで終わった記録が残る（[Apple](https://developer.apple.com/documentation/xcode/acquiring-crash-reports-and-diagnostic-logs)）。
+- 測り直す目安は、2店の記録の合計が約24万件に近づいたとき（12/17 時点は 152,796件、1日に約1,000件ずつ増える）。iPhone 側で、読み終えて持つ量が直す前と同じくらいに戻る（推定）。
 - ふだんの見張りは `database_android/tool/test_share_memory_browser.mjs`。揺れる MB ではなく、同時に持つ日数・読む日数・1件あたりの大きさで合否を決める。
