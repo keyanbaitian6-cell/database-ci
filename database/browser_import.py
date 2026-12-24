@@ -594,7 +594,10 @@ OVERLAY_JS = (
     # click. Remembering a drag (in a file on the Python side, so it survives
     # both the page reload that "next rack" causes and closing the browser)
     # keeps the capture buttons next to whatever the user is actually clicking.
-    "  const {card, grip, mount, place, getScale} = window.databaseCaptureCard({id:'database-overlay', layout:window.__databaseLayout || {},\n"
+    # 規約・認証の画面では、サイトが窓の右下に認証のチェック（Cloudflare、300×65、端から約10px）を出す。カードがその上に
+    # 重なって見つけられなかった（2026-12-22・12-24 利用者）ので、この画面だけ下をあける。
+    "  const bottomSpace = /\\/(?:protection_redirect|cookies_permission)\\/?$/.test(location.pathname) ? 86 : 0;\n"
+    "  const {card, grip, mount, place, getScale} = window.databaseCaptureCard({id:'database-overlay', layout:window.__databaseLayout || {}, bottomSpace,\n"
     "    save:value => {window.__databaseLayout=value;window.pywebview.api.save_overlay_layout(JSON.stringify(value));}});\n"
     "  const currentStore = __dbDetectStore(location.hostname, location.pathname);\n"
     "  const currentStorePath = (__dbStoreSites[currentStore] && __dbStoreSites[currentStore].path) || currentStore || '';\n"

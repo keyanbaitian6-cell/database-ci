@@ -1,7 +1,8 @@
 /* 取り込み窓共通：メルヘンのカードの見た目、移動、倍率、配置保存。 */
 (() => {
   if (window.databaseCaptureCard) return;
-  window.databaseCaptureCard = ({id, layout={}, save=()=>{}}) => {
+  // bottomSpace：窓の下にあけておく高さ。サイトが下に出す認証のチェックなどに、カードを重ねない（動かす・大きくするときも）。
+  window.databaseCaptureCard = ({id, layout={}, save=()=>{}, bottomSpace=0}) => {
     const card = document.createElement('div');
     card.id = id;
     card.style.cssText = 'position:fixed;z-index:2147483647;background:#203044;color:#fff;padding:8px;display:flex;flex-direction:column;gap:6px;font:13px system-ui;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.4);width:176px';
@@ -9,7 +10,7 @@
     const place = (left, top) => {
       const r = card.getBoundingClientRect();
       card.style.left = Math.min(Math.max(0,left),Math.max(0,innerWidth-r.width-4))/scale+'px';
-      card.style.top = Math.min(Math.max(0,top),Math.max(0,innerHeight-r.height-4))/scale+'px';
+      card.style.top = Math.min(Math.max(0,top),Math.max(0,innerHeight-bottomSpace-r.height-4))/scale+'px';
     };
     const remember = () => {
       const r=card.getBoundingClientRect();

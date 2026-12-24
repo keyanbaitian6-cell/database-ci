@@ -375,7 +375,7 @@ AUTO_CAPTURE_JS = r'''
   const fitCard = () => {
     card.style.boxSizing = 'border-box';
     card.style.width = Math.min(216, (window.innerWidth - 8) / getScale()) + 'px';
-    card.style.maxHeight = Math.max(60, (window.innerHeight - 8) / getScale()) + 'px';
+    card.style.maxHeight = Math.max(60, (window.innerHeight - 8 - bottomSpace) / getScale()) + 'px';
     card.style.overflowY = 'auto';
     for (const child of card.children) child.style.flexShrink = '0';
     const rect = card.getBoundingClientRect();
@@ -388,6 +388,7 @@ AUTO_CAPTURE_JS = r'''
   card.insertBefore(tablesOnlyBox, switchBtn);
   card.insertBefore(autoStartRow, switchBtn);
   window.addEventListener('resize', fitCard);
+  grip.addEventListener('click', fitCard);  // －・＋で倍率を変えたあと、高さの上限を新しい倍率で決め直す
   new ResizeObserver(fitCard).observe(card);
   fitCard();
 '''
