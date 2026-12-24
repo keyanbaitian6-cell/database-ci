@@ -1998,6 +1998,17 @@ def rack_won(row):
     return False if no_hits(row) else None
 
 
+def day_results(rows):
+    """その日の台（店の全台）の勝ち負け（[rack_won]。分からない台は除く）。
+
+    差枚もグラフも1台も無い日は空（勝率に数えない。2026-12-24）。そういう日に分かるのは「大当たり0回＝マイナス」の
+    台だけなので、そのまま数えると実際の結果に関係なく必ず「勝率0%」になるため。
+    共有ページ `dayWon`・Android `dayOutcomesKnown` と同じ。"""
+    if not any(isinstance(r.get('graph_measurement'), dict) or rack_net(r)[0] is not None for r in rows):
+        return []
+    return [won for won in map(rack_won, rows) if won is not None]
+
+
 def show_win_rate(captured, judged):
     """カレンダーの1日に総差枚の代わりに勝率を出すか：差枚の分かる台が、勝ち負けの分かる台の
     半分に満たない日（2026-10-17 利用者「差枚を出せないところについては勝率を書いてほしい」）。

@@ -26,6 +26,7 @@ import {roundHalfAway, absentDayText, parseAbsentDays,
   monthDayList, periodWinRate, winRateYears, yearWinRates, loadFailureText,
   characterBirthdayCellLabel, characterBirthdaysOn, parseCharacterBirthdays,
   ALL_RACKS_SORTS, allRacksOrder, nonVarietyRacks, storeDayComment, eventComparison, machinePickups,
+  averageGames, gamesOnly, gamesTop, dayShareText,
   rackRecentHistory, searchStoreEntities, machineDayHistory, rackDayHistory, latestStoreComparison, sameMachineName,
   EVENT_TREND_CAVEAT, eventTrendNotes, storeTrendGuide, upcomingTrendNotes,
 } from './data.mjs';
@@ -52,12 +53,19 @@ document.addEventListener('click',event=>{
   if(event.target.closest('[data-daily-learning]') && state.id) {
     const openingId = state.id;
     // 店舗の切り替えは、この共有ページで見られる店舗だけ（ほかの店舗の候補は出さない）。
-    void openDailyLearning({store:state.store,target:defaultDailyTarget(),stores:state.model?.stores??[state.store],
+    const opening = openDailyLearning({store:state.store,target:defaultDailyTarget(),stores:state.model?.stores??[state.store],
       load:()=>loadDailyLearning(getJson,`https://script.google.com/macros/s/${openingId}/exec`),
       loadExtra:()=>refreshEventCandidatesForSheet(openingId),
       // P-STATIONの台番のリンク（サイトセブン）に使う機種の番号を、読み込み済みの台の記録から引く（2026-11-15）。
       records:s=>[...(state.model?.byDay??new Map())].filter(([key])=>key.startsWith(`${s}|`)).flatMap(([,rows])=>rows),
       extraTop:(s,target,rows)=>eventCandidatesBlock(s,target,{records:rows,inSheet:true})});
+    // 画面は呼んだその場で開く。スマホの「戻る」でも閉じる（layers）。
+    const dialog = document.querySelector('dialog.daily-sheet[open]');
+    if (dialog) {
+      const layer = addLayer(() => dialog.close());
+      dialog.addEventListener('close', () => dropLayers([layer]), {once: true});
+    }
+    void opening;
   }
 });
 let statsObserver;
@@ -347,7 +355,7 @@ function exportedText(text) {
   const t = Date.parse(text ?? '');
   if (!Number.isFinite(t)) return '';
   const d = new Date(t + 9 * 3600000);
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} 時点のデータ`;
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} 時点`;
 }
 
 function storeComparisonSection(model) {
@@ -365,12 +373,12 @@ function storeComparisonSection(model) {
           const active = x.store === state.store;
           const mainTone = x.winRate ? 'zero' : x.total != null ? tone(x.total) : 'zero';
           const mainText = x.winRate ? winRateText(x.won, x.judged)
-            : x.total != null ? compactSigned(x.total) : '—';
+            : x.total != null ? compactSigned(x.total) : x.averageGames != null ? `${count(x.averageGames)}G` : '—';
           const metaParts = x.winRate
             ? [`${x.won}/${x.judged}台`]
             : x.total != null
               ? [`平均${signed(x.averageNet)}`, x.winRatePct != null ? `勝率${x.winRatePct}%` : '', x.estimated ? '推定' : ''].filter(Boolean)
-              : ['記録なし'];
+              : x.averageGames != null ? ['平均回転数', '差枚なし'] : ['記録なし'];
           const canOpen = x.hasRacks || x.hasSummary;
           const mode = active ? (x.hasRacks ? 'day' : x.hasSummary ? 'summary' : 'none') : 'switch';
           const ctaText = active ? (canOpen ? '詳細を見る ›' : '表示中') : '切替 ›';
@@ -431,13 +439,16 @@ function render() {
     const cake = characterBirthdayCellLabel(birthdays.map(b => b.name));
     const date = Number(day.slice(8));
     const rate = net.winRate ? winRateText(net.won, net.judged) : '';
+    // 台の記録はあるが差枚も勝率も無い日は、平均回転数だけ出す（2026-12-24。空のままだと「記録なし」と見分けられない）。
+    const games = gamesOnly(net) ? `${count(averageGames(racks))}G` : '';
     const label = [`${state.month}月${date}日`, event, birthdays.length ? `キャラ誕生日 ${birthdays.map(b => b.label).join('、')}` : '',
-      rate ? `${net.judged}台中${net.won}台プラス、${rate}` : net.total != null ? `総差枚 ${signed(net.total)}` : ''].filter(Boolean).join('、');
+      rate ? `${net.judged}台中${net.won}台プラス、${rate}` : net.total != null ? `総差枚 ${signed(net.total)}` : games ? `平均${games}、差枚の記録なし` : ''].filter(Boolean).join('、');
     const inner = `<span class="date num">${date}</span>`
       + (event ? `<span class="event">${esc(event)}</span>` : '')
       + (cake ? `<span class="birthday">${esc(cake)}</span>` : '')
       + (rate ? `<span class="net num zero">${rate}</span>`
-        : net.total != null ? `<span class="net num ${tone(net.total)}">${compactSigned(net.total)}</span>` : '');
+        : net.total != null ? `<span class="net num ${tone(net.total)}">${compactSigned(net.total)}</span>`
+        : games ? `<span class="net num zero games">${games}</span>` : '');
     const cls = `day heat-${heat}${day === today.day ? ' today' : ''}${weekday === 0 ? ' sun' : weekday === 6 ? ' sat' : ''}${event ? ' has-event' : ''}`;
     return racks.length
       ? `<button type="button" class="${cls}" data-open="${day}" aria-label="${esc(label)}">${inner}</button>`
@@ -451,14 +462,14 @@ function render() {
     <section class="hero">
       <p class="kicker">${esc(storeLabel(state.store))}</p>
       <h1 class="headline num">${state.year}年${state.month}月</h1>
-      <div class="data-status" data-source-status><p>${esc(state.sources?.[site] ?? '保存済みデータを表示')}</p><p>元データ：${esc(exported || '書出日時不明')} ／ 最新営業日：${esc(days.at(-1) ?? 'なし')}</p></div>
+      <div class="data-status" data-source-status><p>${esc(state.sources?.[site] ?? '保存済みデータを表示')}</p><p><span class="keep">元データ：${esc(exported || '書出日時不明')}</span> ／ <span class="keep">最新営業日：${days.length ? esc(shortDateWeek(days.at(-1))) : 'なし'}</span></p></div>
       ${state.notice ? `<p class="data-warning" role="status">${esc(state.notice)}</p>` : ''}
       ${auxWarning(site)}
       ${issues.length ? `<details class="data-warning" data-record-issues><summary>${conflicts.length ? `内容が異なる${conflicts.length}台分を集計から除外しています` : '同一記録の重複を1件として集計しています'}</summary>${issues.map(i => `<p>${esc(i.day)} ${i.rack}番 ${esc(displayMachineName(i.machine))}：${i.kind === 'conflict' ? '内容が競合・集計保留' : '同一内容の重複'}（${i.count}件）</p>`).join('')}<p>保存元の記録は削除していません。</p></details>` : ''}
       <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
       <div class="month-stats" aria-label="月間の集計">
-        <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—'}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・${count(monthRate.won)} / ${count(monthRate.judged)}台プラス` : '勝率データなし'}</span></div>
-        <div class="month-stat" data-month-net><span class="stat-label">月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}</span><span class="stat-value num ${monthNet == null ? '' : tone(monthNet)}">${monthNet == null ? '—' : signed(monthNet)}<small>${monthNet == null ? '' : '枚'}</small></span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・延べ${count(monthNets.length)}台`}</span></div>
+        <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—'}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・<span class="keep">${count(monthRate.won)} / ${count(monthRate.judged)}台プラス</span>` : '勝率データなし'}</span></div>
+        <div class="month-stat" data-month-net><span class="stat-label">月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}</span><span class="stat-value num ${monthNet == null ? '' : tone(monthNet)}">${monthNet == null ? '—' : signed(monthNet)}<small>${monthNet == null ? '' : '枚'}</small></span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・<span class="keep">延べ${count(monthNets.length)}台</span>`}</span></div>
         ${monthRecords.length ? netBreakdownBox(monthRecords) : ''}
         ${exchange ? `<div class="exchange-summary" data-month-exchange><div class="exchange-head"><span>交換額換算（参考）</span><strong class="exchange-value num">${exchangeAmount}</strong></div><p class="exchange-rate">${exchange.loan}枚貸し・${exchange.payout}枚交換 ／ 1枚${exchange.payout === 50 ? '20' : `約${(1000 / exchange.payout).toFixed(2)}`}円で換算</p><p class="exchange-note">取得できた差枚だけの参考額です。<br>実収支ではありません。</p><details class="exchange-info"><summary>換算について</summary><p>過去月も現在指定の交換条件で換算しています。貸出・交換の枚数はそれぞれ1,000円相当として計算。現金投資時の貸出・交換の差は含みません。現金投資か持ちメダル遊技かによって収支は変わります。${monthNets.some(r => r.estimated) ? '元の差枚に推定値があれば、換算額にもその誤差を含みます。' : ''}差枚が分かる台だけの合計を換算し、差枚データがない月は「—」と表示します。</p></details></div>` : ''}
       </div>
@@ -484,7 +495,7 @@ function render() {
     <section class="stage" aria-label="イベントカレンダー">
       <div class="card">
         <div class="cal-bar">
-          <span class="cal-ym num" aria-hidden="true">${state.year}年${state.month}月</span>
+          <span class="cal-title" aria-hidden="true"><span class="cal-store">${esc(switchLabel(state.store, model.stores))}</span><span class="cal-ym num">${state.year}年${state.month}月</span></span>
           <div class="months">
             <button type="button" class="pill pill-outline" data-month="-1" aria-label="前の月">‹ 前の月</button>
             <button type="button" class="pill pill-outline" data-month="0" ${state.year === today.y && state.month === today.m ? 'disabled' : ''}>今月</button>
@@ -498,6 +509,7 @@ function render() {
           <span class="cal-key-item"><span class="cal-swatch sw-plus-1"></span>プラス</span>
           <span class="cal-key-item"><span class="cal-swatch sw-minus-2"></span>マイナス</span>
           <span class="cal-key-item"><span class="cal-swatch sw-event"></span>イベント</span>
+          ${cells.includes('"net num zero games"') ? '<span class="cal-key-item"><span class="cal-swatch sw-games"></span>○G＝平均回転数（差枚なし）</span>' : ''}
           <span class="cal-key-item"><span class="cal-swatch sw-empty"></span>記録なし</span>
         </div>
       </div>
@@ -505,7 +517,7 @@ function render() {
       ${upcomingEventCandidatesSection(candidateToday)}
       ${storeTrendGuideSection()}
       ${healthDetails()}
-      <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。＊＝前日までに入力した記録がないイベント。</p>
+      <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。差枚も勝率も出せない日は、1台あたりの平均回転数（○G）だけを出します。＊＝前日までに入力した記録がないイベント。</p>
     </section>`;
   fitMonthStats();
 }
@@ -838,6 +850,54 @@ function titleOfView(view) {
   return 'その日のまとめ';
 }
 
+/*
+ * スマホの「戻る」（Androidの戻るボタン・iPhoneの左端からのスワイプ）で、カレンダーごと閉じずに、開いた画面を1つずつ戻す
+ * （2026-12-24）。開いた画面を1段ずつ layers に積み（undo＝その段を画面から戻す処理）、ブラウザの履歴にも同じ数だけ
+ * 同じページの記録を積む。画面の「閉じる」「戻る」・Escで閉じたときは画面を先に変え、余った履歴を後ろで戻す。
+ */
+const layers = [];
+let settling = null;
+const historyDepth = () => Math.max(0, Number(window.history.state?.shareLayer) || 0);
+function syncHistory() {
+  if (settling) return;
+  try {
+    const depth = historyDepth();
+    if (depth > layers.length) {
+      // 終わりは popstate で分かる。届かなかったときも、次に画面を開いたら数え直せるように待ちを解く。
+      settling = setTimeout(() => { settling = null; }, 1000);
+      window.history.go(layers.length - depth);
+      return;
+    }
+    // 開いている間はブラウザにスクロール位置を動かさせない（戻った瞬間にカレンダーが上下に飛ばないように）。
+    window.history.scrollRestoration = layers.length ? 'manual' : 'auto';
+    for (let d = depth + 1; d <= layers.length; d++) window.history.pushState({shareLayer: d}, '');
+  } catch { /* 履歴を積めないブラウザでも、画面の「閉じる」「戻る」は使える */ }
+}
+function addLayer(undo) {
+  const layer = {undo};
+  layers.push(layer);
+  syncHistory();
+  return layer;
+}
+/** 画面の側で先に閉じた段を外す（もう外れている段は何もしない）。 */
+function dropLayers(closed) {
+  for (const layer of closed) {
+    const i = layers.indexOf(layer);
+    if (i >= 0) layers.splice(i, 1);
+  }
+  syncHistory();
+}
+window.addEventListener('popstate', () => {
+  if (settling) {
+    clearTimeout(settling);
+    settling = null;
+  } else {
+    const depth = historyDepth();
+    while (layers.length > depth) layers.pop().undo();
+  }
+  syncHistory();  // 「進む」で開いていない段へ来たときは、いまの画面の段へ戻す。
+});
+
 /**
  * 画面を重ねるシート（日付のシート・回っていない台・バラエティ🌈のシート）。[body] が画面ごとの中身、[onRow] が押せる行を
  * 押したとき（push で次の画面。いまの画面も渡す）、[onChange] が選択欄を変えたとき（rerender で描き直す）。
@@ -848,6 +908,7 @@ function titleOfView(view) {
  */
 function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) {
   const views = [first];
+  const opened = [];  // このシートが積んだ段（layers）。views と同じ数
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
   backdrop.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div>';
@@ -915,10 +976,16 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
     current.moreOpen = sheet.querySelector('details.more')?.open ?? false;
     views.push(view);
     render();
+    opened.push(addLayer(() => { opened.pop(); leave(); }));
   };
-  const back = () => {
+  // leave・hide は画面だけを変える。画面のボタンから来た back・close は、積んだ履歴も一緒に外す。
+  const leave = () => {
     views.pop();
     render();
+  };
+  const back = () => {
+    leave();
+    dropLayers([opened.pop()]);
   };
   // 日を変える。スクロール位置・折りたたみはそのまま（下の方を見ながら日を送れるように）。
   const changeDay = (view, day) => {
@@ -928,11 +995,15 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
     render();
   };
   const previous = document.activeElement;
-  const close = () => {
+  const hide = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey);
     document.body.style.overflow = '';
     previous?.focus?.();
+  };
+  const close = () => {
+    hide();
+    dropLayers(opened.splice(0));
   };
   const onKey = (e) => {
     if (e.key !== 'Escape') return;
@@ -943,6 +1014,7 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
     if (e.target.closest('[data-back]')) return back();
     if(e.target.closest('[data-history-retry]')) { flushHistoryEdits(); return; }
     const view = views[views.length - 1];
+    if (e.target.closest('[data-copy-day]')) { void copyDay(view.day); return; }
     if (e.target.closest('[data-event-compare]')) return push(eventCompareView(view.day));
     const rackHistory = e.target.closest('[data-rack-history-day]');
     if (rackHistory && view.kind === 'rack') {
@@ -1048,6 +1120,7 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
   document.body.style.overflow = 'hidden';
   document.body.append(backdrop);
   render();
+  opened.push(addLayer(() => { opened.pop(); hide(); }));
   return redrawKeepingPosition;
 }
 
@@ -1206,6 +1279,11 @@ function openDay(first) {
     main: `<span class="rack num">${r.rack}番${rackMark(r)}${suffixMark(r, digit)}</span><span class="machine" style="display:block">${esc(displayMachineName(r.machine))}</span>`,
     right: `${netCell(r)}<span class="small num">${count(r.games)}G</span>`,
   }));
+  const gamesRows = (list, from, index) => list.map((r, i) => ({
+    lead: from + i + 1, attrs: `data-machine-of="${index.get(r)}"`,
+    main: `<span class="rack num">${r.rack}番${rackMark(r)}</span><span class="machine" style="display:block">${esc(displayMachineName(r.machine))}</span>`,
+    right: `<span class="value num" style="display:block">${count(r.games)}G</span><span class="small num">BB ${r.bb}・RB ${r.rb}</span>`,
+  }));
   const netNameOf = (list) => (list.some(r => r.net != null && r.estimated) ? '推定差枚' : '差枚');
 
   const dayView = (view) => {
@@ -1214,6 +1292,8 @@ function openDay(first) {
     const index = new Map(racks.map((r, i) => [r, i]));
     const net = dayNet(racks);
     const {top, machines} = daySummary(racks);
+    // 差枚も勝率も無い日は、差枚の欄の代わりに回転数を出す（2026-12-24）。
+    const onlyGames = gamesOnly(net), byGames = onlyGames ? gamesTop(racks) : [];
     const netName = netNameOf(racks);
     const digit = suffixOf(view);
     return `
@@ -1230,14 +1310,22 @@ function openDay(first) {
       ${net.winRate ? `<p class="total total-card total-rate" data-win-rate><span class="label">勝率</span>
         <span class="value num zero">${winRateText(net.won, net.judged)}</span>
         <span class="sub num">${net.judged}台中${net.won}台プラス（${netName}の分からない台が多い日）</span></p>` : ''}
-      ${machinePickupSection(racks)}
+      ${onlyGames ? `<p class="total total-card total-rate" data-only-games><span class="label">平均回転数</span>
+        <span class="value num zero">${count(averageGames(racks))}G</span>
+        <span class="sub num">${net.racks}台の平均。この日は差枚の分かる記録がありません${lowGamesNote(racks)}</span></p>` : ''}
+      <p class="copy-day"><button type="button" class="pill pill-outline" data-copy-day>この日のまとめをコピー</button></p>
+      ${onlyGames ? `<h3>回転数TOP50</h3>
+      <p class="caption">回転数の多い順。台を押すと、その機種の台一覧が見られます。</p>
+      ${byGames.length ? tapList(gamesRows(byGames.slice(0, TOP_RACKS_OPEN), 0, index)) : '<p class="note">この日は回った台がありません。</p>'}
+      ${byGames.length > TOP_RACKS_OPEN ? `<details class="more"><summary>${TOP_RACKS_OPEN + 1}〜${byGames.length}位を見る（${byGames.length - TOP_RACKS_OPEN}台）</summary>
+        ${tapList(gamesRows(byGames.slice(TOP_RACKS_OPEN), TOP_RACKS_OPEN, index), TOP_RACKS_OPEN + 1)}</details>` : ''}` : `${machinePickupSection(racks)}
       <h3>TOP50</h3>
       <p class="caption">${netName}の多い順。台を押すと、その機種の台一覧が見られます。末尾を選ぶと、その末尾の台番に印が付きます（機種の台一覧にも引き継ぎます）。</p>
       ${top.length ? suffixPicker(digit) : ''}
       ${top.length ? tapList(rankRows(top.slice(0, TOP_RACKS_OPEN), 0, index, digit))
         : '<p class="note">この日は差枚がわかる台がありません。</p>'}
       ${top.length > TOP_RACKS_OPEN ? `<details class="more"><summary>${TOP_RACKS_OPEN + 1}〜${top.length}位を見る（${top.length - TOP_RACKS_OPEN}台）</summary>
-        ${tapList(rankRows(top.slice(TOP_RACKS_OPEN), TOP_RACKS_OPEN, index, digit), TOP_RACKS_OPEN + 1)}</details>` : ''}
+        ${tapList(rankRows(top.slice(TOP_RACKS_OPEN), TOP_RACKS_OPEN, index, digit), TOP_RACKS_OPEN + 1)}</details>` : ''}`}
       <h3>強かった機種10選</h3>
       <p class="caption">1台あたりの平均回転数（2台以上ある機種）</p>
       ${machines.length ? tapList(machines.map((x, i) => ({
@@ -1444,6 +1532,32 @@ function toast(text) {
   setTimeout(() => el.remove(), 4000);
 }
 
+/** その日のまとめを、LINEなどに貼れる文でコピーする（2026-12-24、data.mjs dayShareText）。 */
+async function copyDay(day) {
+  const key = `${state.store}|${day}`;
+  const text = dayShareText({store: state.store, day, event: state.model.events.get(key)?.name ?? '', racks: state.model.byDay.get(key) ?? []});
+  toast(text && await copyText(text) ? 'コピーしました。LINEやメモに貼り付けられます。' : 'コピーできませんでした。');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* 許可されない・使えないブラウザは、下の古い方法で */ }
+  const area = document.createElement('textarea'), focused = document.activeElement;
+  area.value = text;
+  area.readOnly = true;
+  area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+  document.body.append(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { /* 下で「できませんでした」と出す */ }
+  area.remove();
+  focused?.focus?.({preventScroll: true});
+  return copied;
+}
+
 /**
  * 🌈を付け外しする（2026-10-11、RAINBOW.md「共有ページから付ける」）。すぐ表示に入れ、この端末に残し、
  * スクリプトへこの端末の印を全部送る（送れなかった分も次に届く）。PCは同期フォルダに届いたファイルを取り込む。
@@ -1648,14 +1762,16 @@ function openSuffix() {
   const days = storeDays(state.model.byDay, state.store);
   if (!days.length) return;
   const net = (v) => (v == null ? '—' : signed(roundHalfAway(v)));
-  const average = (v) => (v == null ? '—' : v.toFixed(1));
+  const average = (v) => (v == null ? '—' : `${count(Math.round(v))}G`);
   const reportOf = (view) => suffixReport(state.model.byDay, state.store, view.day, SUFFIX_PERIODS[view.period][1]);
   const suffixRow = (report, s) => ({
     lead: s.averageNet == null ? '' : `${report.rankOf(s)}位`,
     attrs: `data-suffix="${s.suffix}"`,
-    main: `<span class="rack">${esc(s.label)}</span><span class="machine" style="display:block">平均G ${average(s.averageGames)}・${s.racks}台・${s.records}件</span>`,
+    main: `<span class="rack num">${esc(s.label)}・${s.racks}台・${s.records}件</span><span class="machine num" style="display:block">平均 ${average(s.averageGames)}</span>`,
     right: `<span class="value num ${s.averageNet == null ? 'zero' : tone(s.averageNet)}" style="display:block">${net(s.averageNet)}</span>`
-      + `<span class="small num">差枚あり${s.nets}件・プラス${s.nets ? Math.round(s.plus / s.nets * 100) : 0}%</span>`,
+      // 差枚の分かる件数は、記録の件数（左）と違うときだけ（狭い画面で左の平均回転数が切れないように。2026-12-24）。
+      + (s.nets ? `<span class="small num">${s.nets < s.records ? `<span class="suffix-nets">差枚あり${s.nets}件</span>` : ''}プラス${Math.round(s.plus / s.nets * 100)}%</span>`
+        : '<span class="small">差枚なし</span>'),
   });
   const ranking = (report, title) => {
     const top = report.ranked.filter(s => report.rankOf(s) <= 3);
@@ -1694,7 +1810,7 @@ function openSuffix() {
     if (!s.entries.length) return `<h2 id="sheet-title" class="sr-only">${esc(s.label)}の内訳</h2><p class="note">この期間に${esc(s.label)}の台はありません。</p>`;
     const listDays = [...new Set(s.entries.map(r => r.day))];
     return `<h2 id="sheet-title" class="sr-only">${esc(s.label)}の内訳</h2>
-      <p class="caption">${esc(storeLabel(state.store))}・${s.racks}台・${listDays.length}日・${s.records}件。平均差枚 ${net(s.averageNet)}・平均G ${average(s.averageGames)}。台を押すとその台のデータ。</p>
+      <p class="caption">${esc(storeLabel(state.store))}・${s.racks}台・${listDays.length}日・${s.records}件。平均差枚 ${net(s.averageNet)}・平均 ${average(s.averageGames)}。台を押すとその台のデータ。</p>
       ${listDays.map(d => `<h3 class="sheet-sub">${esc(dateLabel(d))}</h3>${tapList(s.entries.map((r, i) => [r, i]).filter(([r]) => r.day === d).map(([r, i]) => ({
         lead: '', attrs: `data-suffix-rack="${i}"`,
         main: `<span class="rack num">${r.rack}番${rackMark(r)}</span><span class="machine" style="display:block">${esc(displayMachineName(r.machine))}</span>`,
@@ -2357,6 +2473,7 @@ function start() {
   rememberName(viewerNameFrom(location.hash));
   const fromHash = scriptIdFrom(location.hash);
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  syncHistory();  // 画面を開いたまま再読み込みしたときに残る履歴の段を片付ける。
   const id = fromHash ?? scriptIdFrom(store.get(ID_KEY));
   if (id) connect(id);
   else showSetup();

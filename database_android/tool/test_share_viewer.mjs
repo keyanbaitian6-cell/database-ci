@@ -1088,3 +1088,56 @@ test('平均差枚−100.5は機種履歴と同じ−101で、末尾の−100と
   assert.equal(report.rankOf(a), 2);
   assert.deepEqual(report.leaders.map(s => s.suffix), [2]);
 });
+
+test('差枚もグラフも1台も無い日は、大当たり0回の台だけで「勝率0%」にしない（PC test_win_rate.py・Flutter win_rate_test.dart と同じ例）', async () => {
+  // 2026-12-24。グラフや差枚が載らなくなった日に分かるのは「大当たり0回＝マイナス」の台だけ。
+  const m = await import('../../share_viewer/data.mjs');
+  const rack = (day, n, extra) => ({store: 'saiwaichou', day, machine: n < 4 ? 'M' : 'N', rack: n, games: 3000, bb: 5, rb: 2, ...extra});
+  const plain = day => [rack(day, 1), rack(day, 2), rack(day, 3), rack(day, 4, {games: 2000, bb: 0, rb: 0}), rack(day, 5, {games: 0, bb: 0, rb: 0})];
+  const records = m.meruhenRecords({records: [...plain('2026-09-10'),
+    ...plain('2026-09-11').map(r => (r.rack === 1 ? {...r, graph_measurement: measurement([0, 80, 50])} : r))]});
+  const byDay = m.indexRecords(records);
+  const none = byDay.get('saiwaichou|2026-09-10'), some = byDay.get('saiwaichou|2026-09-11');
+  assert.deepEqual(none.map(m.rackWon), [null, null, null, false, null], '1台ごとの判定は今までどおり');
+  const day = m.calendarDay(none, null);
+  assert.deepEqual([day.total, day.captured, day.racks, day.judged, day.won, day.winRate], [null, 0, 5, 0, 0, false]);
+  assert.equal(m.dayHeatLevel(day), 'games', '記録なし（empty）とも勝率（rate）とも分ける');
+  assert.equal(m.dayHeatLevel(m.calendarDay([], null)), 'empty');
+  // グラフのある台が1台でもある日は、今までどおり大当たり0回の台も数える。
+  const next = m.calendarDay(some, null);
+  assert.deepEqual([next.judged, next.won, next.winRate], [2, 1, true]);
+  assert.equal(m.dayHeatLevel(next), 'rate');
+  // 月間勝率・ひとこと・店舗比較・イベントの比較・検索・台の推移にも数えない。
+  assert.deepEqual(m.periodWinRate(byDay, new Map(), 'saiwaichou', ['2026-09-10', '2026-09-11']), {judged: 2, won: 1, days: 1});
+  assert.equal(m.storeDayComment(byDay, 'saiwaichou', '2026-09-10'), '');
+  const [only] = m.latestStoreComparison(new Map([['saiwaichou|2026-09-10', none]]), new Map(), new Map(), ['saiwaichou']);
+  assert.deepEqual([only.heat, only.averageGames, only.winRatePct, only.hasRacks], ['games', 2200, null, true]);
+  const [shown] = m.latestStoreComparison(byDay, new Map(), new Map(), ['saiwaichou']);
+  assert.deepEqual([shown.day, shown.averageGames], ['2026-09-11', null]);
+  const events = m.mergeEvents([{store: 'saiwaichou', day: '2026-09-10', name: 'E', updated_at: '2026-09-01T10:00:00+09:00'}]);
+  assert.equal(m.eventComparison(events, byDay, 'saiwaichou', '2026-09-10').rounds[0].byMachine.get('N').judged, 0);
+  const days = ['2026-09-10', '2026-09-11'];
+  assert.deepEqual(m.searchStoreEntities(byDay, 'saiwaichou', days).machines.map(x => [x.machine, x.judged, x.won]), [['M', 1, 1], ['N', 1, 0]]);
+  // 機種だけを見るときも、その日の全台で決める（N の台だけ見ると差枚もグラフも無い）。
+  assert.deepEqual(m.machineDayHistory(byDay, events, 'saiwaichou', 'N', days).entries.map(e => [e.day, e.judged, e.won]), [['2026-09-11', 1, 0], ['2026-09-10', 0, 0]]);
+  assert.deepEqual(m.rackDayHistory(byDay, events, 'saiwaichou', 4, days).entries.map(e => e.won), [false, null]);
+  assert.deepEqual(m.rackRecentHistory(byDay, events, 'saiwaichou', 4, '2026-09-11').map(e => e.won), [false, null]);
+});
+
+test('この日のまとめをコピー：推定・勝率だけの日・記録なし・P-STATION', async () => {
+  const {dayShareText} = await import('../../share_viewer/data.mjs');
+  const rack = (n, extra) => ({store: 'saiwaichou', day: '2027-01-01', machine: 'ｼﾞｬｸﾞﾗｰ', rack: n, games: 3000, bb: 5, rb: 2, net: null, graph: null, estimated: false, ...extra});
+  const mixed = dayShareText({store: 'saiwaichou', day: '2027-01-01', event: '元日',
+    racks: [rack(1, {net: 500, estimated: true}), rack(2, {net: -200}), rack(3)]});
+  assert.equal(mixed, ['幸町 2027/1/1（金）', 'イベント：元日', '総差枚：+300枚（推定含む・3台中2台分）', 'プラス：2台中1台（勝率50%）',
+    '平均回転数：3,000G（3台）', '', '機種（合計差枚の多い順）', '1. ジャグラー +300枚（3台）', '', '台（差枚の多い順）',
+    '1. 1番 ジャグラー +500枚', '2. 2番 ジャグラー -200枚'].join('\n'));
+  // 差枚の分からない台が多い日は、カレンダーと同じく総差枚を出さない（一部の台だけの合計は小さく見えるため）。
+  const graph = end => ({baseline_y: 200.5, end_y: 200.5 - end});
+  const rate = dayShareText({store: 'saiwaichou', day: '2027-01-01',
+    racks: [rack(1, {net: 500}), rack(2, {graph: graph(30)}), rack(3, {graph: graph(-30)}), rack(4, {graph: graph(-30)})]});
+  assert.match(rate, /^幸町 2027\/1\/1（金）\nプラス：4台中2台（勝率50%）\n平均回転数/);
+  assert.doesNotMatch(rate, /差枚|イベント/);
+  assert.match(dayShareText({store: 'pscube:c740601:20', day: '2027-01-01', racks: [rack(1, {store: 'pscube:c740601:20', net: 100})]}), /^P-STATION（20スロ） 2027/);
+  assert.equal(dayShareText({store: 'saiwaichou', day: '2027-01-01', racks: []}), '');
+});

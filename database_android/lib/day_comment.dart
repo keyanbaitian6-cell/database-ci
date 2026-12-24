@@ -1,5 +1,5 @@
 import 'list_views.dart' show displayMachineName;
-import 'models.dart' show SlotRecord, signedMedals;
+import 'models.dart' show SlotRecord, dayOutcomesKnown, signedMedals;
 
 /// お店のひとこと（2026-11-04、利用者が選んだ「お店の昨日のひとこと」）。閲覧ページで、選んでいる日について出す。
 ///
@@ -182,23 +182,27 @@ String storeDayComment(
         .subtract(Duration(days: back))
         .toIso8601String()
         .substring(0, 10);
+    final before = byDay[other] ?? const <SlotRecord>[];
     final results = [
-      for (final r in byDay[other] ?? const <SlotRecord>[]) ?r.won,
+      if (dayOutcomesKnown(before))
+        for (final r in before) ?r.won,
     ];
     if (results.isNotEmpty) {
       recent.add((judged: results.length, won: results.where((w) => w).length));
     }
   }
+  final own = byDay[day] ?? const <SlotRecord>[];
+  final known = dayOutcomesKnown(own);
   return dayComment(
     day: day,
     event: event,
     racks: [
-      for (final r in byDay[day] ?? const <SlotRecord>[])
+      for (final r in own)
         (
           rack: r.rack,
           machine: r.machine,
           net: r.netValue,
-          won: r.won,
+          won: known ? r.won : null,
           estimated: r.netValue != null && r.netLabel == '推定差枚',
         ),
     ],

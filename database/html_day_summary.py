@@ -75,7 +75,7 @@ def build(normal_dir=NORMAL_DIR, other_dir=OTHER_DIR, db_path=None):
             continue  # ジャグラー・ハナハナの分が無い日は、その日の勝率にしない
         racks = {**part, **{k: v for k, v in other[day].items() if k not in part}}
         rows = [r for r in racks.values() if _counted(r)]
-        results = [w for w in (core.rack_won(r) for r in rows) if w is not None]
+        results = core.day_results(rows)
         days.append({'store': STORE, 'day': day, 'racks': len(rows), 'judged': len(results), 'won': sum(results),
                      'normal_from': 'html' if day in normal else 'database'})
     return {'format': FORMAT, 'version': VERSION, 'built_at': datetime.now().astimezone().isoformat(timespec='seconds'),

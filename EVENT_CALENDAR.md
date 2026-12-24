@@ -478,6 +478,11 @@ P’s CUBE のイベント（`database/PSCUBE_SYNC.md` の `date_events`）と�
   - **Googleの同期（履歴モード）**：Drive側は日別分割の一覧 v2（`MERUHEN_HISTORY_VIEWER` true）で動いていて、一覧の見出しはイベントしか引き継いでいなかったため、`viewer_history_adapters.js` のメルヘンの `mergeHeader` で、PCの入力の `day_summaries` を引き継ぐようにした（Androidのバックアップでは前のまま。`node build_viewer_parts.mjs` で `meruhen_cloud_sync.gs` を作り直す）。Google側へは利用者が同期プロジェクトに貼り替える。
   - **月間・年間の勝率**（2026-10-18 利用者「月ごとに月間の勝率出すのと、年間でも見れるページつくっておいてね」）：カレンダーの月の見出しの下に「月間の勝率○%（○日・○台中○台プラス）」。ボタン「月別・年間の勝率」で、年ごとに年間の勝率と1〜12月の勝率（勝ち負けの分かる日がある月だけ）、年は ‹ › と選択欄で送る、月を押すとその月のカレンダーへ。数え方は日ごとにカレンダーと同じ元（台データ、無い日はHTMLの集計）の台数を足して割る（日の勝率の平均ではない）。`data.mjs` の `periodWinRate`・`yearWinRates`・`winRateYears`。店ごと（長町南・P-STATIONも台データの日だけで出る）。
   - **試験**：`database/tests/test_html_day_summary.py`（数え方・対象外・ノーマル用JSONの無い日はDB・ジャグラーオンライン優先・閲覧用ファイルに集計だけ・壊れた集計を捨てる）、`tool/test_meruhen_cloud_sync.mjs`（履歴の一覧へ集計を引き継ぐ・Android入力で消さない・PCの新しい出力に置き換える。直す前は失敗）、`tool/test_share_viewer.mjs`（`daySummaries`・`calendarDay`）、`tool/test_share_viewer_browser.mjs`（台データのある日には出さない・形のおかしい日を捨てる・マスとシート・日付送り、320/393/1280px）。
+- **差枚もグラフも1台も無い日（2026-12-24）**：その日の勝ち負けは数えない（PC `core.day_results`・Android／閲覧ページ `dayOutcomesKnown`・共有ページ `dayWon` で同じ決まり）。分かるのが「大当たり0回＝マイナス」の台だけになり、実際の結果に関係なく「勝率0%」になるため。1台ごとの判定（`rack_won`）は変えない。グラフか差枚が1台でもある日も今までどおり。
+  - **共有ページだけ**、差枚も勝率も出せない日は、マス・店舗比較・日の画面に平均回転数（「4,204G」）を出し、日の画面は差枚TOP50の代わりに回転数TOP50を出す（`gamesOnly`）。記録の無い日とは背景を分け、凡例はその月にそういう日があるときだけ出す。
+- **スマホの「戻る」（2026-12-24、共有ページだけ）**：端末の「戻る」で、カレンダーごと閉じずに開いた画面を1つずつ戻す（`app.mjs` の `layers`）。画面を1つ開くごとに履歴を1段積み、画面の「閉じる」「戻る」・Escで閉じたときはその段を外す。何も開いていないときは今までどおり前のページへ。
+- **この日のまとめをコピー（2026-12-24、共有ページだけ）**：日の画面のボタンで、店・日付・イベント・総差枚・勝率・平均回転数・機種3つ・台5つを文にしてコピーする（`data.mjs` `dayShareText`）。採点と、接続先を含むリンクは入れない。
+- 試験：`tool/test_share_viewer_back_browser.mjs`（3つとも、320/393px）、`tool/test_share_viewer.mjs`、`database/tests/test_win_rate.py`、`test/win_rate_test.dart`。
 - **表示しない台**：幸町の聖闘士星矢 海皇覚醒（1279番台、稼働停止、2026-10-11）は、古い閲覧用ファイルに残っていても出さない（`isHiddenMachine`、PC `core.is_hidden_machine` と同じ）。
 - **公開**：`tool/stage_share_viewer.py` が、読むファイルの参照に中身から作った版 `?v=` を付ける（iPhoneが前の版のプログラムを覚えたまま古い画面を出したため、2026-10-10）。
 - **数え方**：推定差枚はPC・Androidと同じ規則をJSに移した（`net.mjs`）。実データの閲覧用ファイル15,004台で、PC（`core.meruhen_net_estimate_detail`）と値・※が全件一致。
