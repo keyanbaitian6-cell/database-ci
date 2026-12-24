@@ -279,6 +279,8 @@ AUTO_CAPTURE_JS = r'''
   const autoWaitReason = () => {
     if (document.readyState !== 'complete') return {error: 'ON・読み込み完了待ち'};
     if (window.jQuery && window.jQuery.active) return {error: 'ON・通信完了待ち'};
+    if (/\/protection_redirect\/?$/.test(location.pathname))
+      return {error: 'ON・確認画面で待機中。「同意する」を押し、右下に出る確認を済ませてください。'};
     const visible = el => !!(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
     const challenges = document.querySelectorAll('iframe[src*="captcha" i], iframe[src*="challenge" i], .g-recaptcha, .h-captcha, #challenge-running, #challenge-stage, dialog[open], [role="dialog"]');
     if (Array.from(challenges).some(visible)) return {error: 'ON・確認画面で待機中。手動で確認してください。'};

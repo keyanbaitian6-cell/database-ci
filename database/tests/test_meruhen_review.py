@@ -292,12 +292,19 @@ class AppLaunchReviewTests(unittest.TestCase):
         self.assertFalse(env['bulk_starting'])
         self.assertNotIn(mock.call(['!disabled']), env['bulk_button'].state.call_args_list)
 
+    def empty_folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
     def test_sources_include_starting_reservations_even_before_the_first_window_exists(self):
         env = dict(capture_tracker=forward_validation.CaptureWindowTracker(), bulk_starting=True,
-                   bulk_launcher=mock.Mock(), bulk_capture_pending=lambda: True)
+                   bulk_launcher=mock.Mock(), bulk_capture_pending=lambda: True, DATA_DIR=self.empty_folder(),
+                   error_log=mock.Mock())
         app_functions({'capture_open', 'open_sources', 'meruhen_held'}, env)
         self.assertEqual(env['open_sources'](), ('meruhen',))
         self.assertEqual(env['open_sources'](exclude='pscube'), ('meruhen',))
+        env['error_log'].record.assert_not_called()
 
     def test_daily_does_not_wait_on_a_closed_bulk_window_in_the_parent(self):
         tracker = forward_validation.CaptureWindowTracker()
@@ -638,7 +645,7 @@ class AuthHoldAppTests(unittest.TestCase):
         env['schedule_outputs'].assert_called_once_with(reason='人間認証待ち', backup=True)
         [line] = self.written(env)
         self.assertTrue(line.startswith('幸町・上が人間認証待ちのまま5分たちました。保存済みの分を先に'))
-        self.assertIn('週表・日次学習はこの窓が閉じるまで待ちます', line)
+        self.assertIn('取り込みの残っている店の日次学習は、この窓が閉じるまで待ちます', line)
 
     def test_nothing_saved_since_the_last_export_tells_without_writing(self):
         env, clock = self.namespace([self.window('w2', '幸町・上', 'auth')], unexported=False)

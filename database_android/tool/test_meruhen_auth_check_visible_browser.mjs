@@ -1,4 +1,4 @@
-// 規約・認証の画面では、サイトが窓の右下に認証のチェック（Cloudflare、300×65、端から10px）を出す。PCの取り込みカード
+// 規約の画面では、サイトが窓の右下に認証のチェック（Cloudflare、300×65、端から10px）を出す。PCの取り込みカード
 // （browser_import.OVERLAY_JS）がその上に重なり、利用者がチェックを見つけられなかった（2026-12-22・12-24、長町南・幸町）。
 // 偽のページで、チェックが隠れないこと・ほかの画面のカードは今までどおりなことを確かめる。サイトには触れない。
 import assert from 'node:assert/strict';
@@ -45,9 +45,10 @@ try {
     ['利用者の窓', '/nagamachiminami/protection_redirect', {width: 1310, height: 950}, {left: 926, top: 4, scale: 1.75}],
     ['小さい窓', '/saiwaichou/protection_redirect', {width: 620, height: 480}, {left: 400, top: 4, scale: 1}],
     ['下へ動かしたカード', '/nagamachiminami/protection_redirect', {width: 1310, height: 950}, {left: 1000, top: 700, scale: 1}],
-    ['Cookieの案内', '/cookies_permission', {width: 1310, height: 950}, {left: 926, top: 4, scale: 1.75}],
   ]) {
     const page = await open(path, viewport, layout);
+    // 自動取り込みの待ちの文は、この画面で何をすればよいかを書く（2026-12-24）。
+    assert.match(await page.evaluate(() => window.__databaseAutoWaitReason().error), /確認画面で待機中。「同意する」を押し/);
     await page.locator('#agree').click();
     await page.waitForSelector('#check');
     // チェックは端から中央まで、どこも隠れていない（カードと同じ重なり順でも、位置が重ならないことを見る）。
@@ -82,6 +83,7 @@ try {
   const wide = await open('/nagamachiminami/rack_info', {width: 1310, height: 950}, {left: 926, top: 4, scale: 1.75});
   const full = await card(wide);
   assert.ok(full.y + full.height > 860, `ふつうの画面のカードが短くなった（下端 ${full.y + full.height}）`);
+  assert.doesNotMatch(await wide.evaluate(() => (window.__databaseAutoWaitReason() || {error: ''}).error), /「同意する」を押し/);
   await wide.locator('#database-overlay button[title="大きくする"]').click();
   await wide.waitForTimeout(150);
   const grown = await card(wide);
@@ -91,7 +93,7 @@ try {
   assert.ok(Math.abs((await card(low)).y - 120) < 2, 'ふつうの画面のカードの位置が変わった');
   await low.close();
   assert.deepEqual(errors, []);
-  console.log('規約・認証の画面で認証のチェックが隠れず、ふつうの画面のカードは変わらないことを確認しました。');
+  console.log('規約の画面で認証のチェックが隠れず、ふつうの画面のカードは変わらないことを確認しました。');
 } finally {
   await browser.close();
 }

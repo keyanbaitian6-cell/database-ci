@@ -29,6 +29,7 @@ from time import monotonic, time as wall_clock
 from urllib.parse import parse_qs, quote, urlparse
 
 from auto_capture import AUTO_CAPTURE_JS, AutoCapture
+import capture_wait
 import error_log
 from file_io import atomic_writer, take_notice, write_notice
 from meruhen_bulk_registry import BulkRegistry, EmptyMachineTables
@@ -594,9 +595,9 @@ OVERLAY_JS = (
     # click. Remembering a drag (in a file on the Python side, so it survives
     # both the page reload that "next rack" causes and closing the browser)
     # keeps the capture buttons next to whatever the user is actually clicking.
-    # 規約・認証の画面では、サイトが窓の右下に認証のチェック（Cloudflare、300×65、端から約10px）を出す。カードがその上に
+    # 規約の画面では、「同意する」のあと、サイトが窓の右下に認証のチェック（Cloudflare、300×65、端から約10px）を出す。カードがその上に
     # 重なって見つけられなかった（2026-12-22・12-24 利用者）ので、この画面だけ下をあける。
-    "  const bottomSpace = /\\/(?:protection_redirect|cookies_permission)\\/?$/.test(location.pathname) ? 86 : 0;\n"
+    "  const bottomSpace = /\\/protection_redirect\\/?$/.test(location.pathname) ? 86 : 0;\n"
     "  const {card, grip, mount, place, getScale} = window.databaseCaptureCard({id:'database-overlay', layout:window.__databaseLayout || {}, bottomSpace,\n"
     "    save:value => {window.__databaseLayout=value;window.pywebview.api.save_overlay_layout(JSON.stringify(value));}});\n"
     "  const currentStore = __dbDetectStore(location.hostname, location.pathname);\n"
@@ -1401,6 +1402,19 @@ def page_kind(url, store):
     return 'store_page'
 
 
+def check_page_message(url):
+    """サイトの確認の画面で、利用者にしてもらうこと。決まった文の無い画面は None（2026-12-24 利用者の了解）。
+    規約の画面は「機種一覧へ進めませんでした」としか出ず（12/7〜24 に21回）、何を押せばよいか分からなかった。Cookieの案内は、
+    押すところが見当たらない（12/22 の記録）のに「済ませてください」と出ていた。"""
+    path = urlparse(url or '').path.rstrip('/')
+    if path.endswith('/protection_redirect'):
+        return ('利用規約の画面です。窓を選んで「同意する」を押し、右下に出る「私はロボットではありません」を済ませてください'
+                '（機種一覧が出たら続けます）。')
+    if path.endswith('/cookies_permission'):
+        return 'Cookieの案内の画面です。このまま進まないときは、この窓を閉じて、もう一度開いてください。'
+    return None
+
+
 def flash_taskbar(title, on, pid=None):
     """この処理の窓（題名が title で始まるもの）のタスクバーのボタンを点滅させる／止める（2026-11-28 利用者
     「タスクバー点滅させて」。人間認証待ちに気づけるように）。FlashWindowEx の FLASHW_TRAY|FLASHW_TIMERNOFG は、
@@ -1640,7 +1654,7 @@ class BulkStart:
             return False  # 起動時の空白ページは入口の移動枠を消費しない
         kind = page_kind(url, self.store)
         if kind == 'outside':
-            return self._wait_for_auth(f'認証・確認の画面です［{page_place(url)}］。'
+            return self._wait_for_auth(check_page_message(url) or f'認証・確認の画面です［{page_place(url)}］。'
                                        '窓を選んで済ませてください（済んだら続けます）。', url)
         if not bridge._overlay_ready.is_set():
             if self.state == 'running' and state['message'] == '保存処理中・完了待ち' and not any(
@@ -1648,6 +1662,9 @@ class BulkStart:
                 self.report('running', '保存処理は終了しました。画面の読み込み・操作準備を待っています。')
             return False  # 認証後や自動移動後の読み込み中も、直前の表示を保つ
 
+        check_page = check_page_message(url)
+        if check_page:
+            return self._wait_for_auth(check_page, url)
         waiting = self._waiting_for_check(window)
         if waiting and '確認画面' in waiting:
             return self._wait_for_auth('人間認証の画面です。窓を選んで済ませてください（済んだら続けます）。', url)
@@ -2728,6 +2745,13 @@ class _Bridge:
                     key in last_capture and key in progress and progress[key][0] == progress[key][1]
                     for key in captured)
                 capture_floor = min([last_capture[key] for key in captured] + observed) if verified else None
+                if verified and not empty:
+                    # この店・日は、一覧の全機種で表もグラフも残り0。窓が開いたままでも学習を始めてよい印を残す。
+                    # 台情報の無い機種がある日は、1窓の照合だけでは決めない（別窓の完了の判定と同じ）。
+                    try:
+                        capture_wait.note_complete(self._layout_folder, store_path, day, capture_floor)
+                    except OSError as error:
+                        error_log.record(self._layout_folder, 'capture_wait.note', error)
                 checked_list = (dict(machines=sorted(names), without_racks=sorted(empty), empty_links=sorted(empty_links))
                                 if verified and empty else None)
                 if checked_list:

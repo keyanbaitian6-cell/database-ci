@@ -1231,10 +1231,18 @@ def _main_window():
         return set(live)
 
     def open_sources(*, exclude=None):
-        """日次学習では、今後も保存し得る原本（または店）だけを待つ。メルヘンは、店の分かる窓ならその店だけ（meruhen_held）。"""
+        """日次学習では、今後も保存し得る原本（または店）だけを待つ。メルヘンは、店の分かる窓ならその店だけ（meruhen_held）。
+        表もグラフも残り0と確かめた店は、窓が開いていても待たない（2026-12-24 利用者の決定、capture_wait）。"""
         sources = []
         if exclude != 'meruhen':
-            sources.extend(sorted(meruhen_held()))
+            held = meruhen_held()
+            if held:
+                import capture_wait
+                try:
+                    held = capture_wait.still_held(DATA_DIR, held)
+                except Exception as error:  # noqa: BLE001 - 確かめられなければ、今までどおり待つ
+                    error_log.record(DATA_DIR, 'capture_wait.held', error)
+            sources.extend(sorted(held))
         if exclude != 'pscube' and capture_open('pscube'):
             sources.append('pscube')
         return tuple(sources)
@@ -1732,19 +1740,19 @@ def _main_window():
         # 残った窓がすべて人間認証待ちのまま5分たったら、1回だけ知らせて、保存済みの分を先に書き出す（2026-12-03 指摘1。
         # 11/29〜12/2 の4晩とも、認証待ちの窓が1つ残っただけで Google への書き出し・週表・日次学習がすべて待っていた）。
         # 一括の台帳の epoch・completed は変えないので、残った窓があとで閉じたときも、その窓の分は今までどおり書き出す。
-        # 週表・日次学習は、残った窓がまだ保存し得るので、今までどおり窓が閉じるまで待つ。
+        # 週表は、残った窓がまだ保存し得るので、今までどおり窓が閉じるまで待つ。日次学習は、残り0と確かめた店だけ待たない（2026-12-24）。
         # 前回の書き出しのあとに保存が無ければ（全窓が初めから認証待ち など）、同じ中身を書き直さない。
         stuck = bulk_auth_hold.check(waiting)
         if stuck and not daily_closing[0]:
             names = '、'.join(stuck)
             if meruhen_bulk.has_unexported_saves(DATA_DIR, DATA_DIR / 'database.sqlite3'):
                 logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・'
-                              'Googleへ書き出します。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を済ませるか、'
+                              'Googleへ書き出します。週表と、取り込みの残っている店の日次学習は、この窓が閉じるまで待ちます。窓で確認を済ませるか、'
                               '窓を閉じてください。\n')
                 schedule_outputs(reason='人間認証待ち', backup=True)
             else:
                 logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。前回の書き出しのあとに保存した分は'
-                              '無いため、書き出しはしません。週表・日次学習はこの窓が閉じるまで待ちます。窓で確認を'
+                              '無いため、書き出しはしません。週表と、取り込みの残っている店の日次学習は、この窓が閉じるまで待ちます。窓で確認を'
                               '済ませるか、窓を閉じてください。\n')
             logbox.see('end')
         if active:
@@ -2685,6 +2693,15 @@ def _main_window():
             text, level = f'日次学習：様子を読めませんでした（{type(error).__name__}）', 'error'
         if daily_worker.running:
             text += '／計算中'
+        try:
+            # 学習を待たせている窓（2026-12-24。1つだけ開いた窓が朝まで残り、何を待っているのか分からなかった）
+            import capture_wait
+            waiting = capture_wait.waiting_text(DATA_DIR, capture_tracker.windows(), open_sources(), datetime.now(JST))
+        except Exception as error:  # noqa: BLE001 - 知らせの不具合で状態の行を止めない
+            error_log.record(DATA_DIR, 'daily.waiting', error)
+            waiting = ''
+        if waiting:
+            text += f'／{waiting}'
         if daily_tick_at[0]:
             text += f'　最後の確認 {daily_tick_at[0]}'
         if problem:

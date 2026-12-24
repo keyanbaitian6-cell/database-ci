@@ -238,7 +238,7 @@ class CaptureWindowTracker:
         """source を渡せば表示名より優先する（2026-12-11 レビュー#7：名掛丁の一括窓は「ベガス名掛丁・上」で、
         表示名からはメルヘンの原本と分からなかった）。store は書き込み先の店が分かる窓（一括の窓）だけ。"""
         entry = {'process': process, 'label': label, 'source': source or window_source(label), 'bulk': bulk,
-                 'store': store}
+                 'store': store, 'opened': _clock()}
         self._entries.append(entry)
         return entry
 
@@ -247,6 +247,10 @@ class CaptureWindowTracker:
             self._entries.remove(entry)
         except ValueError:
             pass
+
+    def windows(self) -> list[dict]:
+        """開いている窓の並び（本体の画面に、学習を待たせている窓を出すため）。"""
+        return list(self._entries)
 
     def has_open(self, source: str | None = None, *, include_bulk=True) -> bool:
         """まだ動いているか、終了直後の後処理が済んでいない窓があるか。"""

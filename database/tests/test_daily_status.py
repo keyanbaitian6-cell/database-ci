@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import forward_validation  # noqa: E402
 import daily_learning_runtime as runtime  # noqa: E402
 from daily_learning import JST, Journal  # noqa: E402
 
@@ -176,7 +177,7 @@ def tick_functions(data_dir, *, check_pending_forward):
         'closing': [False], 'root': FakeRoot(), 'error_log': FakeErrors(), 'DATA_DIR': Path(data_dir),
         'daily_worker': FakeWorker(), 'daily_last': [None], 'sync_retry_running': [False],
         'told': [], 'daily_status': FakeLabel(), 'check_pending_forward': check_pending_forward,
-        'open_sources': lambda: (),
+        'open_sources': lambda: (), 'capture_tracker': forward_validation.CaptureWindowTracker(),
     })
     env['tell'] = env['told'].append
     exec(code, env)  # noqa: S102 - 試験用にアプリの関数を取り出すだけ
@@ -211,6 +212,18 @@ class DailyTickTest(Folder):
         self.assertEqual(len(env['root'].after_calls), 2)
         self.assertIn('日次学習', env['daily_status'].text)
         self.assertEqual(env['daily_worker'].starts, [])
+
+    def test_the_screen_names_the_window_that_holds_the_learning(self):
+        # 2026-12-24：1つだけ開いた窓が朝まで残り、3店の学習が何を待っているのか画面に出ていなかった。
+        env = tick_functions(self.root, check_pending_forward=lambda: None)
+        env['open_sources'] = lambda: ('meruhen',)
+        entry = env['capture_tracker'].add(object(), 'メルヘン')
+        env['refresh_daily_status']()
+        self.assertIn('／待っている窓：メルヘン（', env['daily_status'].text)
+        env['capture_tracker'].remove(entry)
+        env['refresh_daily_status']()
+        self.assertNotIn('待っている窓', env['daily_status'].text)
+        self.assertEqual(env['error_log'].records, [])
 
     def test_closing_stops_the_loop(self):
         env = tick_functions(self.root, check_pending_forward=lambda: None)
