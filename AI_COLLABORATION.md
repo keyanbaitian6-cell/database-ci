@@ -1676,6 +1676,7 @@
 | 待ちの文・待っている窓 | 済（試験） | 同上、`test_daily_status.py`、`test_meruhen_auth_check_visible_browser.mjs` |
 | 関係する画面試験 | 済 | 16本が合格 |
 | PCの全試験 | 済 | Windows、`TZ=JST-9`、全1,816件（足した22件を含む）OK。`discover` で読み込み、ファイルを3組（677・576・563件）に分けて同時に流し、2分51秒。初めに `tests.名前` で呼んだ回は、試験どうしの読み込みができず10件がエラー（呼び方の誤りで、コードの不具合ではない） |
+| CI（`4b0e3cb`、`database-ci`） | 成功 | 利用者「はい」で 10:57 に送信。full（約14分）・pc ubuntu（約2分）・pc windows（約7分）の3つ。https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51487098589 |
 | 実際の夜の動き | 未確認 | 次に取り込み窓が残った夜に、`run.log` の保存時刻と `data/capture-complete/` を見る |
 
 - **PCアプリを開き直すと効く**（1・3は本体、2と印は次に開く取り込み窓から）。全体ゲートは流していない（APK・Web公開のビルドは無い）。
