@@ -101,11 +101,15 @@ try {
     await page.goto(`${pageUrl}#s=${id}`);
     await page.waitForSelector('.grid');
 
-    // --- 並び（2026-12-25 利用者が見本で選択）：店のボタン → 月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計 ---
-    const order = ['.headline', '.anchors', '[data-month-line]', '.grid', '.lede', '.tools', '.store-compare', '[data-daily-learning]', '.month-stats'];
+    // --- 並び（2026-12-25 利用者が見本で選択）：店のボタン → 候補のボタン → 月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計 ---
+    const order = ['.headline', '.anchors', '[data-daily-learning]', '[data-month-line]', '.grid', '.lede', '.tools', '.store-compare', '.month-stats'];
     const tops = await page.evaluate(list => list.map(q => document.querySelector('#app ' + q)?.getBoundingClientRect().top ?? null), order);
     assert.ok(tops.every((top, i) => top != null && (i === 0 || top > tops[i - 1])), `並び順が違う（${width}px）：${order.map((q, i) => `${q}=${tops[i]}`).join(' ')}`);
     assert.ok(tops[order.indexOf('.grid')] < 860, `カレンダーが最初の画面に入る（${width}px）`);
+    // 「日次学習・採用中の候補」は、送らなくても見える（下の欄へ移って、利用者に「候補台が消えた？」と言われた。2026-12-25）
+    assert.equal(await page.locator('#app [data-daily-learning]').count(), 1, '候補のボタンは1つだけ');
+    assert.ok(await page.evaluate(() => { const r = document.querySelector('[data-daily-learning]').getBoundingClientRect(); return scrollY === 0 && r.top > 0 && r.bottom < innerHeight; }),
+      `候補のボタンが、開いてすぐの画面に入る（${width}px）`);
     // 上の1行は、下の「月間の集計」と同じ値
     const monthLine = () => page.evaluate(() => ({line: [...document.querySelectorAll('[data-month-line] strong')].map(e => e.textContent),
       stats: [...document.querySelectorAll('[data-month-rate] .stat-value, [data-month-net] .stat-value')].map(e => e.textContent),

@@ -491,7 +491,8 @@ function render() {
   const netTitle = `月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}`;
   const netTone = monthNet == null ? '' : tone(monthNet);
   const netValue = monthNet == null ? '—' : `${signed(monthNet)}<small>枚</small>`;
-  // 並び：見出し → 店のボタンと月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計・ひとこと（2026-12-25）。
+  // 並び：見出し → 店のボタン・候補のボタン・月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計・ひとこと（2026-12-25）。
+  // 候補のボタンは、一度「月間の集計」の欄へ下げたら利用者に「消えた？」と言われ、同じ日に店のボタンのすぐ下へ戻した。
   app.innerHTML = `
     <section class="hero">
       <p class="kicker">${esc(storeLabel(state.store))}</p>
@@ -506,6 +507,7 @@ function render() {
       <div class="anchors" role="group" aria-label="店舗">
         ${model.stores.map(s => `<button type="button" class="anchor" data-store="${esc(s)}" aria-pressed="${s === state.store}">${esc(switchLabel(s, model.stores))}</button>`).join('')}
       </div>
+      <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
       <p class="month-line" data-month-line><span>月間勝率<strong class="num">${rateValue}</strong></span><span>${netTitle}<strong class="num ${netTone}">${netValue}</strong></span></p>
     </div>
     <section class="stage" aria-label="イベントカレンダー">
@@ -547,7 +549,6 @@ function render() {
     ${storeComparisonSection(model)}
     ${saoSection(state.sao, shortDate)}
     <section class="hero month-detail">
-      <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
       <div class="month-stats" aria-label="月間の集計">
         <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${rateValue}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・<span class="keep">${count(monthRate.won)} / ${count(monthRate.judged)}台プラス</span>` : '勝率データなし'}</span></div>
         <div class="month-stat" data-month-net><span class="stat-label">${netTitle}</span><span class="stat-value num ${netTone}">${netValue}</span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・<span class="keep">延べ${count(monthNets.length)}台</span>`}</span></div>
