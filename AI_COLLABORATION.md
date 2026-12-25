@@ -1910,8 +1910,8 @@
 | 再発を捕まえる試験 | 済 | `test_share_viewer_insights_browser.mjs` の並び順を直し、「候補のボタンは1つだけ」「開いてすぐの画面に入る」を足した（320・393px）。前の版の組み立てでは落ち、直した版では通る |
 | JSの試験 | 済 | `test_*.mjs` 122本すべて合格（画面試験を含む）。最初は1本（`test_review_extraction`）が落ちた。画面の直しとは関係なく、ゲートの準備（`dev_env.sh`）を読み込まずに流したため、`python` が Windows の空の案内プログラムを指していた。準備をして流すと19件 OK。ほかの120本は、通った数が前の全体ゲートと同じ |
 | Pythonの試験 | 済 | `share_viewer` を読む5本、26件 OK |
-| 全体ゲート | 流していない（決まりの例外「全体ゲートのあとの小さな修正」） | 直前の全体ゲートは 12/25 11:21〜11:44（落ちた1本は直して合格）。そのあと変わったコードは、試験1本と今回のボタンの移動だけ。PC・Flutter の全試験はCIで流れる |
-| main への送信 | 済 | `649d20b` を `push_ci.py` で `database-ci` へ1回で送った（12/25 13:01）。CI [51721252793](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51721252793) は、この行を書いた時点で実行中 |
+| 全体ゲート | 手元では流していない（決まりの例外「全体ゲートのあとの小さな修正」）。CIで合格 | 直前の全体ゲートは 12/25 11:21〜11:44（落ちた1本は直して合格）。そのあと変わったコードは、試験1本と今回のボタンの移動だけ。**CIの full では、同じ `649d20b` の全体ゲートが ALL PASSED**（130項目 OK。PC・Flutter の全試験と、JSの122本を含む） |
+| main への送信 | 済 | `649d20b` を `push_ci.py` で `database-ci` へ1回で送った（12/25 13:01）。CI [51721252793](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51721252793) は成功（full・pc ubuntu・pc windows の3つとも） |
 | 共有カレンダーの公開 | 済（12/25 13:02） | `database-share` [`aae11f6`](https://github.com/keyanbaitian6-cell/database-share/commit/aae11f6)（source `649d20b`、版 `22bcc6fc8d19`）。Pages [51721303925](https://github.com/keyanbaitian6-cell/database-share/actions/runs/51721303925) 成功。公開URLの23ファイルが公開したコミットと一致。前の公開版と中身が違うのは `app.mjs` だけ |
 | 公開URLでの表示 | 済（PCの Chromium、Google へはつながず手元の写し） | 320・393・1280px幅、4店とも、上の表と同じ位置に出て、押すと今日の候補が開く。ページのエラー0 |
 | 利用者のiPhone | 未確認 | |
