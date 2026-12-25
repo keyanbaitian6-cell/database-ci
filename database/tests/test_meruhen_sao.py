@@ -301,6 +301,7 @@ class MeruhenSaoTests(unittest.TestCase):
 
     def test_finished_slots_go_on_to_sao_and_then_close(self):
         bridge = self.finished_slots()
+        bridge._note = mock.Mock()
         self.assertFalse(self.close(bridge), 'SAOが残っている間は閉じない')
         bridge._window.destroy.assert_not_called()
         opened = bridge._window.load_url.call_args.args[0]
@@ -314,13 +315,17 @@ class MeruhenSaoTests(unittest.TestCase):
         self.assertTrue(self.close(bridge))
         bridge._window.destroy.assert_called_once()
         bridge._window.load_url.assert_called_once()
+        # 抜けた日の原因を後から追えるよう、始めと終わりを窓の記録に残す（2026-12-26、幸町の12/25）。
+        self.assertEqual([c.kwargs['event'] for c in bridge._note.call_args_list], ['start', 'end'])
         self.assertEqual(self.notice(), '未取り込みの機種・グラフはありません。（自動取り込みを停止しました） 続けて幸町のSAO：全部そろいました。')
 
     def test_only_one_window_goes_on(self):
         first, second = self.finished_slots(), self.finished_slots()
         self.assertFalse(self.close(first))
         with mock.patch('meruhen_sao.process_lock.hold', return_value=False):   # ほかのプロセスの窓が鍵を持っている
+            second._note = mock.Mock()
             self.assertTrue(self.close(second))
+        second._note.assert_called_once_with('sao_follow', event='not_started', store='saiwaichou')
         second._window.load_url.assert_not_called()
 
     def test_windows_that_close_as_before(self):

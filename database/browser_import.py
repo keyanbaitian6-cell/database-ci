@@ -42,7 +42,7 @@ import meruhen_sao
 import pachinko
 from core import (EXCLUDED_MACHINE_NOTES, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
                   is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
-                  graph_done, machine_last_capture, machine_progress, no_hit_graph_wanted, no_hits, stale_capture_cutoff, progress_text,
+                  graph_done, has_graph, machine_last_capture, machine_progress, no_hit_graph_wanted, no_hits, stale_capture_cutoff, progress_text,
                   remember_for_undo, undo_last_save)
 
 BROWSER_URLS = {
@@ -503,7 +503,15 @@ GRAPH_EXTRACT_BODY = READ_DAY_JS + r'''
   // 種別（kind_code）は Python 側で見る：パチンコの台のページ（pachinko.py）も同じ作りのため。
   const kind = new URL(location.href).searchParams.get('kind_code');
   const svg = document.querySelector('svg.today');
-  if (!svg) return JSON.stringify({error: 'グラフを検出できません。個別台のグラフ画面を表示してください。'});
+  // graph_missing：台の番号・数値は出ているのに、グラフの欄だけが無いページ（2026-12-26 ベガス名掛丁）。
+  // 読み込み途中・エラーの画面は番号や数値が無いので、ここには入れない。
+  if (!svg) {
+    const rackNo = new URL(location.href).searchParams.get('rack_no');
+    const shown = document.body ? document.body.innerText || '' : '';
+    return JSON.stringify({error: 'グラフを検出できません。個別台のグラフ画面を表示してください。',
+      graph_missing: !!rackNo && shown.includes(rackNo + '番台') && /総回転数|最大持玉|当り履歴/.test(shown),
+      displayed_day: readDisplayedDay()});
+  }
   const path = svg.querySelector('.path-slump path');
   const zero = svg.querySelector('.back-line-middle line');
   if (!path || !zero) return JSON.stringify({error: 'ゼロ線またはグラフ線を検出できません。'});
@@ -1115,7 +1123,7 @@ def _clean_rack_scope(raw):
 
 
 def _find_next_ungraphed(store, day, machine, location, current_rack=None,
-                         rack_scope=None):
+                         rack_scope=None, graphless=()):
     """Shared by the manual "次の未取り込み台へ" button and the automatic
     advance-after-save path: the already-imported row (if any) for this
     store/day/machine that still has no graph, plus how many remain and how
@@ -1133,7 +1141,8 @@ def _find_next_ungraphed(store, day, machine, location, current_rack=None,
     pending = sorted(
         # 大当たり0回の台はグラフを取らないので、次の台にしない。
         # 個別リンクが無い台も取得対象としては残すが、移動先には選ばない。
-        (r for r in rows if not graph_done(r) and r.get('detail_url')),
+        # サイトにグラフの欄が無いと分かった台（graphless）も同じ。
+        (r for r in rows if not graph_done(r) and r.get('detail_url') and int(r['rack']) not in graphless),
         key=lambda r: int(r['rack']))
     if not pending:
         return None, 0, len(rows)
@@ -1700,7 +1709,7 @@ class BulkStart:
             return False
         if not self.started or self.state == 'auth':
             probe = window.evaluate_js('window.__databaseAutoProbe && window.__databaseAutoProbe()')
-            expected = ('machines',) if kind == 'list' else ('table', 'graph', 'no_racks', 'table_only_return')
+            expected = ('machines',) if kind == 'list' else ('table', 'graph', 'no_racks', 'table_only_return', 'graph_missing')
             if not isinstance(probe, dict) or probe.get('kind') not in expected:
                 if kind == 'list' and dynamic_kind_store(self.store) and self._empty_kind_list(window):
                     return self._reopen_kind(window, url)
@@ -1761,6 +1770,11 @@ def parse_session_args(args):
     return positional, store, bulk, slot
 
 
+# グラフの欄が無い台が何台続いたら「表だけ」に切り替えるか（skip_missing_graph）。
+GRAPHLESS_LIMIT = 2
+GRAPHLESS_LIMIT_WITH_GRAPHS = 10
+
+
 def no_racks_notice(day, machine):
     """台情報が無い機種を飛ばすときの案内。Android版 `noRacksNotice` と同じ文。"""
     month_day = f'{int(day[5:7])}/{int(day[8:10])}'
@@ -1768,7 +1782,7 @@ def no_racks_notice(day, machine):
             'この日は飛ばして、次の機種へ進みます。')
 
 
-def _next_step(store, day, machine, location, current_rack=None, rack_scope=None):
+def _next_step(store, day, machine, location, current_rack=None, rack_scope=None, graphless=()):
     """What to do after a save / on "次の未取り込み台へ": one place decides.
 
     kind: 'next' (jump to the next linked rack without a graph),
@@ -1788,14 +1802,18 @@ def _next_step(store, day, machine, location, current_rack=None, rack_scope=None
         rows = all_rows
     unlinked_racks = sorted(int(r['rack']) for r in rows
                             if not graph_done(r) and not r.get('detail_url'))
+    graphless_racks = sorted(int(r['rack']) for r in rows
+                             if not graph_done(r) and r.get('detail_url') and int(r['rack']) in graphless)
     target, remaining, total = _find_next_ungraphed(
-        store, day, machine, location, current_rack, rack_scope=scope)
+        store, day, machine, location, current_rack, rack_scope=scope, graphless=graphless)
     if total == 0:
         return dict(kind='no_rows', url=None,
                     text='この機種・日付の一覧をまだ取り込んでいません。先に一覧を取り込んでください。')
     if target is None:
-        if unlinked_racks or out_of_scope_racks:
+        if unlinked_racks or out_of_scope_racks or graphless_racks:
             skipped = []
+            if graphless_racks:
+                skipped.append(f'サイトにグラフが無い{_rack_list_text(graphless_racks)}')
             if out_of_scope_racks:
                 skipped.append(f'現在の一覧にない{_rack_list_text(out_of_scope_racks)}')
             if unlinked_racks:
@@ -1804,6 +1822,7 @@ def _next_step(store, day, machine, location, current_rack=None, rack_scope=None
                         url=machine_list_url(location, day, after=machine),
                         unlinked_racks=unlinked_racks,
                         out_of_scope_racks=out_of_scope_racks,
+                        graphless_racks=graphless_racks,
                         text=f'{"と".join(skipped)}はグラフ未取得のまま残し、次の機種へ進みます。')
         return dict(kind='machine_done', url=machine_list_url(location, day, after=machine),
                     text='この機種はすべて取り込み済みです。機種一覧へ移動します。')
@@ -2037,6 +2056,9 @@ class _Bridge:
         self._target_day = None
         self._direction = 'top'
         self._tables_only = False
+        self._tables_only_auto = False  # サイトにグラフが無く、自動で表だけに切り替えたか
+        self._graphless = set()         # グラフの欄が無かった台（店・日・台番号）
+        self._graphless_run = set()     # そのうち、最後にグラフを読めてから続いている分
         # 今回の取り込みを始めた時刻。その日の機種の表をこれより前に取ったきりなら取り直す
         # （昼に取った機種を、夜の取り込みで「済み」として飛ばさない。2026-10-04）。
         # 画面を開いたとき・自動取り込みをONにしたときに決める。
@@ -2055,6 +2077,7 @@ class _Bridge:
         # この窓の自動取り込みがスロットの残り0を確かめた店（別窓の完了を受け取ったときは None のまま）と、続けて取っているSAO。
         self._slots_done = None
         self._follow = None
+        self._note = lambda kind, **data: None  # 窓の動きの記録（meruhen-browser.log）。run_session が決める
         self._advance_generation = None
         self._auto_session = 0
         self._advance_session = None
@@ -2084,6 +2107,9 @@ class _Bridge:
                 raise ValueError('自動取り込みをOFFにし、保存の完了後に切り替えてください。')
             self._signal_path.unlink(missing_ok=True)
             self._tables_only = enabled
+            self._tables_only_auto = False
+            self._graphless.clear()
+            self._graphless_run.clear()
             self._pending_advance = None
             self._auto.loaded()
             return self.get_auto_capture()
@@ -2128,6 +2154,8 @@ class _Bridge:
                 self._completion_coverage = None
                 self._slots_done = None
                 self._saved_advances.clear()
+                self._graphless.clear()
+                self._graphless_run.clear()
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
             self._manual_continuation = False
@@ -2261,11 +2289,15 @@ class _Bridge:
         except Exception as error:  # noqa: BLE001 - SAOの準備の失敗で、スロットの完了を止めない
             error_log.record(self._layout_folder, 'sao.follow.start', error)
             return False
+        # 2026-12-26：幸町の12/25が抜けたとき、単独の窓の記録に「続けて取り始めたか」が無く、止まった場所が分からなかった。
         if follow is None:
+            self._note('sao_follow', event='not_started', store=store)
             return False
         if not is_allowed_url(follow.url):
+            self._note('sao_follow', event='url_refused', store=store)
             follow.close()
             return False
+        self._note('sao_follow', event='start', store=store, target=follow.url[-10:])
         self._follow = follow
         self.set_target_day('')
         self.set_auto_capture(True, self._auto.state()['seconds'])
@@ -2342,10 +2374,15 @@ class _Bridge:
                         # again in commit_auto_move after the awaited DB query.
                         self._auto.run_current(generation, lambda: self._window.evaluate_js(
                             'window.__databaseAutoMoveMachine(' + str(generation) + ')'))
-                    elif probe.get('kind') in ('no_racks', 'table_only_return'):
+                    elif self.following() and probe.get('kind') == 'graph_missing':
+                        # SAOの台は表だけでは残せないので、これまでどおり待つ（進まなければ check_follow が終える）。
+                        self._auto.pause('ON・待機：グラフを検出できません。', generation)
+                    elif probe.get('kind') in ('no_racks', 'table_only_return', 'graph_missing'):
                         # 「台情報なし」はその機種を飛ばす。表だけモードの台ページは一覧へ戻る。
-                        result = json.loads(self.next_ungraphed_rack(probe) if probe['kind'] == 'table_only_return'
-                                            else self.skip_machine_without_racks(probe))
+                        # グラフの欄が無い台は飛ばし、続くようなら表だけに切り替える。
+                        result = json.loads({'table_only_return': self.next_ungraphed_rack,
+                                             'no_racks': self.skip_machine_without_racks,
+                                             'graph_missing': self.skip_missing_graph}[probe['kind']](probe))
                         url = result.get('url')
                         self._auto.pause('ON・' + result.get('message', ''), generation)
                         if url and is_allowed_url(url):
@@ -2436,6 +2473,47 @@ class _Bridge:
     def submit_graph(self, raw):
         self._spawn('graph', self._checked(raw))
 
+    def _graphless_racks(self, store_path, day):
+        return {rack for store, saved_day, rack in self._graphless if (store, saved_day) == (store_path, day)}
+
+    def skip_missing_graph(self, probe):
+        """台の数値は出ているのにグラフの欄が無い台を飛ばす。続いたら、この窓を「表だけ取り込む」に切り替える。
+
+        2026-12-26 利用者の決定：ベガス名掛丁のサイトからグラフが消え、3つの窓がどれも最初の台で待ち続けた。
+        その日・店のグラフが1台も無ければ GRAPHLESS_LIMIT 台、すでにあれば（店全体で消えたのではなく、台の都合の
+        ことがある）GRAPHLESS_LIMIT_WITH_GRAPHS 台続いたとき。グラフを1台でも読めたら数え直す。
+        次に開いた窓は、またグラフありで始まる（グラフが戻れば今までどおり取る）。"""
+        store_path, day, rack = probe.get('store'), probe.get('day'), probe.get('rack')
+        waiting = json.dumps({'url': None, 'message': '待機：グラフを検出できません。'}, ensure_ascii=False)
+        if store_path not in STORE_NAMES or not day or type(rack) is not int:
+            return waiting
+        if probe.get('displayed_day') not in (None, day) or self._target_day not in (None, day):
+            return waiting
+        db = Store(self._db_path, timeout=MERUHEN_DB_WAIT)
+        try:
+            rows = db.rows(day, None, store_path)
+        finally:
+            db.close()
+        if not any(int(r['rack']) == rack for r in rows):
+            return waiting  # スロットの表に無い台（パチンコ・SAOなど）は、これまでどおり待つ
+        self._graphless.add((store_path, day, rack))
+        self._graphless_run.add((store_path, day, rack))
+        limit = GRAPHLESS_LIMIT_WITH_GRAPHS if any(has_graph(r) for r in rows) else GRAPHLESS_LIMIT
+        if len(self._graphless_run) < limit:
+            result = json.loads(self.next_ungraphed_rack(probe))
+            result['message'] = f'{rack}番台はサイトにグラフがありません。' + result.get('message', '')
+            return json.dumps(result, ensure_ascii=False)
+        with self._auto._lock, self._submit_lock:
+            if not self._auto.state()['enabled']:
+                return waiting
+            self._tables_only = self._tables_only_auto = True
+        message = (f'{STORE_NAMES[store_path]}の{int(day[5:7])}/{int(day[8:10])}は、{len(self._graphless_run)}台続けて'
+                   'サイトにグラフがありません。表だけの取り込みに切り替えました。')
+        error_log.note(self._layout_folder, 'meruhen.graphless', message)
+        result = json.loads(self.next_ungraphed_rack(probe))
+        result['message'] = message
+        return json.dumps(result, ensure_ascii=False)
+
     def next_ungraphed_rack(self, raw):
         """Look up which already-imported rack (for this store/day/machine)
         still has no saved graph, and hand back the site's own link to it.
@@ -2484,7 +2562,7 @@ class _Bridge:
                     'message': '現在の機種一覧にある台だけを対象にするため、機種一覧へ戻ります。'},
                     ensure_ascii=False)
             step = _next_step(db, day, machine, store_path, current_rack,
-                              rack_scope=rack_scope)
+                              rack_scope=rack_scope, graphless=self._graphless_racks(store_path, day))
         finally:
             db.close()
         reason = {'next': None, 'machine_done': 'all_done'}.get(step['kind'], step['kind'])
@@ -2790,8 +2868,10 @@ class _Bridge:
                 if not unlinked_skips:
                     return ''
                 items = []
-                for name, unlinked, out_of_scope in unlinked_skips.values():
+                for name, unlinked, out_of_scope, graphless in unlinked_skips.values():
                     parts = []
+                    if graphless:
+                        parts.append(f'サイトにグラフが無い{_rack_list_text(graphless)}')
                     if out_of_scope:
                         parts.append(f'現在の一覧にない{_rack_list_text(out_of_scope)}')
                     if unlinked:
@@ -2809,6 +2889,8 @@ class _Bridge:
                            if note else '未取り込みの機種・グラフはありません。')
                 if self._tables_only:
                     message = '未取り込みの表はありません。'
+                    if self._tables_only_auto:
+                        message += 'サイトにグラフが無いため、表だけ取り込みました。'
                 # 数秒遅く起動した窓にも、実際の保存時刻がその窓の基準を満たす場合は完了を伝えられる。
                 names = {machine_key(machine['name']) for machine in machines}
                 empty = names - set(progress) - {machine_key(machine['name']) for machine in machines
@@ -2855,7 +2937,8 @@ class _Bridge:
                                                    f'{machine["name"]}の現在の一覧を取り込んで、対象台を確認します。', prefix)},
                                               ensure_ascii=False)
                         step = _next_step(db, day, machine['name'], store_path,
-                                          rack_scope=rack_scope)
+                                          rack_scope=rack_scope,
+                                          graphless=self._graphless_racks(store_path, day))
                         if step['kind'] == 'next' and listed_url(step.get('url')):
                             return json.dumps({'url': step['url'], 'reason': 'graph',
                                                'message': with_unlinked_note(
@@ -2863,7 +2946,7 @@ class _Bridge:
                                               ensure_ascii=False)
                         if step['kind'] == 'machine_done_unlinked':
                             unlinked_skips[key] = (machine['name'], step['unlinked_racks'],
-                                                   step['out_of_scope_racks'])
+                                                   step['out_of_scope_racks'], step['graphless_racks'])
                             continue
                         if step['kind'] == 'machine_done' or table_empty:
                             continue
@@ -2984,6 +3067,8 @@ class _Bridge:
             self._children = [c for c in self._children if c.poll() is None]
             if self._children:
                 return False
+            if kind == 'graph':
+                self._graphless_run.clear()  # グラフを読めた。続けて無かった台の数を数え直す
             self._spawn_unlocked(kind, raw)
             return True
 
@@ -3015,6 +3100,7 @@ class _Bridge:
         self._children.append(subprocess.Popen(command, env={**os.environ,
             'DATABASE_ADVANCE_SIGNAL': str(self._signal_path),
             FOLLOW_ENV: '1' if self.following() else '0',
+            GRAPHLESS_ENV: json.dumps(sorted(self._graphless)),
             'DATABASE_CAPTURE_TABLES_ONLY': '1' if self._tables_only else '0'}))
         self._saves_started += 1
 
@@ -3072,6 +3158,18 @@ def _stub_root(tk):
 # スロットの完了後に続けてSAOを取っている窓の保存の処理か。人が見ていないので、エラーの画面を開いて待たず、窓へ知らせる
 # （画面が開いたままだと窓が閉じず、バックアップが朝まで始まらない）。
 FOLLOW_ENV = 'DATABASE_SAO_FOLLOW'
+
+# 窓が「サイトにグラフが無い」と確かめた台を、保存の処理へ渡す。保存のあとの「次の台」で同じページを開き直さないため。
+GRAPHLESS_ENV = 'DATABASE_GRAPHLESS'
+
+
+def graphless_from_env(store, day):
+    import os
+    try:
+        return {rack for saved_store, saved_day, rack in json.loads(os.environ.get(GRAPHLESS_ENV) or '[]')
+                if (saved_store, saved_day) == (store, day)}
+    except (TypeError, ValueError):
+        return set()
 
 
 def _show_error(messagebox, root, title, text, db_path, where):
@@ -3154,7 +3252,8 @@ def _confirm_table(payload_path, db_path, reports_folder):
         # so the browser's own status line is enough feedback. It also moves
         # straight on to the first rack that still lacks a graph.
         rack_scope = [int(r['rack']) for r in rows]
-        step = db.run(lambda store: _next_step(store, day, machine, location, None, rack_scope=rack_scope))
+        step = db.run(lambda store: _next_step(store, day, machine, location, None, rack_scope=rack_scope,
+                                               graphless=graphless_from_env(location, day)))
         head = f'{len(saved_rows)}台を保存しました。'
         no_hit = sum(1 for r in saved_rows if no_hits(r) and not no_hit_graph_wanted({**r, 'day': day}))
         if no_hit:
@@ -3236,7 +3335,8 @@ def _confirm_graph(payload_path, db_path, reports_folder):
         if rack_scope is None:
             rack_scope = [int(context['rack'])]
         step = db.run(lambda store: _next_step(store, context['day'], context['machine'], context['store'],
-                                               context['rack'], rack_scope=rack_scope))
+                                               context['rack'], rack_scope=rack_scope,
+                                               graphless=graphless_from_env(context['store'], context['day'])))
         direction = '上昇' if context['points'][-1][1] < context['baseline_y'] else '下降'
         saved = (f"{context['rack']}番台を保存しました"
                  f"（{context['games']}G・BIG{context['bb']}・REG{context['rb']}・終点{direction}）。")
@@ -3403,6 +3503,7 @@ def close_when_finished(bridge, window, data_dir, window_id=None, starter=None) 
             starter.mark_sao()
         return False
     if bridge._follow is not None:
+        bridge._note('sao_follow', event='end', store=bridge._follow.store, result=message[-200:])
         bridge._follow.close()
     write_notice(finished_path(data_dir, window_id), message)
     window.destroy()
@@ -3514,6 +3615,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     layout = load_browser_layout(data_dir, _desktop_rect())
     bridge = _Bridge(db_path, reports_folder, str(Path(__file__).resolve()), layout=layout, start_url=start_url)
     bridge._bulk = starter is not None
+    bridge._note = note
     placement = dict(layout['window'])
     title = 'database ブラウザ取り込み'
     if starter is not None:
@@ -3672,6 +3774,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     # ここまで来た＝窓が閉じた（自動で閉じた・×・中断のどれでも）。来ないまま消えたら、親画面は「予期せず終了」と出す。
     if starter is not None:
         starter.mark_closed()
+    if bridge.following() and not bridge._completed:
+        note('sao_follow', event='closed_midway', store=bridge._follow.store, result=bridge._auto.state()['message'][:160])
     note('closed', state=starter.state if starter is not None else None,
          message=str(starter.last_message)[:160] if starter is not None else None)
     if bridge._layout['window'].get('x') is not None:

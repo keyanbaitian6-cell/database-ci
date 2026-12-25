@@ -309,6 +309,14 @@ AUTO_CAPTURE_JS = r'''
       graphNumbersEmpty = {url: location.href, since: Date.now()};
     return Date.now() - graphNumbersEmpty.since < GRAPH_NUMBERS_WAIT_MS;
   };
+  // 台の数値は出ているのにグラフの欄だけが無いページ。あとから描かれることがあるので、同じページで
+  // GRAPH_NUMBERS_WAIT_MS 待ってから「グラフなし」とする（2026-12-26 ベガス名掛丁。待ち続けて止まっていた）。
+  let graphMissingSince = null;
+  const graphMissingSettled = () => {
+    if (!graphMissingSince || graphMissingSince.url !== location.href)
+      graphMissingSince = {url: location.href, since: Date.now()};
+    return Date.now() - graphMissingSince.since >= GRAPH_NUMBERS_WAIT_MS;
+  };
   window.__databaseAutoProbe = () => {
     if (autoCancelled || autoChanging) return {error: '切り替え待ち'};
     const waiting = autoWaitReason();
@@ -328,6 +336,12 @@ AUTO_CAPTURE_JS = r'''
     }
     else return {error: 'ON・対象ページ待ち（確認操作は行いません）'};
     const payload = JSON.parse(raw);
+    if (payload.graph_missing) {
+      if (graphMissingSettled())
+        return {kind: 'graph_missing', url: location.href, ...id, displayed_day: payload.displayed_day};
+      return {error: 'サイトにグラフがありません。出るかどうか少し待っています。'};
+    }
+    graphMissingSince = null;
     if (payload.error) return {error: payload.error};
     if (kind === 'graph' && graphNumbersPending(payload))
       return {error: '台の数値（総回転数・最大持玉など）の表示待ち'};
