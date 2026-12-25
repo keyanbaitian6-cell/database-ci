@@ -486,6 +486,12 @@ function render() {
       : event ? `<button type="button" class="${cls}" data-event-open="${day}" aria-label="${esc(label)}">${inner}</button>`
       : `<div class="${cls}" aria-label="${esc(label)}">${inner}</div>`;
   }).join('');
+  // 月間の勝率・差枚は、カレンダーの上の細い1行と、下の「月間の集計」の両方に同じ値を出す（2026-12-25 利用者が見本で選択）。
+  const rateValue = monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—';
+  const netTitle = `月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}`;
+  const netTone = monthNet == null ? '' : tone(monthNet);
+  const netValue = monthNet == null ? '—' : `${signed(monthNet)}<small>枚</small>`;
+  // 並び：見出し → 店のボタンと月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計・ひとこと（2026-12-25）。
   app.innerHTML = `
     <section class="hero">
       <p class="kicker">${esc(storeLabel(state.store))}</p>
@@ -494,31 +500,13 @@ function render() {
       ${state.notice ? `<p class="data-warning" role="status">${esc(state.notice)}</p>` : ''}
       ${auxWarning(site)}
       ${issues.length ? `<details class="data-warning" data-record-issues><summary>${conflicts.length ? `内容が異なる${conflicts.length}台分を集計から除外しています` : '同一記録の重複を1件として集計しています'}</summary>${issues.map(i => `<p>${esc(i.day)} ${i.rack}番 ${esc(displayMachineName(i.machine))}：${i.kind === 'conflict' ? '内容が競合・集計保留' : '同一内容の重複'}（${i.count}件）</p>`).join('')}<p>保存元の記録は削除していません。</p></details>` : ''}
-      <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
-      <div class="month-stats" aria-label="月間の集計">
-        <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—'}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・<span class="keep">${count(monthRate.won)} / ${count(monthRate.judged)}台プラス</span>` : '勝率データなし'}</span></div>
-        <div class="month-stat" data-month-net><span class="stat-label">月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}</span><span class="stat-value num ${monthNet == null ? '' : tone(monthNet)}">${monthNet == null ? '—' : signed(monthNet)}<small>${monthNet == null ? '' : '枚'}</small></span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・<span class="keep">延べ${count(monthNets.length)}台</span>`}</span></div>
-        ${monthRecords.length ? netBreakdownBox(monthRecords) : ''}
-        ${exchange ? `<div class="exchange-summary" data-month-exchange><div class="exchange-head"><span>交換額換算（参考）</span><strong class="exchange-value num">${exchangeAmount}</strong></div><p class="exchange-rate">${exchange.loan}枚貸し・${exchange.payout}枚交換 ／ 1枚${exchange.payout === 50 ? '20' : `約${(1000 / exchange.payout).toFixed(2)}`}円で換算</p><p class="exchange-note">取得できた差枚だけの参考額です。<br>実収支ではありません。</p><details class="exchange-info"><summary>換算について</summary><p>過去月も現在指定の交換条件で換算しています。貸出・交換の枚数はそれぞれ1,000円相当として計算。現金投資時の貸出・交換の差は含みません。現金投資か持ちメダル遊技かによって収支は変わります。${monthNets.some(r => r.estimated) ? '元の差枚に推定値があれば、換算額にもその誤差を含みます。' : ''}差枚が分かる台だけの合計を換算し、差枚データがない月は「—」と表示します。</p></details></div>` : ''}
-      </div>
-      ${comment ? `<div class="day-comment" data-day-comment><span class="stat-label">ひとこと</span><p>${esc(comment)}</p></div>` : ''}
-      <p class="lede">日付を押すと、機種別ピックアップ・差枚TOP50・強かった機種10選が見られます。</p>
     </section>
     <div class="stores">
       <span class="caption">店舗を選ぶ</span>
       <div class="anchors" role="group" aria-label="店舗">
         ${model.stores.map(s => `<button type="button" class="anchor" data-store="${esc(s)}" aria-pressed="${s === state.store}">${esc(switchLabel(s, model.stores))}</button>`).join('')}
       </div>
-    </div>
-    ${storeComparisonSection(model)}
-    ${saoSection(state.sao, shortDate)}
-    <div class="tools">
-      <button type="button" class="pill pill-outline tool-btn tool-btn-search" data-search-open>機種・台番を検索</button>
-      <button type="button" class="pill pill-outline tool-btn" data-idle-open>バラエティの回っていない台</button>
-      ${Object.hasOwn(MERUHEN_STORES, state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-variety-open>バラエティ${RAINBOW}</button>` : ''}
-      ${hasSuffixSummary(state.store) ? '<button type="button" class="pill pill-outline tool-btn" data-suffix-open>末尾別データまとめ</button>' : ''}
-      ${['nagamachiminami','saiwaichou'].includes(state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-event-history-open>${state.store==='saiwaichou'?'バラエティ履歴':'イベント履歴'}</button>` : ''}
-      <button type="button" class="pill pill-outline tool-btn" data-year-open>月別・年間の勝率</button>
+      <p class="month-line" data-month-line><span>月間勝率<strong class="num">${rateValue}</strong></span><span>${netTitle}<strong class="num ${netTone}">${netValue}</strong></span></p>
     </div>
     <section class="stage" aria-label="イベントカレンダー">
       <div class="card">
@@ -541,13 +529,39 @@ function render() {
           <span class="cal-key-item"><span class="cal-swatch sw-empty"></span>記録なし</span>
         </div>
       </div>
+      <p class="lede">日付を押すと、機種別ピックアップ・差枚TOP50・強かった機種10選が見られます。</p>
       ${upcomingTrendSection(candidateToday)}
       ${upcomingEventCandidatesSection(candidateToday)}
       ${storeTrendGuideSection()}
       ${healthDetails()}
       <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。差枚も勝率も出せない日は、1台あたりの平均回転数（○G）だけを出します。＊＝前日までに入力した記録がないイベント。</p>
+    </section>
+    <div class="tools">
+      <button type="button" class="pill pill-outline tool-btn tool-btn-search" data-search-open>機種・台番を検索</button>
+      <button type="button" class="pill pill-outline tool-btn" data-idle-open>バラエティの回っていない台</button>
+      ${Object.hasOwn(MERUHEN_STORES, state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-variety-open>バラエティ${RAINBOW}</button>` : ''}
+      ${hasSuffixSummary(state.store) ? '<button type="button" class="pill pill-outline tool-btn" data-suffix-open>末尾別データまとめ</button>' : ''}
+      ${['nagamachiminami','saiwaichou'].includes(state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-event-history-open>${state.store==='saiwaichou'?'バラエティ履歴':'イベント履歴'}</button>` : ''}
+      <button type="button" class="pill pill-outline tool-btn" data-year-open>月別・年間の勝率</button>
+    </div>
+    ${storeComparisonSection(model)}
+    ${saoSection(state.sao, shortDate)}
+    <section class="hero month-detail">
+      <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
+      <div class="month-stats" aria-label="月間の集計">
+        <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${rateValue}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・<span class="keep">${count(monthRate.won)} / ${count(monthRate.judged)}台プラス</span>` : '勝率データなし'}</span></div>
+        <div class="month-stat" data-month-net><span class="stat-label">${netTitle}</span><span class="stat-value num ${netTone}">${netValue}</span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・<span class="keep">延べ${count(monthNets.length)}台</span>`}</span></div>
+        ${monthRecords.length ? netBreakdownBox(monthRecords) : ''}
+        ${exchange ? `<div class="exchange-summary" data-month-exchange><div class="exchange-head"><span>交換額換算（参考）</span><strong class="exchange-value num">${exchangeAmount}</strong></div><p class="exchange-rate">${exchange.loan}枚貸し・${exchange.payout}枚交換 ／ 1枚${exchange.payout === 50 ? '20' : `約${(1000 / exchange.payout).toFixed(2)}`}円で換算</p><p class="exchange-note">取得できた差枚だけの参考額です。<br>実収支ではありません。</p><details class="exchange-info"><summary>換算について</summary><p>過去月も現在指定の交換条件で換算しています。貸出・交換の枚数はそれぞれ1,000円相当として計算。現金投資時の貸出・交換の差は含みません。現金投資か持ちメダル遊技かによって収支は変わります。${monthNets.some(r => r.estimated) ? '元の差枚に推定値があれば、換算額にもその誤差を含みます。' : ''}差枚が分かる台だけの合計を換算し、差枚データがない月は「—」と表示します。</p></details></div>` : ''}
+      </div>
+      ${comment ? `<div class="day-comment" data-day-comment><span class="stat-label">ひとこと</span><p>${esc(comment)}</p></div>` : ''}
     </section>`;
   fitMonthStats();
+}
+
+/** カレンダーより下の欄（店舗比較・月別年間）から店や月を変えたとき、変わったカレンダーが見える位置まで戻す（2026-12-25）。 */
+function showCalendarTop() {
+  app.querySelector('.stores')?.scrollIntoView({block: 'start'});
 }
 
 /**
@@ -2237,6 +2251,7 @@ function openYear() {
       state.month = Number(row.dataset.monthJump);
       row.closest('.sheet-backdrop').querySelector('[data-close]').click();
       render();
+      showCalendarTop();
     },
   });
 }
@@ -2476,6 +2491,7 @@ app.addEventListener('click', (e) => {
       state.store = target.dataset.compareStore;
       store.set(STORE_KEY, state.store);
       render();
+      showCalendarTop();
     } else if (mode === 'day' && target.dataset.compareDay) {
       openDay(target.dataset.compareDay);
     } else if (mode === 'summary' && target.dataset.compareDay) {

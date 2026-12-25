@@ -152,6 +152,9 @@ try {
     await closed();
     await atBase();
     assert.equal(await page.locator('.cal-ym').innerText(), '2026年10月');
+    // 「月別・年間」のボタンはカレンダーより下にある（2026-12-25）。戻った位置で、変わった月のカレンダーが見える。
+    await page.waitForTimeout(200);
+    assert.ok(await page.locator('.cal-title').evaluate(e => { const r = e.getBoundingClientRect(); return r.top >= document.querySelector('.local-nav').getBoundingClientRect().bottom && r.bottom <= innerHeight; }), '月を押したらカレンダーの見出しが見える');
 
     // 日次学習の画面も「戻る」で閉じる。画面の「閉じる」なら履歴を余らせない。
     await page.locator('[data-daily-learning]').click();
