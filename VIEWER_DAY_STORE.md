@@ -100,7 +100,7 @@ await store.migrateLegacy(key, {
 |🌈の週表・候補・最終🌈|`variety_week.dart`、`rainbow_today.dart`、`models.dart:lastRainbowDay`。7暦日、設置基準用の直近14記録日、台番の最終印は機種をまたぐ長期履歴|独立した印・外した時刻も統合。台の同機種推移と台番号の最終🌈を混同しない|
 |イベント週表・4大おすすめ|`event_history_model.dart`、`recommendations.dart`。表示週の台数・差枚・前週境界の判定・明示解除・更新時刻|差枚不明と0を区別。週の境界を含む既存条件を満たす入力と照合してから切替|
 |候補検証・過去の評価|`next_day_backtest.dart`、`focus_validation.dart`、凍結済み評価・候補記録|時系列入力・営業日・評価締切・観測時刻を維持。全期間の解析済み本文を保持せず、日別必要値の同値集計を別途実装|
-|共有カレンダー|`share_viewer/app.mjs` は別実装。起動時 `readViewerHistory` が全記録を集める|Flutterのみ切り替えても改善しない。共有の集計・週表・印の同値性も別に確認|
+|共有カレンダー|`share_viewer/app.mjs` は別実装。2026-12-25 から `loadViewerDays`・`syncViewerDays` で1日ずつ読み、画面で使う小さな記録だけを全日分持つ（それまでは `readViewerHistory` が全記録を集めてから直していた。`EVENT_CALENDAR.md`「読み方とメモリ」）|Flutterのみ切り替えても改善しない。共有の集計・週表・印の同値性も別に確認|
 
 ## 検証・次段階
 
@@ -144,7 +144,7 @@ await store.migrateLegacy(key, {
 | B5 | 入替・低稼働継続／🌈の週表・最終🌈／イベント週表・4大おすすめ | 店舗の全記録日の一覧から過去へ（`variety_idle.dart`）、7暦日と設置基準の直近14記録日、台番の最終🌈は長期（`rainbow_today.dart`・`variety_week.dart`）、表示週（`event_history_model.dart`・`recommendations.dart`） | 索引の店舗日一覧＋必要な日だけ。最終🌈は日別の小さな集計を別に持つ案を検討 | 各画面の表示を旧経路と総当たりで比較。差枚不明と0を区別 |
 | B6 | 答え合わせ・日別差枚・店の入れ方・探索の予想・候補一覧・日次学習（2026-12-17 決め直し。旧：候補検証・過去の評価） | 全日（`answer_check.dart`・`daily_net_page.dart`・`store_pattern.dart`）、直近数日（`exploratory_candidates.dart`）など。旧の対象 `next_day_backtest.dart`・`focus_validation.dart` は閲覧ページで使われていない | 日別の必要値の同値な集計を別に実装（全期間の本文を保持しない） | 凍結済みの評価の入力・結果と同じになることを確認してから切替 |
 | B7 | 起動時の全件読み込みを止める | `_start` の `loadViewerData`・`ViewerData.parse`、更新の `ViewerData.prepareMerge`・`saveViewerData` | 旧本体の読み書きをやめる（旧本体は消さない） | B1〜B6が全部旧経路と一致してから最後に |
-| 別 | 共有カレンダー | `share_viewer/app.mjs` は別実装。起動時に `readViewerHistory` が全記録を集める | 閲覧ページの切替とは別に、各画面と計算を範囲読み込みへ | 閲覧ページとは別に照合（対象画面は着手前に利用者へ確認） |
+| 別 | 共有カレンダー | `share_viewer/app.mjs` は別実装。2026-12-25 から1日ずつ読む（画面と計算は今までどおり、全日分の小さな記録を使う） | 閲覧ページの切替とは別に、各画面と計算を範囲読み込みへ | 閲覧ページとは別に照合（対象画面は着手前に利用者へ確認） |
 
 ### 切り替える順番と、各段階の合格条件
 

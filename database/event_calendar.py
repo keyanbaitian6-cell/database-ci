@@ -156,6 +156,7 @@ def meruhen_day_nets(db, location, first, last):
     """メルヘンの日ごとの総差枚（推定差枚。Android・閲覧ページの dailyNet と同じ：数値異常の台は数えず、
     推定できない台は足さない）。グラフ画像は読まない（必要な値だけSQLiteで取り出す）。"""
     totals = {}
+    known = set()  # 差枚かグラフのある台が1台でもある日（core.day_results と同じ決まり）
     query = ("SELECT day, machine, json_extract(payload,'$.games'), json_extract(payload,'$.bb'), json_extract(payload,'$.rb'),"
              " json_extract(payload,'$.max_hold'), json_extract(payload,'$.graph_measurement'),"
              " json_extract(payload,'$.jo_net') FROM days"
@@ -174,6 +175,11 @@ def meruhen_day_nets(db, location, first, last):
                'bb': bb, 'rb': rb, 'store': location, 'day': day}
         net, needs_check, _site = rack_net(row)
         _add_net(totals, day, net, needs_check, rack_won(row))
+        if net is not None or isinstance(measurement, dict):
+            known.add(day)
+    for day, entry in totals.items():
+        if day not in known:
+            entry['judged'] = entry['won'] = 0
     return totals
 
 
@@ -483,7 +489,7 @@ class MeruhenEvents:
             previous = db.last_rainbow_days(location, day)
         finally:
             db.close()
-        result = []
+        result, known = [], False
         for rack, machine, games, bb, rb, max_hold, measurement, jo_net, rainbow in rows:
             if is_hidden_machine(location, machine):
                 continue
@@ -499,6 +505,10 @@ class MeruhenEvents:
             result.append({'rack': rack, 'machine': machine, 'games': games or 0, 'bb': bb, 'rb': rb,
                            'net': net, 'needs_check': bool(needs_check), 'won': rack_won(row), 'rainbow': rainbow == 1,
                            'day': day, 'prev_rainbow': previous.get(int(rack))})
+            known = known or net is not None or isinstance(measurement, dict)
+        if not known:  # 差枚もグラフも1台も無い日は勝率に数えない（core.day_results と同じ決まり）
+            for r in result:
+                r['won'] = None
         return result
 
     def set_rainbow(self, location, day, rack, on):

@@ -55,6 +55,7 @@ List<DayNet> dailyNet(Iterable<SlotRecord> records, String store) {
           for (final r in byDay[day]!)
             if (r.netValue != null) r.netValue!,
         ];
+        final known = dayOutcomesKnown(byDay[day]!);
         return DayNet(
           day: day,
           total: nets.isEmpty ? null : nets.reduce((a, b) => a + b),
@@ -63,8 +64,8 @@ List<DayNet> dailyNet(Iterable<SlotRecord> records, String store) {
           needsCheck: byDay[day]!
               .where((r) => r.netValue != null && r.netNeedsCheck)
               .length,
-          judged: byDay[day]!.where((r) => r.won != null).length,
-          won: byDay[day]!.where((r) => r.won == true).length,
+          judged: known ? byDay[day]!.where((r) => r.won != null).length : 0,
+          won: known ? byDay[day]!.where((r) => r.won == true).length : 0,
         );
       }(),
   ];

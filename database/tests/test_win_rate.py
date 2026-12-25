@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from core import Store, rack_won, show_win_rate, win_rate_text
-from event_calendar import meruhen_day_nets, net_color, net_text, ZERO_COLOR
+from event_calendar import MeruhenEvents, meruhen_day_nets, net_color, net_text, ZERO_COLOR
 
 
 def measurement(heights):
@@ -61,6 +61,36 @@ class WinRateTests(unittest.TestCase):
         second = nets['2026-09-11']
         self.assertEqual((second['captured'], second['judged']), (2, 4))
         self.assertEqual(net_text(second), '+300')
+
+    def test_day_without_any_net_or_graph_is_not_a_zero_percent_day(self):
+        # 2026-12-24：差枚もグラフも1台も無い日に分かるのは「大当たり0回＝マイナス」の台だけ。そのまま数えると必ず「勝率0%」。
+        plain = [rack(1), rack(2), rack(3), rack(4, games=2000, bb=0, rb=0), rack(5, games=0, bb=0, rb=0)]
+        with_graph = [dict(r, day='2026-09-11') for r in plain]
+        with_graph[0]['graph_measurement'] = measurement([0, 80, 50])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'database.sqlite3'
+            db = Store(path)
+            try:
+                db.save(plain + with_graph)
+                nets = meruhen_day_nets(db, 'saiwaichou', '2026-09-10', '2026-09-11')
+            finally:
+                db.close()
+            window = {day: [r['won'] for r in MeruhenEvents(path).day_records('saiwaichou', day)] for day in nets}
+        self.assertEqual([rack_won(r) for r in plain], [None, None, None, False, None])  # 1台ごとの判定は今までどおり
+        first = nets['2026-09-10']
+        self.assertEqual((first['total'], first['captured'], first['judged'], first['won']), (None, 0, 0, 0))
+        self.assertEqual(net_text(first), '')
+        self.assertEqual(window['2026-09-10'], [None] * 5)
+        # グラフのある台が1台でもある日は、今までどおり大当たり0回の台も数える。
+        second = nets['2026-09-11']
+        self.assertEqual((second['judged'], second['won'], net_text(second)), (2, 1, '勝率50%'))
+        self.assertEqual(window['2026-09-11'], [True, None, None, False, None])
+
+    def test_html_day_summary_uses_the_same_rule(self):
+        import core
+        plain = [rack(1), rack(4, games=2000, bb=0, rb=0)]
+        self.assertEqual(core.day_results(plain), [])
+        self.assertEqual(core.day_results(plain + [rack(2, graph_measurement=measurement([0, 20, -30]))]), [False, False])
 
 
 if __name__ == '__main__':

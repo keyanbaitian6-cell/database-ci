@@ -85,7 +85,7 @@
     font-family: var(--font-display); font-weight: 700; margin: 0;
     font-size: clamp(30px, 8.5vw, 48px); line-height: 1.08; letter-spacing: -0.02em;
   }
-  .hero .lede { color: var(--color-slate); margin: 10px auto 0; max-width: 34em; font-size: 12.5px; line-height: 1.55; }
+  .lede { text-align: center; color: var(--color-slate); margin: 10px auto 0; max-width: 34em; font-size: 12.5px; line-height: 1.55; }
   .daily-entry { margin: 10px auto 0; }
   .daily-entry-btn {
     min-height: 38px; padding: 7px 16px; font-size: 13px; font-weight: 600;
@@ -128,6 +128,7 @@
   .day-comment p { margin:4px 0 0; font-size:13px; line-height:1.65; color:var(--color-ink); overflow-wrap:anywhere; }
   .data-status { max-width:540px; margin:8px auto 0; color:var(--color-slate); font-size:12.5px; line-height:1.5; }
   .data-status p { margin:0; }
+  .keep { display:inline-block; max-width:100%; }
   .data-warning { max-width:540px; margin:10px auto; padding:12px; border:1px solid #b37413; border-radius:12px; background:#fff8e8; font-size:13.5px; line-height:1.55; text-align:left; }
   .data-warning p { margin:5px 0; }
   /* 日次学習・採用中の候補（2026-11-12。4画面で同じ順：切り替え → 重要な注意 → 候補数 → 機種ごとの候補 → 開閉式の説明）。 */
@@ -184,6 +185,7 @@
   .month-stat { overflow-wrap:anywhere; }
   .stat-value { white-space:normal; overflow-wrap:anywhere; font-size:clamp(24px, 5.6vw, 32px); }
   .stat-detail, .exchange-rate, .exchange-note, .exchange-info, .net-breakdown { font-size:13px; }
+  .stat-detail { word-break:keep-all; }
   .stat-label, .exchange-head { font-size:13.5px; }
   .exchange-head { flex-wrap:wrap; }
   .month-stat + .month-stat { border-left:0; }
@@ -203,7 +205,7 @@
 
   /* 店舗の切り替え（2026-10-09 利用者「どこを選択してるかすぐわかるように。枠をつける・選択してるところは色つける」）：
      枠で囲んだ1本の帯に店舗を並べ、選んでいる店だけ青で塗る。 */
-  .stores { text-align: center; padding: 4px var(--gutter) 0; }
+  .stores { text-align: center; padding: 4px var(--gutter) 0; scroll-margin-top: calc(60px + env(safe-area-inset-top, 0px)); }
   .stores .caption { display: block; font-size: 12px; line-height: 16px; letter-spacing: -0.12px; color: var(--color-slate); margin-bottom: 6px; }
   .anchors {
     display: inline-flex; gap: 4px; padding: 4px; max-width: 100%; overflow-x: auto; scrollbar-width: none;
@@ -226,6 +228,13 @@
   }
   .tool-btn:hover { background: #f4f7fb; border-color: #9fb3cb; }
 
+  /* カレンダーの上に残す月間の2つの数字（2026-12-25）。入りきらない幅では2行になる。 */
+  .month-line { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 2px 18px; margin: 10px auto 0; padding-bottom: 10px; font-size: 12.5px; line-height: 1.5; color: var(--color-slate); }
+  .month-line span { white-space: nowrap; }
+  .month-line strong { margin-left: 6px; font-size: 17px; letter-spacing: -0.03em; }
+  .month-line strong:not(.plus, .minus) { color: var(--color-ink); }
+  .month-line small { margin-left: 3px; font-size: 12px; font-weight: 500; }
+
   /* Highlights Stage（カレンダー） */
   .stage { background: var(--color-studio-mist); padding: 20px max(12px, calc((100% - 980px) / 2)) 32px; }
   .card {
@@ -236,6 +245,8 @@
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
     padding: 10px 14px; background: #fafbfd; border-bottom: 1px solid #e5eaf1;
   }
+  .cal-title { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .cal-store { font-size: 13.5px; font-weight: 600; color: var(--color-slate); white-space: nowrap; }
   .cal-ym { font-family: var(--font-display); font-size: 17px; font-weight: 700; color: var(--color-ink); letter-spacing: -0.02em; }
   .months { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0; }
   .months .pill { min-height: 34px; padding: 5px 12px; font-size: 12.5px; background: #fff; border-color: #cbd5e1; }
@@ -259,7 +270,7 @@
   .day.heat-zero { background: #ffffff; }
   .day.heat-minus-1 { background: #fff7f2; }
   .day.heat-minus-2 { background: #ffeadd; }
-  .day.heat-rate { background: #f3f6fa; }
+  .day.heat-rate, .day.heat-games { background: #f3f6fa; }
   .day.heat-empty { background: #f7f7f9; }
   .day.heat-empty .date { color: #76767c; font-weight: 500; }
   .day.sun .date { color: #c23b2b; }
@@ -285,6 +296,7 @@
   .day .net.plus { color: #004ea8; }
   .day .net.minus { color: #9c3400; }
   .day .net.zero { color: #475569; }
+  .day .net.games { font-weight: 600; }
   .cal-key {
     display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 12px;
     padding: 9px 12px; background: #fafbfd; border-top: 1px solid #e5eaf1;
@@ -297,6 +309,7 @@
   .cal-swatch.sw-minus-2 { background: #ffeadd; }
   .cal-swatch.sw-event { background: #fef3c7; border-color: #ebd07c; }
   .cal-swatch.sw-empty { background: #f2f3f6; }
+  .cal-swatch.sw-games { background: #f3f6fa; border-color: #a9b8cb; }
   /* 更新・差枚の取得状況（パディングと余白を整え、カレンダー本体から分離）。 */
   details.card[data-health] { margin-top: 14px; padding: 12px 16px; border-radius: 16px; }
   details.card[data-health] > summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--color-ink); line-height: 1.5; }
@@ -393,6 +406,8 @@
   .total.total-card.total-plus { background: #f2f8ff; border-color: #c8e0fb; border-left-color: #0071e3; }
   .total.total-card.total-minus { background: #fff6f0; border-color: #f5d6c1; border-left-color: #d45510; }
   .total.total-card.total-rate { background: #f5f8fc; border-color: #d7e1ee; border-left-color: #4f6f99; }
+  .copy-day { margin: 10px 0 0; text-align: right; }
+  .copy-day .pill { min-height: 36px; font-size: 13px; background: #fff; border-color: #cbd5e1; }
   .total .label { font-size: 13px; font-weight: 600; letter-spacing: -0.1px; color: var(--color-slate); display: block; }
   .total .value { font-family: var(--font-display); font-size: clamp(36px, 9.5vw, 46px); font-weight: 700; line-height: 1.1; letter-spacing: -0.5px; display: block; margin-top: 2px; }
   .total .sub { font-size: 13px; letter-spacing: -0.15px; color: #525864; display: block; margin-top: 4px; line-height: 1.45; }
@@ -707,6 +722,7 @@
   .list .right { text-align: right; flex: none; }
   .list .value { font-size: 16.5px; font-weight: 700; line-height: 1.24; }
   .list .small { font-size: 12px; line-height: 16px; letter-spacing: -0.12px; color: var(--color-slate); }
+  .suffix-nets { display: block; }
   .rate-bar { display: block; width: 68px; height: 5px; margin: 4px 0 0 auto; border-radius: 9999px; background: #e6ecf3; overflow: hidden; }
   .rate-bar-fill { display: block; height: 100%; border-radius: 9999px; background: #7b8ea8; }
   .rate-bar-fill.good { background: #17805d; }
@@ -717,7 +733,8 @@
     .stage { padding: 14px 6px 28px; }
     .card { border-radius: 18px; }
     .cal-bar { padding: 10px 10px; justify-content: center; }
-    .cal-ym { font-size: 15.5px; width: 100%; text-align: center; }
+    .cal-title { width: 100%; justify-content: center; }
+    .cal-ym { font-size: 15.5px; }
     .months .pill { min-height: 34px; padding: 4px 10px; font-size: 12px; }
     .day, .blank { min-height: 78px; padding: 5px 3px 6px; gap: 2.5px; }
     .day .date { font-size: 12.5px; line-height: 20px; min-width: 20px; height: 20px; }
@@ -771,7 +788,7 @@
   .store-compare-card.heat-plus-1 { background: #f4f9ff; border-color: #d1e4fc; }
   .store-compare-card.heat-minus-1 { background: #fff8f3; border-color: #f3dccb; }
   .store-compare-card.heat-minus-2 { background: #ffede1; border-color: #efc4a7; }
-  .store-compare-card.heat-rate { background: #f4f7fb; border-color: #d4deec; }
+  .store-compare-card.heat-rate, .store-compare-card.heat-games { background: #f4f7fb; border-color: #d4deec; }
   .store-compare-card.heat-empty { background: #f7f7f9; border-color: #e2e5eb; }
   .store-compare-card.active {
     border-color: var(--color-pricing-blue);

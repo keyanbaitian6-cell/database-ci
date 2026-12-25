@@ -11,14 +11,14 @@ import {HISTORY_TYPES, parsePrivateHistory, historyDay, historySavedName, histor
 // 差分読み込み用の日別キャッシュもIndexedDBに保存する。端末に覚える設定は接続先（スクリプトのID）・選んだ店・回っていない台の期間とゲーム数・バラエティ🌈の並べ方・付けた🌈だけで、
 // 利用者自身の閲覧ページ（database-viewer の保存名）とは別の名前を使う。スクリプトのIDはページに書かず、渡すリンクの # の後ろに付ける。
 import {parseSao, saoDayHtml, saoDays, saoRackHtml, saoSection} from './sao.mjs';
-import {fetchViewerDocument, readViewerHistory, rememberViewerHistory, viewerHistoryCovers} from './viewer_parts.mjs';
+import {fetchViewerDocument, loadViewerDays, rememberViewerHistory, syncViewerDays, viewerHistoryCovers} from './viewer_parts.mjs';
 import {beginShareRefresh, prepareOffline, readOfflineMetadata, saveOfflineMetadata, shareRefreshHeld} from './offline.mjs';
 import {roundHalfAway, absentDayText, parseAbsentDays,
-  MERUHEN_STORES, netEstimateNote, netBreakdown, netBreakdownText, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, indexRecords, lowGamesNote,
-  meruhenRecords, mergeEvents, monthWeeks, pscubeRecords, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
+  MERUHEN_STORES, netEstimateNote, netBreakdown, netBreakdownText, exchangeValue, calendarDay, dayHeatLevel, compactSigned, dayNet, daySummaries, daySummary, displayMachineName, eventLabel, lowGamesNote,
+  dayRacks, joinDayRacks, mergeEvents, monthWeeks, scriptIdFrom, signed, storeLabel, TOP_RACKS_OPEN, viewerNameFrom, winRateText,
   IDLE_DAY_CHOICES, IDLE_DEFAULT_DAYS, IDLE_DEFAULT_GAMES, IDLE_GAMES_CHOICES, idleVarietyRacks, storeDays,
   sharedRainbowCanBatch, storedRainbowMarks, sendRainbowBatches, RAINBOW, lastRainbowDay, lastRainbowText, rackMark, storeHasRainbow,
-  RAINBOW_COUNT_DAYS, applyRainbowMarks, markTime, mergeMarks, varietyRecordRows, rackSuffix,
+  RAINBOW_COUNT_DAYS, applyRainbowMarks, keepRainbow, restoreRainbows, markTime, mergeMarks, varietyRecordRows, rackSuffix,
   ROTATION_DAYS, ROTATION_SORTS, byLongestGap, daysSinceRainbow, rackDays, rainbowVarietyMax, rotationOrder, windowDays,
   SUFFIX_PERIODS, hasSuffixSummary, suffixesOf, zoromeEndingsOf, suffixLabel, suffixReport,
   varietyWeek, varietyMaxRacksFor, rainbowTodayRows,
@@ -26,6 +26,7 @@ import {roundHalfAway, absentDayText, parseAbsentDays,
   monthDayList, periodWinRate, winRateYears, yearWinRates, loadFailureText,
   characterBirthdayCellLabel, characterBirthdaysOn, parseCharacterBirthdays,
   ALL_RACKS_SORTS, allRacksOrder, nonVarietyRacks, storeDayComment, eventComparison, machinePickups,
+  averageGames, gamesOnly, gamesTop, dayShareText,
   rackRecentHistory, searchStoreEntities, machineDayHistory, rackDayHistory, latestStoreComparison, sameMachineName,
   EVENT_TREND_CAVEAT, eventTrendNotes, storeTrendGuide, upcomingTrendNotes,
 } from './data.mjs';
@@ -52,17 +53,26 @@ document.addEventListener('click',event=>{
   if(event.target.closest('[data-daily-learning]') && state.id) {
     const openingId = state.id;
     // 店舗の切り替えは、この共有ページで見られる店舗だけ（ほかの店舗の候補は出さない）。
-    void openDailyLearning({store:state.store,target:defaultDailyTarget(),stores:state.model?.stores??[state.store],
+    const opening = openDailyLearning({store:state.store,target:defaultDailyTarget(),stores:state.model?.stores??[state.store],
       load:()=>loadDailyLearning(getJson,`https://script.google.com/macros/s/${openingId}/exec`),
       loadExtra:()=>refreshEventCandidatesForSheet(openingId),
       // P-STATIONの台番のリンク（サイトセブン）に使う機種の番号を、読み込み済みの台の記録から引く（2026-11-15）。
       records:s=>[...(state.model?.byDay??new Map())].filter(([key])=>key.startsWith(`${s}|`)).flatMap(([,rows])=>rows),
       extraTop:(s,target,rows)=>eventCandidatesBlock(s,target,{records:rows,inSheet:true})});
+    // 画面は呼んだその場で開く。スマホの「戻る」でも閉じる（layers）。
+    const dialog = document.querySelector('dialog.daily-sheet[open]');
+    if (dialog) {
+      const layer = addLayer(() => dialog.close());
+      dialog.addEventListener('close', () => dropLayers([layer]), {once: true});
+    }
+    void opening;
   }
 });
 let statsObserver;
 const state = {id: null, name: null, model: null, store: null, year: 0, month: 0, loading: false, notice: '',
-  birthdays: new Map(), eventHistory: null, eventCandidates: null, eventCandidatesStatus: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:''};
+  birthdays: new Map(), eventHistory: null, eventCandidates: null, eventCandidatesStatus: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:'',
+  // 画面に出している日ごとの記録（更新で変わらなかった日は使い回す）・同じ文字を1つだけ持つ表・🌈を付け直す前の値（2026-12-25）。
+  shown: {}, strings: new Map(), rainbowBefore: new Map()};
 const HISTORY_LOCAL_KEY='database-share-history-edits:';
 const historySending=new Set();
 
@@ -240,13 +250,32 @@ async function load() {
   }
 }
 
+/** 読んだ1日ぶんの行を、画面で使う小さな記録にする（元の行は持ち続けない。2026-12-25）。 */
+function dayBuilder(site) {
+  const {strings} = state;
+  return (day, rows) => dayRacks(site, rows, strings);
+}
+
+/**
+ * 読んだ内容を、画面に渡す形 {doc（見出し）, stamp（端末の保存の版）, days（日 → 小さな記録）} にそろえる。
+ * 部品で読めなかったとき（古いスクリプトの全文・旧形式の保存からの移行）は、全文を1つにまとめて小さな記録にする。
+ */
+function dayView(site, value) {
+  if (!value || value.days instanceof Map) return value;
+  const {records, ...doc} = value;
+  return {doc, stamp: null, days: new Map([['', {sig: null, value: dayBuilder(site)('', Array.isArray(records) ? records : [])}]])};
+}
+
 async function updateDocuments(loadingId) {
-  const base = `https://script.google.com/macros/s/${loadingId}/exec`;
+  const base = `https://script.google.com/macros/s/${loadingId}/exec`, held = state.shown;
+  // 部品で更新できるときは1日ずつ読む。いま画面に出している日は、変わっていなければ読み直さない（2026-12-25）。
+  const readDays = (q, site) => fetchViewerDocument(base + q, site, getJson, undefined,
+    parts => syncViewerDays(base, site, parts, getJson, dayBuilder(site), held[site]));
   const [meruhen, pscube, events, pscubeEvents, rainbow, history, eventCandidates, pscubeAbsent, sao] = await Promise.allSettled(
     [state.name ? `?u=${state.name}` : '', '?file=pscube', '?file=events', '?file=pscube-events', '?file=rainbow', '?file=event-history', '?file=event-candidates', '?file=pscube-absent', '?file=sao']
-      .map((q, i) => i < 2 ? fetchViewerDocument(base + q, i === 0 ? 'meruhen' : 'pscube', getJson) : getJson(base + q)));
+      .map((q, i) => i < 2 ? readDays(q, i === 0 ? 'meruhen' : 'pscube') : getJson(base + q)));
   const doc = (r) => (r.status === 'fulfilled' && r.value && !r.value.error ? r.value : null);
-  const m = doc(meruhen), p = doc(pscube);
+  const m = dayView('meruhen', doc(meruhen)), p = dayView('pscube', doc(pscube));
   // どの店が何で失敗したかを、知らせの文にそのまま出す（2026-10-18）。
   const why = loadFailureText([['メルヘン', meruhen], ['P-STATION', pscube]]);
   if (loadingId !== state.id) return;
@@ -283,32 +312,35 @@ async function updateDocuments(loadingId) {
   const loadedAt=new Date().toISOString();
   metadata.health={...saved.health};
   for(const [site,value] of [['meruhen',m],['pscube',p]]) if(value) metadata.health[site]={
-    loaded_at:loadedAt,exported_at:value.exported_at ?? value.header?.exported_at,
-    sync_status:value.sync_status ?? value.header?.sync_status};
+    loaded_at:loadedAt,exported_at:value.doc.exported_at ?? value.doc.header?.exported_at,
+    sync_status:value.doc.sync_status ?? value.doc.header?.sync_status};
   state.historyNotice = fresh.eventHistory ? '' : '最新の履歴を取得できません。保存済みの履歴があれば表示します。';
   // 旧Googleスクリプトの全件応答も、端末履歴へ初回移行できる。
   // 日別の部品から組み立てた内容（history）で、その日がすべて端末の日別キャッシュにあるときは、rememberViewerHistory は
   // 何もしないので呼ばない（2026-11-22、Codexの点検 #10・Gemini H-5。呼ぶと端末の全履歴を一度にまとめて読み、2店分の
   // 内容と同時にメモリに載っていた）。確かめは1日ずつ読む viewerHistoryCovers（閲覧ページと同じ）。
+  // 1日ずつ読んだ分（days）は、syncViewerDays が読みながら端末に保存してある（2026-12-25）。
   const remember = async (site, doc) => {
+    if (!doc || doc.days instanceof Map) return;
     if (doc.history && Array.isArray(doc.records) && await viewerHistoryCovers(base, site, new Set(doc.records.map(r => r?.day).filter(d => typeof d === 'string')))) return;
     await rememberViewerHistory(base, site, doc, undefined, !doc.history);
   };
   try {
-    if (m) await remember('meruhen', m);
-    if (p) await remember('pscube', p);
+    await remember('meruhen', doc(meruhen));
+    await remember('pscube', doc(pscube));
     await saveOfflineMetadata(loadingId, metadata);
   } catch {
     if (loadingId === state.id) state.notice = '端末への保存に失敗しました。空き容量とブラウザの保存設定を確認してください。';
   }
-  const localM = m || await readViewerHistory(base, 'meruhen').catch(() => null);
-  const localP = p || await readViewerHistory(base, 'pscube').catch(() => null);
+  const localM = m || await loadViewerDays(base, 'meruhen', dayBuilder('meruhen'), held.meruhen).catch(() => null);
+  const localP = p || await loadViewerDays(base, 'pscube', dayBuilder('pscube'), held.pscube).catch(() => null);
   if (loadingId !== state.id) return;
   state.notice ||= (!m || !p) ? `一部の更新に失敗しました（${why}）。保存済みのデータを併用しています。` : '';
   showDocuments(localM, localP, metadata);
   flushHistoryEdits();
 }
 
+/** m（メルヘン）・p（P-STATION）は loadViewerDays・syncViewerDays・dayView が返す {doc, stamp, days}。無ければ null。 */
 function showDocuments(m, p, metadata = {}) {
   state.eventHistory = null;
   state.eventCandidates = parseEventCandidates(metadata.eventCandidates);
@@ -318,20 +350,24 @@ function showDocuments(m, p, metadata = {}) {
   try {
     if (metadata.eventHistory) state.eventHistory = parsePrivateHistory(mergeHistoryCells(metadata.eventHistory,localHistoryEdits(),{strict:false}));
   } catch (error) { state.historyNotice = `履歴ファイルを読めません：${error.message}`; }
-  const records = [...meruhenRecords(m), ...pscubeRecords(p)];
-  const byDay = indexRecords(records);
+  const parts = (view) => [...(view?.days.values() ?? [])].map(d => d.value);
+  const byDay = joinDayRacks([...parts(m), ...(p?.doc.format === 'pscube-viewer' ? parts(p) : [])]);
+  state.shown = {meruhen: m, pscube: p};
   // ほかの端末（閲覧ページ・共有ページ）で付け外しした🌈と、この端末の分（PCが取り込む前でも出す）。
   const sharedMarks = metadata.rainbow?.marks;
   const marks = mergeMarks(Array.isArray(sharedMarks) ? sharedMarks : [], localMarks());
-  applyRainbowMarks(byDay, marks);
-  const summaries = daySummaries(m);
+  // 使い回した日の🌈は、読んだときの値に戻してから付け直す（共有から消えた印を残さない）。
+  restoreRainbows(state.rainbowBefore);
+  applyRainbowMarks(byDay, marks, state.rainbowBefore);
+  const summaries = daySummaries(m?.doc);
   for (const issue of byDay.issues) if (issue.kind === 'conflict') summaries.delete(`${issue.store}|${issue.day}`);
-  const stores = [...Object.keys(MERUHEN_STORES), ...new Set(records.map(r => r.store).filter(s => s.startsWith('pscube:')))]
-    .filter(s => records.some(r => r.store === s) || [...summaries.keys()].some(k => k.startsWith(s + '|')));
+  const recorded = [...new Set([...byDay.keys()].map(key => key.slice(0, key.lastIndexOf('|'))))];
+  const stores = [...Object.keys(MERUHEN_STORES), ...recorded.filter(s => s.startsWith('pscube:'))]
+    .filter(s => recorded.includes(s) || [...summaries.keys()].some(k => k.startsWith(s + '|')));
   state.model = {
     byDay, stores, marks, health:metadata.health || {}, summaries,
-    events: mergeEvents(m?.date_events, metadata.events?.events, p?.date_events, metadata.pscubeEvents?.events),
-    exportedBySite: {meruhen:m?.exported_at ?? m?.header?.exported_at, pscube:p?.exported_at ?? p?.header?.exported_at},
+    events: mergeEvents(m?.doc.date_events, metadata.events?.events, p?.doc.date_events, metadata.pscubeEvents?.events),
+    exportedBySite: {meruhen:m?.doc.exported_at ?? m?.doc.header?.exported_at, pscube:p?.doc.exported_at ?? p?.doc.header?.exported_at},
   };
   if (!stores.includes(state.store)) state.store = stores.includes(store.get(STORE_KEY)) ? store.get(STORE_KEY) : stores[0];
   render();
@@ -347,7 +383,7 @@ function exportedText(text) {
   const t = Date.parse(text ?? '');
   if (!Number.isFinite(t)) return '';
   const d = new Date(t + 9 * 3600000);
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} 時点のデータ`;
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} 時点`;
 }
 
 function storeComparisonSection(model) {
@@ -365,12 +401,12 @@ function storeComparisonSection(model) {
           const active = x.store === state.store;
           const mainTone = x.winRate ? 'zero' : x.total != null ? tone(x.total) : 'zero';
           const mainText = x.winRate ? winRateText(x.won, x.judged)
-            : x.total != null ? compactSigned(x.total) : '—';
+            : x.total != null ? compactSigned(x.total) : x.averageGames != null ? `${count(x.averageGames)}G` : '—';
           const metaParts = x.winRate
             ? [`${x.won}/${x.judged}台`]
             : x.total != null
               ? [`平均${signed(x.averageNet)}`, x.winRatePct != null ? `勝率${x.winRatePct}%` : '', x.estimated ? '推定' : ''].filter(Boolean)
-              : ['記録なし'];
+              : x.averageGames != null ? ['平均回転数', '差枚なし'] : ['記録なし'];
           const canOpen = x.hasRacks || x.hasSummary;
           const mode = active ? (x.hasRacks ? 'day' : x.hasSummary ? 'summary' : 'none') : 'switch';
           const ctaText = active ? (canOpen ? '詳細を見る ›' : '表示中') : '切替 ›';
@@ -431,13 +467,16 @@ function render() {
     const cake = characterBirthdayCellLabel(birthdays.map(b => b.name));
     const date = Number(day.slice(8));
     const rate = net.winRate ? winRateText(net.won, net.judged) : '';
+    // 台の記録はあるが差枚も勝率も無い日は、平均回転数だけ出す（2026-12-24。空のままだと「記録なし」と見分けられない）。
+    const games = gamesOnly(net) ? `${count(averageGames(racks))}G` : '';
     const label = [`${state.month}月${date}日`, event, birthdays.length ? `キャラ誕生日 ${birthdays.map(b => b.label).join('、')}` : '',
-      rate ? `${net.judged}台中${net.won}台プラス、${rate}` : net.total != null ? `総差枚 ${signed(net.total)}` : ''].filter(Boolean).join('、');
+      rate ? `${net.judged}台中${net.won}台プラス、${rate}` : net.total != null ? `総差枚 ${signed(net.total)}` : games ? `平均${games}、差枚の記録なし` : ''].filter(Boolean).join('、');
     const inner = `<span class="date num">${date}</span>`
       + (event ? `<span class="event">${esc(event)}</span>` : '')
       + (cake ? `<span class="birthday">${esc(cake)}</span>` : '')
       + (rate ? `<span class="net num zero">${rate}</span>`
-        : net.total != null ? `<span class="net num ${tone(net.total)}">${compactSigned(net.total)}</span>` : '');
+        : net.total != null ? `<span class="net num ${tone(net.total)}">${compactSigned(net.total)}</span>`
+        : games ? `<span class="net num zero games">${games}</span>` : '');
     const cls = `day heat-${heat}${day === today.day ? ' today' : ''}${weekday === 0 ? ' sun' : weekday === 6 ? ' sat' : ''}${event ? ' has-event' : ''}`;
     return racks.length
       ? `<button type="button" class="${cls}" data-open="${day}" aria-label="${esc(label)}">${inner}</button>`
@@ -447,44 +486,32 @@ function render() {
       : event ? `<button type="button" class="${cls}" data-event-open="${day}" aria-label="${esc(label)}">${inner}</button>`
       : `<div class="${cls}" aria-label="${esc(label)}">${inner}</div>`;
   }).join('');
+  // 月間の勝率・差枚は、カレンダーの上の細い1行と、下の「月間の集計」の両方に同じ値を出す（2026-12-25 利用者が見本で選択）。
+  const rateValue = monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—';
+  const netTitle = `月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}`;
+  const netTone = monthNet == null ? '' : tone(monthNet);
+  const netValue = monthNet == null ? '—' : `${signed(monthNet)}<small>枚</small>`;
+  // 並び：見出し → 店のボタンと月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計・ひとこと（2026-12-25）。
   app.innerHTML = `
     <section class="hero">
       <p class="kicker">${esc(storeLabel(state.store))}</p>
       <h1 class="headline num">${state.year}年${state.month}月</h1>
-      <div class="data-status" data-source-status><p>${esc(state.sources?.[site] ?? '保存済みデータを表示')}</p><p>元データ：${esc(exported || '書出日時不明')} ／ 最新営業日：${esc(days.at(-1) ?? 'なし')}</p></div>
+      <div class="data-status" data-source-status><p>${esc(state.sources?.[site] ?? '保存済みデータを表示')}</p><p><span class="keep">元データ：${esc(exported || '書出日時不明')}</span> ／ <span class="keep">最新営業日：${days.length ? esc(shortDateWeek(days.at(-1))) : 'なし'}</span></p></div>
       ${state.notice ? `<p class="data-warning" role="status">${esc(state.notice)}</p>` : ''}
       ${auxWarning(site)}
       ${issues.length ? `<details class="data-warning" data-record-issues><summary>${conflicts.length ? `内容が異なる${conflicts.length}台分を集計から除外しています` : '同一記録の重複を1件として集計しています'}</summary>${issues.map(i => `<p>${esc(i.day)} ${i.rack}番 ${esc(displayMachineName(i.machine))}：${i.kind === 'conflict' ? '内容が競合・集計保留' : '同一内容の重複'}（${i.count}件）</p>`).join('')}<p>保存元の記録は削除していません。</p></details>` : ''}
-      <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
-      <div class="month-stats" aria-label="月間の集計">
-        <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${monthRate.judged ? winRateText(monthRate.won, monthRate.judged).replace('勝率', '') : '—'}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・${count(monthRate.won)} / ${count(monthRate.judged)}台プラス` : '勝率データなし'}</span></div>
-        <div class="month-stat" data-month-net><span class="stat-label">月間差枚${!state.store.startsWith('pscube:') || monthNets.some(r => r.estimated) ? '（推定含む）' : ''}</span><span class="stat-value num ${monthNet == null ? '' : tone(monthNet)}">${monthNet == null ? '—' : signed(monthNet)}<small>${monthNet == null ? '' : '枚'}</small></span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・延べ${count(monthNets.length)}台`}</span></div>
-        ${monthRecords.length ? netBreakdownBox(monthRecords) : ''}
-        ${exchange ? `<div class="exchange-summary" data-month-exchange><div class="exchange-head"><span>交換額換算（参考）</span><strong class="exchange-value num">${exchangeAmount}</strong></div><p class="exchange-rate">${exchange.loan}枚貸し・${exchange.payout}枚交換 ／ 1枚${exchange.payout === 50 ? '20' : `約${(1000 / exchange.payout).toFixed(2)}`}円で換算</p><p class="exchange-note">取得できた差枚だけの参考額です。<br>実収支ではありません。</p><details class="exchange-info"><summary>換算について</summary><p>過去月も現在指定の交換条件で換算しています。貸出・交換の枚数はそれぞれ1,000円相当として計算。現金投資時の貸出・交換の差は含みません。現金投資か持ちメダル遊技かによって収支は変わります。${monthNets.some(r => r.estimated) ? '元の差枚に推定値があれば、換算額にもその誤差を含みます。' : ''}差枚が分かる台だけの合計を換算し、差枚データがない月は「—」と表示します。</p></details></div>` : ''}
-      </div>
-      ${comment ? `<div class="day-comment" data-day-comment><span class="stat-label">ひとこと</span><p>${esc(comment)}</p></div>` : ''}
-      <p class="lede">日付を押すと、機種別ピックアップ・差枚TOP50・強かった機種10選が見られます。</p>
     </section>
     <div class="stores">
       <span class="caption">店舗を選ぶ</span>
       <div class="anchors" role="group" aria-label="店舗">
         ${model.stores.map(s => `<button type="button" class="anchor" data-store="${esc(s)}" aria-pressed="${s === state.store}">${esc(switchLabel(s, model.stores))}</button>`).join('')}
       </div>
-    </div>
-    ${storeComparisonSection(model)}
-    ${saoSection(state.sao, shortDate)}
-    <div class="tools">
-      <button type="button" class="pill pill-outline tool-btn tool-btn-search" data-search-open>機種・台番を検索</button>
-      <button type="button" class="pill pill-outline tool-btn" data-idle-open>バラエティの回っていない台</button>
-      ${Object.hasOwn(MERUHEN_STORES, state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-variety-open>バラエティ${RAINBOW}</button>` : ''}
-      ${hasSuffixSummary(state.store) ? '<button type="button" class="pill pill-outline tool-btn" data-suffix-open>末尾別データまとめ</button>' : ''}
-      ${['nagamachiminami','saiwaichou'].includes(state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-event-history-open>${state.store==='saiwaichou'?'バラエティ履歴':'イベント履歴'}</button>` : ''}
-      <button type="button" class="pill pill-outline tool-btn" data-year-open>月別・年間の勝率</button>
+      <p class="month-line" data-month-line><span>月間勝率<strong class="num">${rateValue}</strong></span><span>${netTitle}<strong class="num ${netTone}">${netValue}</strong></span></p>
     </div>
     <section class="stage" aria-label="イベントカレンダー">
       <div class="card">
         <div class="cal-bar">
-          <span class="cal-ym num" aria-hidden="true">${state.year}年${state.month}月</span>
+          <span class="cal-title" aria-hidden="true"><span class="cal-store">${esc(switchLabel(state.store, model.stores))}</span><span class="cal-ym num">${state.year}年${state.month}月</span></span>
           <div class="months">
             <button type="button" class="pill pill-outline" data-month="-1" aria-label="前の月">‹ 前の月</button>
             <button type="button" class="pill pill-outline" data-month="0" ${state.year === today.y && state.month === today.m ? 'disabled' : ''}>今月</button>
@@ -498,16 +525,43 @@ function render() {
           <span class="cal-key-item"><span class="cal-swatch sw-plus-1"></span>プラス</span>
           <span class="cal-key-item"><span class="cal-swatch sw-minus-2"></span>マイナス</span>
           <span class="cal-key-item"><span class="cal-swatch sw-event"></span>イベント</span>
+          ${cells.includes('"net num zero games"') ? '<span class="cal-key-item"><span class="cal-swatch sw-games"></span>○G＝平均回転数（差枚なし）</span>' : ''}
           <span class="cal-key-item"><span class="cal-swatch sw-empty"></span>記録なし</span>
         </div>
       </div>
+      <p class="lede">日付を押すと、機種別ピックアップ・差枚TOP50・強かった機種10選が見られます。</p>
       ${upcomingTrendSection(candidateToday)}
       ${upcomingEventCandidatesSection(candidateToday)}
       ${storeTrendGuideSection()}
       ${healthDetails()}
-      <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。＊＝前日までに入力した記録がないイベント。</p>
+      <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。差枚も勝率も出せない日は、1台あたりの平均回転数（○G）だけを出します。＊＝前日までに入力した記録がないイベント。</p>
+    </section>
+    <div class="tools">
+      <button type="button" class="pill pill-outline tool-btn tool-btn-search" data-search-open>機種・台番を検索</button>
+      <button type="button" class="pill pill-outline tool-btn" data-idle-open>バラエティの回っていない台</button>
+      ${Object.hasOwn(MERUHEN_STORES, state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-variety-open>バラエティ${RAINBOW}</button>` : ''}
+      ${hasSuffixSummary(state.store) ? '<button type="button" class="pill pill-outline tool-btn" data-suffix-open>末尾別データまとめ</button>' : ''}
+      ${['nagamachiminami','saiwaichou'].includes(state.store) ? `<button type="button" class="pill pill-outline tool-btn" data-event-history-open>${state.store==='saiwaichou'?'バラエティ履歴':'イベント履歴'}</button>` : ''}
+      <button type="button" class="pill pill-outline tool-btn" data-year-open>月別・年間の勝率</button>
+    </div>
+    ${storeComparisonSection(model)}
+    ${saoSection(state.sao, shortDate)}
+    <section class="hero month-detail">
+      <div class="daily-entry"><button type="button" class="pill pill-outline daily-entry-btn" data-daily-learning>日次学習・採用中の候補</button></div>
+      <div class="month-stats" aria-label="月間の集計">
+        <div class="month-stat" data-month-rate><span class="stat-label">月間勝率</span><span class="stat-value num">${rateValue}</span><span class="stat-detail">${monthRate.judged ? `${monthRate.days}日分・<span class="keep">${count(monthRate.won)} / ${count(monthRate.judged)}台プラス</span>` : '勝率データなし'}</span></div>
+        <div class="month-stat" data-month-net><span class="stat-label">${netTitle}</span><span class="stat-value num ${netTone}">${netValue}</span><span class="stat-detail">${monthNet == null ? '差枚データなし' : `取得分 ${netDays}日・<span class="keep">延べ${count(monthNets.length)}台</span>`}</span></div>
+        ${monthRecords.length ? netBreakdownBox(monthRecords) : ''}
+        ${exchange ? `<div class="exchange-summary" data-month-exchange><div class="exchange-head"><span>交換額換算（参考）</span><strong class="exchange-value num">${exchangeAmount}</strong></div><p class="exchange-rate">${exchange.loan}枚貸し・${exchange.payout}枚交換 ／ 1枚${exchange.payout === 50 ? '20' : `約${(1000 / exchange.payout).toFixed(2)}`}円で換算</p><p class="exchange-note">取得できた差枚だけの参考額です。<br>実収支ではありません。</p><details class="exchange-info"><summary>換算について</summary><p>過去月も現在指定の交換条件で換算しています。貸出・交換の枚数はそれぞれ1,000円相当として計算。現金投資時の貸出・交換の差は含みません。現金投資か持ちメダル遊技かによって収支は変わります。${monthNets.some(r => r.estimated) ? '元の差枚に推定値があれば、換算額にもその誤差を含みます。' : ''}差枚が分かる台だけの合計を換算し、差枚データがない月は「—」と表示します。</p></details></div>` : ''}
+      </div>
+      ${comment ? `<div class="day-comment" data-day-comment><span class="stat-label">ひとこと</span><p>${esc(comment)}</p></div>` : ''}
     </section>`;
   fitMonthStats();
+}
+
+/** カレンダーより下の欄（店舗比較・月別年間）から店や月を変えたとき、変わったカレンダーが見える位置まで戻す（2026-12-25）。 */
+function showCalendarTop() {
+  app.querySelector('.stores')?.scrollIntoView({block: 'start'});
 }
 
 /**
@@ -838,6 +892,54 @@ function titleOfView(view) {
   return 'その日のまとめ';
 }
 
+/*
+ * スマホの「戻る」（Androidの戻るボタン・iPhoneの左端からのスワイプ）で、カレンダーごと閉じずに、開いた画面を1つずつ戻す
+ * （2026-12-24）。開いた画面を1段ずつ layers に積み（undo＝その段を画面から戻す処理）、ブラウザの履歴にも同じ数だけ
+ * 同じページの記録を積む。画面の「閉じる」「戻る」・Escで閉じたときは画面を先に変え、余った履歴を後ろで戻す。
+ */
+const layers = [];
+let settling = null;
+const historyDepth = () => Math.max(0, Number(window.history.state?.shareLayer) || 0);
+function syncHistory() {
+  if (settling) return;
+  try {
+    const depth = historyDepth();
+    if (depth > layers.length) {
+      // 終わりは popstate で分かる。届かなかったときも、次に画面を開いたら数え直せるように待ちを解く。
+      settling = setTimeout(() => { settling = null; }, 1000);
+      window.history.go(layers.length - depth);
+      return;
+    }
+    // 開いている間はブラウザにスクロール位置を動かさせない（戻った瞬間にカレンダーが上下に飛ばないように）。
+    window.history.scrollRestoration = layers.length ? 'manual' : 'auto';
+    for (let d = depth + 1; d <= layers.length; d++) window.history.pushState({shareLayer: d}, '');
+  } catch { /* 履歴を積めないブラウザでも、画面の「閉じる」「戻る」は使える */ }
+}
+function addLayer(undo) {
+  const layer = {undo};
+  layers.push(layer);
+  syncHistory();
+  return layer;
+}
+/** 画面の側で先に閉じた段を外す（もう外れている段は何もしない）。 */
+function dropLayers(closed) {
+  for (const layer of closed) {
+    const i = layers.indexOf(layer);
+    if (i >= 0) layers.splice(i, 1);
+  }
+  syncHistory();
+}
+window.addEventListener('popstate', () => {
+  if (settling) {
+    clearTimeout(settling);
+    settling = null;
+  } else {
+    const depth = historyDepth();
+    while (layers.length > depth) layers.pop().undo();
+  }
+  syncHistory();  // 「進む」で開いていない段へ来たときは、いまの画面の段へ戻す。
+});
+
 /**
  * 画面を重ねるシート（日付のシート・回っていない台・バラエティ🌈のシート）。[body] が画面ごとの中身、[onRow] が押せる行を
  * 押したとき（push で次の画面。いまの画面も渡す）、[onChange] が選択欄を変えたとき（rerender で描き直す）。
@@ -848,6 +950,7 @@ function titleOfView(view) {
  */
 function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) {
   const views = [first];
+  const opened = [];  // このシートが積んだ段（layers）。views と同じ数
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
   backdrop.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div>';
@@ -915,10 +1018,16 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
     current.moreOpen = sheet.querySelector('details.more')?.open ?? false;
     views.push(view);
     render();
+    opened.push(addLayer(() => { opened.pop(); leave(); }));
   };
-  const back = () => {
+  // leave・hide は画面だけを変える。画面のボタンから来た back・close は、積んだ履歴も一緒に外す。
+  const leave = () => {
     views.pop();
     render();
+  };
+  const back = () => {
+    leave();
+    dropLayers([opened.pop()]);
   };
   // 日を変える。スクロール位置・折りたたみはそのまま（下の方を見ながら日を送れるように）。
   const changeDay = (view, day) => {
@@ -928,11 +1037,15 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
     render();
   };
   const previous = document.activeElement;
-  const close = () => {
+  const hide = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey);
     document.body.style.overflow = '';
     previous?.focus?.();
+  };
+  const close = () => {
+    hide();
+    dropLayers(opened.splice(0));
   };
   const onKey = (e) => {
     if (e.key !== 'Escape') return;
@@ -943,6 +1056,7 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
     if (e.target.closest('[data-back]')) return back();
     if(e.target.closest('[data-history-retry]')) { flushHistoryEdits(); return; }
     const view = views[views.length - 1];
+    if (e.target.closest('[data-copy-day]')) { void copyDay(view.day); return; }
     if (e.target.closest('[data-event-compare]')) return push(eventCompareView(view.day));
     const rackHistory = e.target.closest('[data-rack-history-day]');
     if (rackHistory && view.kind === 'rack') {
@@ -1048,6 +1162,7 @@ function openSheet({first, body, onRow, onChange, onAction, onSuffix, onInput}) 
   document.body.style.overflow = 'hidden';
   document.body.append(backdrop);
   render();
+  opened.push(addLayer(() => { opened.pop(); hide(); }));
   return redrawKeepingPosition;
 }
 
@@ -1206,6 +1321,11 @@ function openDay(first) {
     main: `<span class="rack num">${r.rack}番${rackMark(r)}${suffixMark(r, digit)}</span><span class="machine" style="display:block">${esc(displayMachineName(r.machine))}</span>`,
     right: `${netCell(r)}<span class="small num">${count(r.games)}G</span>`,
   }));
+  const gamesRows = (list, from, index) => list.map((r, i) => ({
+    lead: from + i + 1, attrs: `data-machine-of="${index.get(r)}"`,
+    main: `<span class="rack num">${r.rack}番${rackMark(r)}</span><span class="machine" style="display:block">${esc(displayMachineName(r.machine))}</span>`,
+    right: `<span class="value num" style="display:block">${count(r.games)}G</span><span class="small num">BB ${r.bb}・RB ${r.rb}</span>`,
+  }));
   const netNameOf = (list) => (list.some(r => r.net != null && r.estimated) ? '推定差枚' : '差枚');
 
   const dayView = (view) => {
@@ -1214,6 +1334,8 @@ function openDay(first) {
     const index = new Map(racks.map((r, i) => [r, i]));
     const net = dayNet(racks);
     const {top, machines} = daySummary(racks);
+    // 差枚も勝率も無い日は、差枚の欄の代わりに回転数を出す（2026-12-24）。
+    const onlyGames = gamesOnly(net), byGames = onlyGames ? gamesTop(racks) : [];
     const netName = netNameOf(racks);
     const digit = suffixOf(view);
     return `
@@ -1230,14 +1352,22 @@ function openDay(first) {
       ${net.winRate ? `<p class="total total-card total-rate" data-win-rate><span class="label">勝率</span>
         <span class="value num zero">${winRateText(net.won, net.judged)}</span>
         <span class="sub num">${net.judged}台中${net.won}台プラス（${netName}の分からない台が多い日）</span></p>` : ''}
-      ${machinePickupSection(racks)}
+      ${onlyGames ? `<p class="total total-card total-rate" data-only-games><span class="label">平均回転数</span>
+        <span class="value num zero">${count(averageGames(racks))}G</span>
+        <span class="sub num">${net.racks}台の平均。この日は差枚の分かる記録がありません${lowGamesNote(racks)}</span></p>` : ''}
+      <p class="copy-day"><button type="button" class="pill pill-outline" data-copy-day>この日のまとめをコピー</button></p>
+      ${onlyGames ? `<h3>回転数TOP50</h3>
+      <p class="caption">回転数の多い順。台を押すと、その機種の台一覧が見られます。</p>
+      ${byGames.length ? tapList(gamesRows(byGames.slice(0, TOP_RACKS_OPEN), 0, index)) : '<p class="note">この日は回った台がありません。</p>'}
+      ${byGames.length > TOP_RACKS_OPEN ? `<details class="more"><summary>${TOP_RACKS_OPEN + 1}〜${byGames.length}位を見る（${byGames.length - TOP_RACKS_OPEN}台）</summary>
+        ${tapList(gamesRows(byGames.slice(TOP_RACKS_OPEN), TOP_RACKS_OPEN, index), TOP_RACKS_OPEN + 1)}</details>` : ''}` : `${machinePickupSection(racks)}
       <h3>TOP50</h3>
       <p class="caption">${netName}の多い順。台を押すと、その機種の台一覧が見られます。末尾を選ぶと、その末尾の台番に印が付きます（機種の台一覧にも引き継ぎます）。</p>
       ${top.length ? suffixPicker(digit) : ''}
       ${top.length ? tapList(rankRows(top.slice(0, TOP_RACKS_OPEN), 0, index, digit))
         : '<p class="note">この日は差枚がわかる台がありません。</p>'}
       ${top.length > TOP_RACKS_OPEN ? `<details class="more"><summary>${TOP_RACKS_OPEN + 1}〜${top.length}位を見る（${top.length - TOP_RACKS_OPEN}台）</summary>
-        ${tapList(rankRows(top.slice(TOP_RACKS_OPEN), TOP_RACKS_OPEN, index, digit), TOP_RACKS_OPEN + 1)}</details>` : ''}
+        ${tapList(rankRows(top.slice(TOP_RACKS_OPEN), TOP_RACKS_OPEN, index, digit), TOP_RACKS_OPEN + 1)}</details>` : ''}`}
       <h3>強かった機種10選</h3>
       <p class="caption">1台あたりの平均回転数（2台以上ある機種）</p>
       ${machines.length ? tapList(machines.map((x, i) => ({
@@ -1444,6 +1574,32 @@ function toast(text) {
   setTimeout(() => el.remove(), 4000);
 }
 
+/** その日のまとめを、LINEなどに貼れる文でコピーする（2026-12-24、data.mjs dayShareText）。 */
+async function copyDay(day) {
+  const key = `${state.store}|${day}`;
+  const text = dayShareText({store: state.store, day, event: state.model.events.get(key)?.name ?? '', racks: state.model.byDay.get(key) ?? []});
+  toast(text && await copyText(text) ? 'コピーしました。LINEやメモに貼り付けられます。' : 'コピーできませんでした。');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* 許可されない・使えないブラウザは、下の古い方法で */ }
+  const area = document.createElement('textarea'), focused = document.activeElement;
+  area.value = text;
+  area.readOnly = true;
+  area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+  document.body.append(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { /* 下で「できませんでした」と出す */ }
+  area.remove();
+  focused?.focus?.({preventScroll: true});
+  return copied;
+}
+
 /**
  * 🌈を付け外しする（2026-10-11、RAINBOW.md「共有ページから付ける」）。すぐ表示に入れ、この端末に残し、
  * スクリプトへこの端末の印を全部送る（送れなかった分も次に届く）。PCは同期フォルダに届いたファイルを取り込む。
@@ -1474,6 +1630,7 @@ async function toggleRainbow(key) {
     toast('🌈をこの端末に保存できませんでした。空き容量やブラウザの保存設定を確認して、もう一度押してください。');
     return;
   }
+  if (actual) keepRainbow(state.rainbowBefore, actual);
   r.rainbow = mark.on;
   r.rainbowAt = mark.updated_at;
   state.model.marks = mergeMarks(state.model.marks, [mark]);
@@ -1648,14 +1805,16 @@ function openSuffix() {
   const days = storeDays(state.model.byDay, state.store);
   if (!days.length) return;
   const net = (v) => (v == null ? '—' : signed(roundHalfAway(v)));
-  const average = (v) => (v == null ? '—' : v.toFixed(1));
+  const average = (v) => (v == null ? '—' : `${count(Math.round(v))}G`);
   const reportOf = (view) => suffixReport(state.model.byDay, state.store, view.day, SUFFIX_PERIODS[view.period][1]);
   const suffixRow = (report, s) => ({
     lead: s.averageNet == null ? '' : `${report.rankOf(s)}位`,
     attrs: `data-suffix="${s.suffix}"`,
-    main: `<span class="rack">${esc(s.label)}</span><span class="machine" style="display:block">平均G ${average(s.averageGames)}・${s.racks}台・${s.records}件</span>`,
+    main: `<span class="rack num">${esc(s.label)}・${s.racks}台・${s.records}件</span><span class="machine num" style="display:block">平均 ${average(s.averageGames)}</span>`,
     right: `<span class="value num ${s.averageNet == null ? 'zero' : tone(s.averageNet)}" style="display:block">${net(s.averageNet)}</span>`
-      + `<span class="small num">差枚あり${s.nets}件・プラス${s.nets ? Math.round(s.plus / s.nets * 100) : 0}%</span>`,
+      // 差枚の分かる件数は、記録の件数（左）と違うときだけ（狭い画面で左の平均回転数が切れないように。2026-12-24）。
+      + (s.nets ? `<span class="small num">${s.nets < s.records ? `<span class="suffix-nets">差枚あり${s.nets}件</span>` : ''}プラス${Math.round(s.plus / s.nets * 100)}%</span>`
+        : '<span class="small">差枚なし</span>'),
   });
   const ranking = (report, title) => {
     const top = report.ranked.filter(s => report.rankOf(s) <= 3);
@@ -1694,7 +1853,7 @@ function openSuffix() {
     if (!s.entries.length) return `<h2 id="sheet-title" class="sr-only">${esc(s.label)}の内訳</h2><p class="note">この期間に${esc(s.label)}の台はありません。</p>`;
     const listDays = [...new Set(s.entries.map(r => r.day))];
     return `<h2 id="sheet-title" class="sr-only">${esc(s.label)}の内訳</h2>
-      <p class="caption">${esc(storeLabel(state.store))}・${s.racks}台・${listDays.length}日・${s.records}件。平均差枚 ${net(s.averageNet)}・平均G ${average(s.averageGames)}。台を押すとその台のデータ。</p>
+      <p class="caption">${esc(storeLabel(state.store))}・${s.racks}台・${listDays.length}日・${s.records}件。平均差枚 ${net(s.averageNet)}・平均 ${average(s.averageGames)}。台を押すとその台のデータ。</p>
       ${listDays.map(d => `<h3 class="sheet-sub">${esc(dateLabel(d))}</h3>${tapList(s.entries.map((r, i) => [r, i]).filter(([r]) => r.day === d).map(([r, i]) => ({
         lead: '', attrs: `data-suffix-rack="${i}"`,
         main: `<span class="rack num">${r.rack}番${rackMark(r)}</span><span class="machine" style="display:block">${esc(displayMachineName(r.machine))}</span>`,
@@ -1752,6 +1911,7 @@ async function connect(id) {
     state.model = null; state.eventHistory=null; state.eventCandidates=null; state.eventCandidatesStatus=null; state.historyDocument=null; state.historySaveNotice='';state.recommendationNotice='';
     document.querySelectorAll('.sheet-backdrop [data-close]').forEach(e=>e.click());
     state.historyRedraw=null;
+    state.shown = {}; state.strings = new Map(); state.rainbowBefore = new Map();
     app.innerHTML='<p class="status">保存した記録を読み込んでいます…</p>';
   }
   state.loading = false; reload.disabled = true;
@@ -1762,7 +1922,9 @@ async function connect(id) {
   reload.hidden = false;
   const base = `https://script.google.com/macros/s/${id}/exec`;
   try {
-    const results = await Promise.allSettled([readViewerHistory(base, 'meruhen'), readViewerHistory(base, 'pscube'), readOfflineMetadata(id)]);
+    // 1日ずつ読んで小さな記録にする。同じ接続先を開き直したときは、画面に出している日を使い回す（2026-12-25）。
+    const saved = site => loadViewerDays(base, site, dayBuilder(site), state.shown[site]);
+    const results = await Promise.allSettled([saved('meruhen'), saved('pscube'), readOfflineMetadata(id)]);
     const [m, p, metadata] = results.map(r => r.status === 'fulfilled' ? r.value : null);
     if (state.id !== id) return;
     const held = shareRefreshHeld(id);
@@ -2089,6 +2251,7 @@ function openYear() {
       state.month = Number(row.dataset.monthJump);
       row.closest('.sheet-backdrop').querySelector('[data-close]').click();
       render();
+      showCalendarTop();
     },
   });
 }
@@ -2328,6 +2491,7 @@ app.addEventListener('click', (e) => {
       state.store = target.dataset.compareStore;
       store.set(STORE_KEY, state.store);
       render();
+      showCalendarTop();
     } else if (mode === 'day' && target.dataset.compareDay) {
       openDay(target.dataset.compareDay);
     } else if (mode === 'summary' && target.dataset.compareDay) {
@@ -2357,6 +2521,7 @@ function start() {
   rememberName(viewerNameFrom(location.hash));
   const fromHash = scriptIdFrom(location.hash);
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  syncHistory();  // 画面を開いたまま再読み込みしたときに残る履歴の段を片付ける。
   const id = fromHash ?? scriptIdFrom(store.get(ID_KEY));
   if (id) connect(id);
   else showSetup();

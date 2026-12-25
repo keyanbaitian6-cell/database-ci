@@ -101,6 +101,20 @@ try {
     await page.goto(`${pageUrl}#s=${id}`);
     await page.waitForSelector('.grid');
 
+    // --- 並び（2026-12-25 利用者が見本で選択）：店のボタン → 月間の2つの数字 → カレンダー → 道具のボタン → 店舗比較 → 月間の集計 ---
+    const order = ['.headline', '.anchors', '[data-month-line]', '.grid', '.lede', '.tools', '.store-compare', '[data-daily-learning]', '.month-stats'];
+    const tops = await page.evaluate(list => list.map(q => document.querySelector('#app ' + q)?.getBoundingClientRect().top ?? null), order);
+    assert.ok(tops.every((top, i) => top != null && (i === 0 || top > tops[i - 1])), `並び順が違う（${width}px）：${order.map((q, i) => `${q}=${tops[i]}`).join(' ')}`);
+    assert.ok(tops[order.indexOf('.grid')] < 860, `カレンダーが最初の画面に入る（${width}px）`);
+    // 上の1行は、下の「月間の集計」と同じ値
+    const monthLine = () => page.evaluate(() => ({line: [...document.querySelectorAll('[data-month-line] strong')].map(e => e.textContent),
+      stats: [...document.querySelectorAll('[data-month-rate] .stat-value, [data-month-net] .stat-value')].map(e => e.textContent),
+      fits: document.querySelector('[data-month-line]').scrollWidth <= document.querySelector('[data-month-line]').clientWidth}));
+    const calendarShown = () => page.evaluate(() => document.querySelector('.anchors').getBoundingClientRect().top >= document.querySelector('.local-nav').getBoundingClientRect().bottom
+      && document.querySelector('.grid').getBoundingClientRect().top < innerHeight);
+    const first = await monthLine();
+    assert.equal(first.line.length, 2); assert.deepEqual(first.line, first.stats); assert.ok(first.fits, `月間の1行がはみ出す（${width}px）`);
+
     // --- 機能5：最新営業日の3店舗比較コンパクトカード ---
     const compare = page.locator('.store-compare');
     await compare.waitFor();
@@ -153,6 +167,9 @@ try {
 
     // 機能5：未選択店舗（幸町）を押すと店舗切替 → もう一度押すとアナスロ集計（summary）シートが開く
     await page.locator('[data-compare-card="saiwaichou"] .store-compare-cta').click();
+    // 店舗比較はカレンダーより下にあるので、切り替えたらカレンダーの見える位置へ戻す
+    assert.ok(await calendarShown(), `店舗比較で切り替えたらカレンダーが見える（${width}px）`);
+    const switched = await monthLine(); assert.deepEqual(switched.line, switched.stats);
     assert.equal(await page.locator('.anchor[aria-pressed="true"]').innerText(), '幸町');
     await page.locator('[data-compare-card="saiwaichou"] .store-compare-cta').click();
     await page.waitForSelector('.sheet');

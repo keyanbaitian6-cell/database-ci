@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:database_android/daily_net_page.dart';
+import 'package:database_android/day_comment.dart';
 import 'package:database_android/event_calendar_page.dart';
 import 'package:database_android/models.dart';
 
@@ -98,5 +99,39 @@ void main() {
     final next = byDay['2026-09-11']!;
     expect([next.captured, next.judged], [2, 4]);
     expect(dayNetCellLabel(next), '+300');
+  });
+
+  // 2026-12-24：差枚もグラフも1台も無い日に分かるのは「大当たり0回＝マイナス」の台だけ。そのまま数えると必ず「勝率0%」。
+  test('a day without any net or graph is not a zero percent day', () {
+    List<SlotRecord> plain(String day, [Map<String, dynamic> first = const {}]) =>
+        [
+          rack(1, {'day': day, ...first}),
+          rack(2, {'day': day}),
+          rack(3, {'day': day}),
+          rack(4, {'day': day, 'games': 2000, 'bb': 0, 'rb': 0}),
+          rack(5, {'day': day, 'games': 0, 'bb': 0, 'rb': 0}),
+        ];
+    final none = plain('2026-09-10');
+    final some = plain('2026-09-11', {
+      'graph_measurement': measurement([0, 80, 50]),
+    });
+    // 1台ごとの判定は今までどおり。
+    expect(none.map((r) => r.won).toList(), [null, null, null, false, null]);
+    expect(dayOutcomesKnown(none), isFalse);
+    expect(dayOutcomesKnown(some), isTrue);
+    final byDay = {
+      for (final d in dailyNet([...none, ...some], 'saiwaichou')) d.day: d,
+    };
+    final first = byDay['2026-09-10']!;
+    expect(
+      [first.total, first.captured, first.racks, first.judged, first.won],
+      [null, 0, 5, 0, 0],
+    );
+    expect(dayNetCellLabel(first), isNull);
+    expect(storeDayComment(none, 'saiwaichou', '2026-09-10'), '');
+    // グラフのある台が1台でもある日は、今までどおり大当たり0回の台も数える。
+    final next = byDay['2026-09-11']!;
+    expect([next.judged, next.won], [2, 1]);
+    expect(dayNetCellLabel(next), '勝率50%');
   });
 }

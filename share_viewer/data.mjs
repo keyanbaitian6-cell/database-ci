@@ -212,6 +212,49 @@ export function indexRecords(records) {
   return byDay;
 }
 
+/**
+ * 1日ずつ作る（2026-12-25 利用者「メモリ処理も重くなってないか確認してね。クオリティを落とさないように気をつけて」）。
+ * 読んだ行（1日ぶん。古いスクリプトの全文なら全部）を台に直して重複・競合を判定し、画面で使う項目だけの小さな記録にする。
+ * 元の行は呼び出し側が手放す。1台は日をまたがないので、joinDayRacks でつなぐと、全日をまとめて indexRecords に掛けたときと
+ * 並び・重複・競合まで同じになる（値はどれも変えない）。strings は、同じ文字（店・日・機種名など）を1つだけ持つための表。
+ */
+export function dayRacks(site, rows, strings = new Map()) {
+  const one = text => {
+    if (typeof text !== 'string') return text;
+    if (!strings.has(text)) strings.set(text, text);
+    return strings.get(text);
+  };
+  const byDay = indexRecords(site === 'pscube' ? pscubeRecords({format: 'pscube-viewer', records: rows}) : meruhenRecords({records: rows}));
+  const slim = site === 'pscube' ? slimPscube : slimMeruhen;
+  return {racks: new Map([...byDay].map(([key, list]) => [key, list.map(r => slim(r, one))])), issues: byDay.issues};
+}
+
+// 画面で使う項目だけの記録（項目を1つずつ書くのは、書き写しの { ...r } より1台あたりの大きさが小さくなるため）。
+// 競合の判定は、減らす前の全項目で済ませてある。meruhenRecords・pscubeRecords に項目を足したら、ここにも足す
+// （test_share_day_racks.mjs が書き忘れを見つける）。グラフは、勝ち負けと70点判定に使う3つの高さだけを持つ。
+const slimMeruhen = (r, one) => ({
+  store: one(r.store), day: one(r.day), machine: one(r.machine), rack: r.rack, games: r.games, bb: r.bb, rb: r.rb, output: r.output,
+  rainbow: r.rainbow, rainbowAt: one(r.rainbowAt),
+  graph: r.graph && typeof r.graph === 'object' ? {baseline_y: r.graph.baseline_y, peak_y: r.graph.peak_y, end_y: r.graph.end_y} : r.graph,
+  net: r.net, needsCheck: r.needsCheck, estimated: r.estimated,
+});
+// 差枚を取ったときの控え（net_capture）は、共有カレンダーでは表示に使わないので持ち続けない。
+const slimPscube = (r, one) => ({
+  store: one(r.store), day: one(r.day), machine: one(r.machine), rack: r.rack, games: r.games, bb: r.bb, rb: r.rb, output: r.output,
+  net: r.net, needsCheck: r.needsCheck, estimated: r.estimated, source_site: one(r.source_site), model_code: one(r.model_code),
+});
+
+/** dayRacks の結果を順につなぐ（indexRecords と同じ形）。台の配列と記録は写さず、そのまま使う。 */
+export function joinDayRacks(parts) {
+  const byDay = new Map();
+  byDay.issues = [];
+  for (const {racks, issues} of parts) {
+    for (const [key, list] of racks) byDay.set(key, list);
+    for (const issue of issues) byDay.issues.push(issue);
+  }
+  return byDay;
+}
+
 /** 混在する取得元を列挙する。画像由来にアナスロの誤差を流用しない。 */
 export function netEstimateNote(records) {
   const sources = new Set(records.filter(r => r.estimated && r.net != null).map(r =>
@@ -283,6 +326,15 @@ export function rackWon(r) {
 }
 
 /**
+ * その日の台（店の全台 racks）から、台ごとの勝ち負けを答える関数を返す。差枚もグラフも1台も無い日は、どの台も null
+ * （勝率に数えない。2026-12-24）。そういう日に分かるのは「大当たり0回＝マイナス」の台だけなので、そのまま数えると
+ * 実際の結果に関係なく必ず「勝率0%」になるため。グラフか差枚が1台でもある日は今までどおり rackWon。
+ * PC core.day_results・Android dayOutcomesKnown と同じ。
+ */
+export const dayOutcomesKnown = (racks) => racks.some(r => r.net != null || (r.graph && typeof r.graph === 'object'));
+export const dayWon = (racks) => (dayOutcomesKnown(racks) ? rackWon : () => null);
+
+/**
  * カレンダーの1日に総差枚の代わりに勝率を出すか：差枚の分かる台が、勝ち負けの分かる台の半分に満たない日
  * （2026-10-17 利用者「差枚を出せないところについては勝率を書いてほしい」）。PC core.show_win_rate と同じ。
  */
@@ -291,10 +343,13 @@ export const showWinRate = (captured, judged) => judged > 0 && captured * 2 < ju
 /** 「勝率48%」。整数で四捨五入（0.5は切り上げ）。PC core.win_rate_text と同じ。 */
 export const winRateText = (won, judged) => `勝率${Math.floor((200 * won + judged) / (2 * judged))}%`;
 
-/** その日の総差枚（差枚のある台だけ足す。1台も無ければ total は null で、0にしない）と、勝ち負けの分かる台数・プラスの台数。 */
-export function dayNet(racks) {
+/**
+ * その日の総差枚（差枚のある台だけ足す。1台も無ければ total は null で、0にしない）と、勝ち負けの分かる台数・プラスの台数。
+ * racks が1機種だけのときは、wonOf にその日の全台から作った dayWon を渡す。
+ */
+export function dayNet(racks, wonOf = dayWon(racks)) {
   const nets = racks.filter(r => r.net != null);
-  const results = racks.map(rackWon).filter(w => w != null);
+  const results = racks.map(r => wonOf(r)).filter(w => w != null);
   const judged = results.length, won = results.filter(Boolean).length;
   return {total: nets.length ? nets.reduce((s, r) => s + r.net, 0) : null, captured: nets.length, racks: racks.length,
           judged, won, winRate: showWinRate(nets.length, judged)};
@@ -352,6 +407,9 @@ export function daySummaries(doc) {
   return out;
 }
 
+/** 台の記録はあるのに、差枚も勝率も出せない日か（カレンダーは代わりに平均回転数を出す。2026-12-24）。 */
+export const gamesOnly = (net) => net.racks > 0 && net.total == null && !net.winRate;
+
 /** カレンダーの1日に出すもの：台データがあればその日の差枚・勝率（dayNet）、無ければHTMLの集計（summary）。 */
 export function calendarDay(racks, summary) {
   if (racks.length || !summary || summary.judged === 0) return {...dayNet(racks), summary: null};
@@ -362,11 +420,13 @@ export function calendarDay(racks, summary) {
  * カレンダーマスのヒートマップ強弱段階（色覚に配慮した青×橙の発散スケール用）。
  * 店舗ごとの設置台数差に左右されないよう、1台あたりの平均差枚（total / captured）で判定する。
  * 返り値：'plus-3'（+250枚〜）/'plus-2'（+100枚〜）/'plus-1'（+1枚〜）/'zero'（0枚）/
- *         'minus-1'（-99〜-1枚）/'minus-2'（〜-100枚）/'rate'（勝率表示のみ）/'empty'（記録なし）。
+ *         'minus-1'（-99〜-1枚）/'minus-2'（〜-100枚）/'rate'（勝率表示のみ）/
+ *         'games'（台の記録はあるが差枚も勝率も無い日＝平均回転数だけ。2026-12-24）/'empty'（記録なし）。
  */
 export function dayHeatLevel(net) {
   if (!net) return 'empty';
   if (net.winRate) return 'rate';
+  if (gamesOnly(net)) return 'games';
   if (net.total == null || !(net.captured > 0)) return 'empty';
   const avg = net.total / net.captured;
   if (avg >= 250) return 'plus-3';
@@ -446,7 +506,8 @@ function groupByMachine(racks) {
   return byMachine;
 }
 
-const averageGames = racks => Math.round(racks.reduce((sum, r) => sum + r.games, 0) / racks.length);
+/** 1台あたりの平均回転数（0回転の台も入れる。四捨五入）。台が無ければ呼ばない。 */
+export const averageGames = racks => Math.round(racks.reduce((sum, r) => sum + r.games, 0) / racks.length);
 
 /** その日の差枚TOP50（差枚の多い順）と強かった機種10選（1台あたりの平均回転数、2台以上の機種）。 */
 export function daySummary(racks) {
@@ -470,6 +531,42 @@ export function machinePickups(racks) {
       estimated: list.some(r => r.net != null && r.estimated)});
   }
   return pickups.sort((a, b) => b.total - a.total || a.machine.localeCompare(b.machine, 'ja')).slice(0, 7);
+}
+
+/** 回転数の多い順の上位（差枚も勝率も無い日の TOP50。同じ回転数は台番号の小さい順。0回転は入れない）。 */
+export const gamesTop = (racks) => racks.filter(r => r.games > 0)
+  .sort((a, b) => b.games - a.games || a.rack - b.rack).slice(0, TOP_RACKS);
+
+/**
+ * 「この日のまとめをコピー」で貼り付ける文（2026-12-24。LINEなどにそのまま貼れる形）。店・日付・イベント名・総差枚・
+ * プラスの台数・平均回転数と、機種3つ・台5つ。差枚の分からない台が多い日は総差枚を出さず勝率だけ、差枚も勝率も無い日は
+ * 平均回転数だけ（画面のカレンダーと同じ決まり）。その日は機種・台とも回転数の順にする。
+ * 接続先（スクリプトのID）を含むリンクは入れない。採点も入れない。
+ */
+export function dayShareText({store, day, event = '', racks}) {
+  if (!racks.length) return '';
+  const net = dayNet(racks), byNet = net.total != null && !net.winRate;
+  const {top, machines} = daySummary(racks), number = n => n.toLocaleString('en-US');
+  const week = '日月火水木金土'[new Date(`${day}T00:00:00Z`).getUTCDay()];
+  const estimated = byNet && racks.some(r => r.net != null && r.estimated);
+  const head = [
+    `${storeLabel(store, true)} ${Number(day.slice(0, 4))}/${Number(day.slice(5, 7))}/${Number(day.slice(8))}（${week}）`,
+    event ? `イベント：${event}` : '',
+    byNet ? `総差枚：${signed(net.total)}枚（${estimated ? '推定含む・' : ''}${net.racks}台中${net.captured}台分）`
+      : net.winRate ? '' : '差枚：記録なし',
+    net.judged ? `プラス：${net.judged}台中${net.won}台（${winRateText(net.won, net.judged)}）` : '',
+    `平均回転数：${number(averageGames(racks))}G（${net.racks}台）`,
+  ];
+  const machineLines = byNet
+    ? machinePickups(racks).slice(0, 3).map(x => `${displayMachineName(x.machine)} ${signed(x.total)}枚（${x.racks}台）`)
+    : machines.slice(0, 3).map(x => `${displayMachineName(x.machine)} 平均${number(x.average)}G（${x.racks}台）`);
+  const rackLines = byNet
+    ? top.slice(0, 5).map(r => `${r.rack}番 ${displayMachineName(r.machine)} ${signed(r.net)}枚`)
+    : gamesTop(racks).slice(0, 5).map(r => `${r.rack}番 ${displayMachineName(r.machine)} ${number(r.games)}G`);
+  const part = (title, lines) => (lines.length ? ['', title, ...lines.map((line, i) => `${i + 1}. ${line}`)] : []);
+  return [...head.filter(Boolean),
+    ...part(byNet ? '機種（合計差枚の多い順）' : '機種（平均回転数の多い順）', machineLines),
+    ...part(byNet ? '台（差枚の多い順）' : '台（回転数の多い順）', rackLines)].join('\n');
 }
 
 const TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/;
@@ -552,6 +649,7 @@ export function eventComparison(events, byDay, store, day) {
     for (const date of days) {
       const racks = byDay.get(`${store}|${date}`) ?? [];
       if (racks.length) recordedDays++;
+      const wonOf = dayWon(racks);
       for (const rack of racks) {
         const machine = displayMachineName(rack.machine);
         if (!byMachine.has(machine)) {
@@ -559,7 +657,7 @@ export function eventComparison(events, byDay, store, day) {
           byMachine.set(machine, {won: 0, judged: 0, captured: 0, total: 0, estimated: false});
         }
         const result = byMachine.get(machine);
-        const won = rackWon(rack);
+        const won = wonOf(rack);
         if (won != null) result.judged++;
         if (won) result.won++;
         if (rack.net != null) {
@@ -724,8 +822,20 @@ export function validMark(m) {
     && Number.isInteger(m.rack) && m.rack > 0 && typeof m.on === 'boolean' && parseEventTime(m.updated_at) != null;
 }
 
+/**
+ * 🌈を付け外しする前の値を控える（はじめの1回だけ）。更新で変わらなかった日の記録はそのまま使い回すので、印を付け直す前に
+ * restoreRainbows で読んだときの値へ戻す（戻さないと、共有から消えた印が残る。2026-12-25）。
+ */
+export function keepRainbow(before, r) {
+  if (before && !before.has(r)) before.set(r, [r.rainbow, r.rainbowAt]);
+}
+export function restoreRainbows(before) {
+  for (const [r, [rainbow, rainbowAt]] of before) { r.rainbow = rainbow; r.rainbowAt = rainbowAt; }
+  before.clear();
+}
+
 /** 印を台に反映する（小数6桁の時刻比較。新しい方、小数6桁まで同じ時刻なら印を優先し、同内容なら無変更）。変えた台の数を返す。 */
-export function applyRainbowMarks(byDay, marks) {
+export function applyRainbowMarks(byDay, marks, before = null) {
   let changed = 0;
   for (const m of marks) {
     if (!validMark(m)) continue;
@@ -735,6 +845,7 @@ export function applyRainbowMarks(byDay, marks) {
       const rowAt = r.rainbowAt ? parseEventTime(r.rainbowAt) : null;
       if (rowAt && compareEventTime(markAt, rowAt) < 0) continue;
       if (Boolean(r.rainbow) === m.on && r.rainbowAt === m.updated_at) continue;
+      keepRainbow(before, r);
       r.rainbow = m.on;
       r.rainbowAt = m.updated_at;
       changed++;
@@ -1246,12 +1357,14 @@ export function dayComment({day, event = null, racks, recent = []}) {
 
 /** その店の [day] のひとこと（前の30日の勝ち負けと、その日のイベントを添える）。 */
 export function storeDayComment(byDay, store, day, event = null) {
-  const racks = (byDay.get(`${store}|${day}`) ?? []).map(r => ({...r, won: rackWon(r)}));
+  const own = byDay.get(`${store}|${day}`) ?? [], wonOf = dayWon(own);
+  const racks = own.map(r => ({...r, won: wonOf(r)}));
   const recent = [];
   const base = Date.parse(`${day}T00:00:00Z`);
   for (let back = 1; back <= COMMENT_RECENT_DAYS; back++) {
     const other = new Date(base - back * 86400000).toISOString().slice(0, 10);
-    const results = (byDay.get(`${store}|${other}`) ?? []).map(rackWon).filter(w => w != null);
+    const before = byDay.get(`${store}|${other}`) ?? [];
+    const results = before.map(dayWon(before)).filter(w => w != null);
     if (results.length) recent.push({judged: results.length, won: results.filter(Boolean).length});
   }
   return dayComment({day, event, racks, recent});
@@ -1267,9 +1380,10 @@ export function rackRecentHistory(byDay, events, store, rack, day, limit = 7) {
   const found = [];
   for (const d of storeDays(byDay, store)) {
     if (d > day) continue;
-    const r = (byDay.get(`${store}|${d}`) ?? []).find(x => x.rack === rack);
+    const racks = byDay.get(`${store}|${d}`) ?? [];
+    const r = racks.find(x => x.rack === rack);
     if (!r) continue;
-    found.push(r);
+    found.push({...r, won: dayWon(racks)(r)});
     if (found.length >= limit) break;
   }
   const currentMachine = found[0]?.machine ?? null;
@@ -1284,7 +1398,7 @@ export function rackRecentHistory(byDay, events, store, rack, day, limit = 7) {
     estimated: r.estimated === true,
     needsCheck: r.needsCheck === true,
     rainbow: r.rainbow === true,
-    won: rackWon(r),
+    won: r.won,
     event: eventLabel(events?.get(`${store}|${r.day}`)),
   }));
 }
@@ -1311,6 +1425,7 @@ export function searchStoreEntities(byDay, store, days, query = '') {
   for (const day of orderedDays) {
     const list = byDay.get(`${store}|${day}`);
     if (!list?.length) continue;
+    const wonOf = dayWon(list);
     for (const r of list) {
       const mName = displayMachineName(r.machine);
       // 同じ機種かは machineIdentity でまとめる（2026-11-28 レビュー③。`L 北斗の拳` と `L+北斗の拳` を1件に）。
@@ -1328,7 +1443,7 @@ export function searchStoreEntities(byDay, store, days, query = '') {
       m.racksSet.add(r.rack);
       m.records++;
       m.gamesSum += r.games;
-      const w = rackWon(r);
+      const w = wonOf(r);
       if (w != null) m.judged++;
       if (w) m.won++;
       let ds = m.dayStats.get(day);
@@ -1454,9 +1569,10 @@ export function machineDayHistory(byDay, events, store, machineName, days) {
   const entries = [];
   let plusDays = 0, totalRecords = 0, totalNet = 0, captured = 0, gamesSum = 0, judged = 0, won = 0, estimated = false;
   for (const day of orderedDays) {
-    const list = (byDay.get(`${store}|${day}`) ?? []).filter(r => sameMachineName(r.machine, machineName));
+    const all = byDay.get(`${store}|${day}`) ?? [];
+    const list = all.filter(r => sameMachineName(r.machine, machineName));
     if (!list.length) continue;
-    const net = dayNet(list);
+    const net = dayNet(list, dayWon(all));
     const est = list.some(r => r.net != null && r.estimated);
     const avgNet = net.total != null && net.captured > 0 ? roundHalfAway(net.total / net.captured) : null;
     const avgGames = averageGames(list);
@@ -1512,9 +1628,10 @@ export function rackDayHistory(byDay, events, store, rack, days) {
   const entries = [];
   let plusDays = 0, judged = 0, totalNet = 0, captured = 0, gamesSum = 0, rainbowDays = 0, estimated = false;
   for (const day of orderedDays) {
-    const r = (byDay.get(`${store}|${day}`) ?? []).find(x => x.rack === rack);
+    const racks = byDay.get(`${store}|${day}`) ?? [];
+    const r = racks.find(x => x.rack === rack);
     if (!r) continue;
-    const w = rackWon(r);
+    const w = dayWon(racks)(r);
     if (w != null) judged++;
     if (w) plusDays++;
     if (r.rainbow) rainbowDays++;
@@ -1574,7 +1691,7 @@ export function latestStoreComparison(byDay, summaries, events, stores) {
       return {
         store, day: null, event: '', total: null, captured: 0, racks: 0,
         judged: 0, won: 0, winRate: false, winRatePct: null, averageNet: null,
-        estimated: false, heat: 'empty', hasRacks: false, hasSummary: false,
+        estimated: false, heat: 'empty', hasRacks: false, hasSummary: false, averageGames: null,
       };
     }
     const racks = byDay.get(`${store}|${day}`) ?? [];
@@ -1596,6 +1713,8 @@ export function latestStoreComparison(byDay, summaries, events, stores) {
       heat: dayHeatLevel(net),
       hasRacks: racks.length > 0,
       hasSummary: !!net.summary,
+      // 差枚も勝率も出せない日だけ、平均回転数（それ以外は null）。
+      averageGames: gamesOnly(net) ? averageGames(racks) : null,
     };
   });
 }

@@ -156,8 +156,9 @@ class _CalendarDayPageState extends State<CalendarDayPage> {
         ? 'グラフ等から計算'
         : estimateSources.join('・');
     final judged = [
-      for (final r in usable)
-        if (r.won != null) r.won!,
+      if (dayOutcomesKnown(usable))
+        for (final r in usable)
+          if (r.won != null) r.won!,
     ];
     final won = judged.where((w) => w).length;
     final event = eventCellLabel(widget.eventFor());

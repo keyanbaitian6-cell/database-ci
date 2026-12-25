@@ -19,6 +19,12 @@ bool noHitGraphWanted(String store, String day, int games) =>
 bool isPscubeStore(String value) =>
     RegExp(r'^pscube:c\d+:\d+(?:\.\d+)?$').hasMatch(value);
 
+/// その日（店の全台 [racks]）に、差枚かグラフのある台が1台でもあるか。無い日は勝ち負けを勝率に数えない
+/// （2026-12-24）。そういう日に分かるのは「大当たり0回＝マイナス」の台だけなので、そのまま数えると実際の結果に
+/// 関係なく必ず「勝率0%」になるため。PC `core.day_results`・共有ページ `dayWon` と同じ。
+bool dayOutcomesKnown(Iterable<SlotRecord> racks) =>
+    racks.any((r) => r.graph != null || r.netValue != null);
+
 /// カレンダーの1日に総差枚の代わりに勝率を出すか：差枚の分かる台が、勝ち負けの分かる台の半分に
 /// 満たない日（2026-10-17 利用者「差枚を出せないところについては勝率を書いてほしい」。一部の台だけの
 /// 総差枚は店全体より小さく見えるため）。PC `core.show_win_rate`・共有ページ `showWinRate` と同じ。
