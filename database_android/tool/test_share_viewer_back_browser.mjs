@@ -91,7 +91,8 @@ try {
     assert.doesNotMatch(only, /勝率|差枚がわかる/);
     await page.locator('[data-copy-day]').click();
     await page.waitForSelector('.toast');
-    const gamesText = await page.evaluate(() => navigator.clipboard.readText());
+    // Windows のクリップボードは改行を CRLF にして返すので、改行だけそろえて比べる。
+    const gamesText = (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n');
     assert.match(gamesText, /^幸町 2026\/10\/10（土）\n差枚：記録なし\n平均回転数：/);
     assert.doesNotMatch(gamesText, /プラス|勝率/);
     await page.locator('[data-close]').click();
