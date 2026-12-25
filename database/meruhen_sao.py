@@ -5,19 +5,27 @@
 - ベガス名掛丁も同じ系列のサイトなので、同じ読み取りで店を分けて保存する（2026-12-23 利用者「名掛丁もデータ追加候補にいれて」。
   12/21・12/22 の12台で確認）。名掛丁の台一覧は10列、グラフには縦軸の数字が出るので、その数字で差玉を決める。URLの区分の値（kind_code）が時間で変わる店なので、一覧を開くボタンは付けず、
   利用者がSAOの台一覧を開いてから取り込む。
+- スロットの自動取り込みが最後まで終わった窓は、閉じる前に続けてその店のSAOを取る（Follow。2026-12-25 利用者の決定。
+  それまでは手で始めたときだけで、12/23・12/24 の幸町・名掛丁が抜けた）。
 - 差玉：グラフの縦軸の上端は 1,000・2,000・4,000…20,000・40,000・60,000…玉のどれか。最大持玉はグラフの上り幅とほぼ同じなので、
   その比で決まる（2026-10〜11月に取り込んだ幸町の4円パチンコのグラフで確認。本当の差玉との照合はまだ）。
 - 総回転数には電サポ中の回転が入る。推定設定に使う通常時の回転は、当り履歴（新しい10回分まで）の回転数の合計＋今のスタート。
 """
 from __future__ import annotations
 
+import json
 import re
+import time
 import unicodedata
+from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import parse_qs, quote_plus, urlparse
 
+import error_log
 import pachinko
+import process_lock
 import sao
+from file_io import atomic_writer
 
 METHOD = 'sao-meruhen-v1'
 STEPS = (1000,) + tuple(range(2000, 20001, 2000)) + tuple(range(40000, 400001, 20000))
@@ -42,11 +50,134 @@ def finished(message, next_url):
     return next_url is None and ALL_DONE in message
 
 
+def list_url(data_dir, store, day):
+    """その店の [day] の台一覧。前に実際に開けた一覧のURLの日付だけを替える。まだ1度も取り込んでいなければ、幸町は
+    LIST_URL、名掛丁は None（区分の値を決めつけない。利用者が台一覧を開いて取り込めば、次からそのURLを使う）。"""
+    path = Path(data_dir) / sao.DB_NAME
+    rows = []
+    if path.is_file():
+        db = sao.SaoStore(path)
+        try:
+            rows = sorted((r for r in db.rows(store) if r.get('list_url')), key=lambda r: str(r.get('captured_at')), reverse=True)
+        finally:
+            db.close()
+    return _list_url(rows, day) or (LIST_URL + day if store == sao.SAIWAICHOU else None)
+
+
 def open_url(data_dir):
-    """まだ取り終えていない一番古い日の台一覧。全部済んでいれば、確定したいちばん新しい日。"""
+    """幸町の、まだ取り終えていない一番古い日の台一覧。全部済んでいれば、確定したいちばん新しい日。"""
     days = sao.past_days(sao.SAIWAICHOU)
     pending = sao.missing_days(data_dir, sao.SAIWAICHOU, days)
-    return LIST_URL + (pending or days[-1:] or [sao.now_stamp()[:10]])[0]
+    return list_url(data_dir, sao.SAIWAICHOU, (pending or days[-1:] or [sao.now_stamp()[:10]])[0])
+
+
+FOLLOW_STORES = {sao.SAIWAICHOU: '幸町', sao.NAKAKECHO: '名掛丁'}
+FOLLOW_NOTE = 'meruhen-sao-follow.json'   # 取り切れずに終わった時刻（店ごと）
+FOLLOW_REST = timedelta(minutes=60)       # 取り切れなかったあと、同じ店のほかの窓が続けて取りにいかない時間
+FOLLOW_IDLE_SECONDS = 300                 # 保存も移動も進まないまま、この秒数たったらあきらめて窓を閉じる
+
+
+class Follow:
+    """スロットが最後まで終わった窓が、閉じる前に続けてその店のSAOを取る間の段取り（2026-12-25 利用者の決定）。
+
+    - 同じ店で続けるのは1つの窓だけ（鍵）。ほかの窓は今までどおり閉じる。まだの日が無ければ、どのページも開かない。
+    - スロットはもう終わっているので、SAOで止まってもバックアップを待たせない：保存できない・進まないときは、理由を残して閉じる。
+      取れなかった日は、サイトに残っている間（約1週間）、次にスロットが終わったときに取り直す。
+    - 台の無い日（店休日など）は飛ばして、次の日へ進む。
+    """
+
+    def __init__(self, data_dir, store, slots_message, clock=time.monotonic):
+        self.data_dir, self.store, self.slots_message = Path(data_dir), store, slots_message
+        self.lock = self.data_dir / f'meruhen-sao-{store}.lock'
+        self.url = None
+        self.stopped = False      # 利用者が自動取り込みをOFFにした（窓は開いたまま）
+        self._skipped = set()
+        self._clock = clock
+        self._moved_at = clock()
+
+    @classmethod
+    def start(cls, data_dir, store, slots_message, clock=time.monotonic):
+        """続けて取る日があれば Follow（url が最初に開く台一覧）。無い・ほかの窓が取っている・少し前に失敗したときは None。"""
+        if store not in FOLLOW_STORES:
+            return None
+        follow = cls(data_dir, store, slots_message, clock)
+        if not process_lock.hold(follow.lock):
+            return None
+        try:
+            if not follow._rested():
+                follow.url = follow._next_url()
+        finally:
+            if follow.url is None:
+                follow.close()
+        return follow if follow.url else None
+
+    def close(self):
+        process_lock.release(self.lock)
+
+    def _notes(self):
+        try:
+            notes = json.loads((self.data_dir / FOLLOW_NOTE).read_text(encoding='utf-8'))
+            return notes if isinstance(notes, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _rested(self):
+        """少し前に、同じ店で取り切れずに終わっているか。"""
+        try:
+            since = datetime.fromisoformat(sao.now_stamp()) - datetime.fromisoformat(self._notes()[self.store])
+        except (KeyError, TypeError, ValueError):
+            return False
+        return timedelta(0) <= since < FOLLOW_REST
+
+    def _next_url(self):
+        days = [d for d in sao.missing_days(self.data_dir, self.store, sao.past_days(self.store)) if d not in self._skipped]
+        if not days:
+            return None
+        url = list_url(self.data_dir, self.store, days[0])
+        if url is None:
+            error_log.note(self.data_dir, 'sao.follow', f'{FOLLOW_STORES[self.store]}：SAOの台一覧のURLがまだ無いため、続けて取れません')
+        return url
+
+    def expired(self):
+        return self._clock() - self._moved_at >= FOLLOW_IDLE_SECONDS
+
+    def result(self, message):
+        """窓を閉じるときの知らせ。スロットの完了の文に足す。"""
+        return f'{self.slots_message} 続けて{FOLLOW_STORES[self.store]}のSAO：{message}'
+
+    def failed(self, reason):
+        """取り切れずに終わるときの一言。理由を記録し、しばらくほかの窓に同じことを繰り返させない。"""
+        error_log.note(self.data_dir, 'sao.follow', f'{FOLLOW_STORES[self.store]}：{reason}')
+        try:
+            with atomic_writer(self.data_dir / FOLLOW_NOTE) as out:
+                json.dump({**self._notes(), self.store: sao.now_stamp()}, out)
+        except OSError as error:
+            error_log.record(self.data_dir, 'sao.follow.note', error)
+        return f'取り切れませんでした（{reason}）。残りは、次にスロットの取り込みが終わったときに取ります。'
+
+    def saved(self, payload):
+        """保存の処理からの知らせ。次に開くページを決め直す（飛ばした日へは戻らない）。続きが無ければ終わりの印を付ける。"""
+        self._moved_at = self._clock()
+        url, message = payload.get('next_url'), payload.get('message') or ''
+        if payload.get('finished') is True:
+            return payload
+        if not url:
+            return {**payload, 'finished': True, 'message': self.failed(message or '次に開くページが分かりません')}
+        parsed = urlparse(url)
+        if parsed.path.rstrip('/').endswith('/standlist_pachi') and parse_qs(parsed.query).get('target_date', [''])[0] in self._skipped:
+            url = self._next_url()
+            if url is None:
+                return {**payload, 'next_url': None, 'finished': True, 'message': message.partition('次は')[0] + self._skip_text()}
+        return {**payload, 'next_url': url}
+
+    def skip(self, day):
+        """台一覧に台が無い日を飛ばす。（一言, 次に開くURL）。"""
+        self._moved_at = self._clock()
+        self._skipped.add(day)
+        return self._skip_text(), self._next_url()
+
+    def _skip_text(self):
+        return f"サイトに台情報が無い日は飛ばしました（{'・'.join(sao.short(d) for d in sorted(self._skipped))}）。"
 
 
 def is_sao(machine) -> bool:
@@ -152,7 +283,7 @@ def next_step(data_dir, store, day, page_url):
 
 
 def _list_url(rows, day):
-    from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+    from urllib.parse import urlencode, urlunparse
     source = next((r['list_url'] for r in rows if r.get('list_url')), None)
     if not source:
         return None

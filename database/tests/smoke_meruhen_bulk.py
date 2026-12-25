@@ -314,7 +314,9 @@ def app_child(folder):
     def log_text(root):
         return '\n'.join(w.get('1.0', 'end') for w in widgets(root) if w.winfo_class() == 'Text')
 
-    day = bi.today_iso()
+    # 3時〜正午は、本番と同じく前の営業日で開く（BulkLauncher._refill_day、2026-12-07）。
+    import meruhen_bulk
+    day = meruhen_bulk.BulkLauncher(tempfile.mkdtemp(dir=folder), None, None)._refill_day([])
 
     def steps(root):
         def until(check, label, timeout=90):

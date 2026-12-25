@@ -312,7 +312,8 @@ class BulkStartTests(unittest.TestCase):
             bridge.next_unimported_machine({'auto': True, 'store': 'saiwaichou'})
         starter = self.starter()
         starter.step(bridge, FakeWindow(LIST['saiwaichou']))
-        self.assertTrue(bi.close_when_finished(bridge, mock.Mock(), self.tmp.name, 'w1', starter))
+        with mock.patch('meruhen_sao.Follow.start', return_value=None):   # 続けて取るSAOが無いとき（ある時は test_meruhen_sao）
+            self.assertTrue(bi.close_when_finished(bridge, mock.Mock(), self.tmp.name, 'w1', starter))
         self.assertEqual(self.read()['checked_cutoff'], 999)
 
     def test_close_after_last_tick_publishes_completion_before_destroy(self):

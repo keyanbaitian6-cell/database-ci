@@ -1486,6 +1486,7 @@ class BulkStart:
         self.note = None
         self._written_at = None
         self._closed_at = None
+        self._sao = False   # スロットは完了し、続けてSAOを取っている
         self._write_lock = threading.Lock()
 
     @property
@@ -1522,12 +1523,17 @@ class BulkStart:
                     json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
                                'store': self.store, 'direction': self.direction, 'day': self.day, 'pid': os.getpid(),
                                'at': at, 'checked_cutoff': checked_cutoff, 'checked_list': checked_list,
-                               'diagnostics': 1, 'closed_at': self._closed_at}, out, ensure_ascii=False)
+                               'diagnostics': 1, 'closed_at': self._closed_at, 'sao': self._sao}, out, ensure_ascii=False)
             except OSError as error:
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
                 return False
             self._written_status, self._written_at = written, at
             return True
+
+    def mark_sao(self):
+        """スロットの完了（同じ店の窓が使う照合の証拠を含む）はそのまま、続けてSAOを取っている印だけを足す。"""
+        self._sao = True
+        return self._write(self._written_status, at=self._written_at)
 
     def mark_closed(self):
         """窓が自分で閉じた印を状態のファイルに足す（完了・×・中断のどれでも。2026-12-06）。印の無いまま窓の
@@ -2046,6 +2052,9 @@ class _Bridge:
         # 自動取り込みが機種一覧で「未取り込みなし」になったときの文。窓はこれを見て閉じる（close_when_finished）。
         self._completed = None
         self._completion_coverage = None
+        # この窓の自動取り込みがスロットの残り0を確かめた店（別窓の完了を受け取ったときは None のまま）と、続けて取っているSAO。
+        self._slots_done = None
+        self._follow = None
         self._advance_generation = None
         self._auto_session = 0
         self._advance_session = None
@@ -2117,6 +2126,7 @@ class _Bridge:
                 self._fresh_since = datetime.now().astimezone()
                 self._completed = None
                 self._completion_coverage = None
+                self._slots_done = None
                 self._saved_advances.clear()
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
@@ -2160,6 +2170,8 @@ class _Bridge:
                 self._signal_path.unlink()
             except (OSError, ValueError):
                 return True
+            if self.following():
+                payload = self._follow.saved(payload)
             self._pending_advance = (payload, self._advance_generation,
                                      self._advance_session, self._advance_url)
         if self._pending_advance is None:
@@ -2186,8 +2198,8 @@ class _Bridge:
             with self._auto._lock:
                 state = self._auto.state()
                 if state['enabled'] and self._auto_session == session:
-                    text = f'{message}（自動取り込みを停止しました）'
-                    if self._bulk:
+                    text = self._follow.result(message) if self.following() else f'{message}（自動取り込みを停止しました）'
+                    if self._bulk and not self.following():
                         # スロットの一括取り込みの窓でSAOを開いたとき：止めるだけ。スロットの完了とは知らせない。
                         self._auto.configure(False, state['seconds'])
                         self._auto.pause(text)
@@ -2234,6 +2246,57 @@ class _Bridge:
         self._render_auto()
         return None
 
+    def following(self):
+        """スロットの完了後に続けて、SAOを取っているか。"""
+        return self._follow is not None and not self._follow.stopped
+
+    def start_follow(self):
+        """この窓がスロットの残り0を確かめて終わったなら、閉じる前に続けてその店のSAOを取り始める（2026-12-25 利用者の決定）。
+        始めたら True。ほかの窓が取っている・まだの日が無い・表だけの取り込みのときは False（今までどおり閉じる）。"""
+        store, self._slots_done = self._slots_done, None
+        if store is None or self.following():
+            return False
+        try:
+            follow = meruhen_sao.Follow.start(self._layout_folder, store, self._completed)
+        except Exception as error:  # noqa: BLE001 - SAOの準備の失敗で、スロットの完了を止めない
+            error_log.record(self._layout_folder, 'sao.follow.start', error)
+            return False
+        if follow is None:
+            return False
+        if not is_allowed_url(follow.url):
+            follow.close()
+            return False
+        self._follow = follow
+        self.set_target_day('')
+        self.set_auto_capture(True, self._auto.state()['seconds'])
+        self._auto.pause('ON・続けてSAOの台一覧を開いています')
+        self._window.load_url(follow.url)
+        return True
+
+    def check_follow(self):
+        """続けて取っているSAOが止まったままになっていないか。進まなければ理由を残して終わる（窓は close_when_finished が閉じる）。"""
+        if not self.following() or self._completed:
+            return
+        if self._connection.failure:
+            reason = self._connection.failure['message']
+        elif not self._auto.state()['enabled']:
+            # 利用者がOFFにした。手動で使えるよう窓は残し、ほかの窓が続きを取れるようにする。
+            self._follow.stopped = True
+            self._follow.close()
+            return
+        elif self._browser_failure is not None:
+            reason = self._browser_failure
+        elif self._follow.expired() and not any(child.poll() is None for child in self._children):
+            reason = f'{meruhen_sao.FOLLOW_IDLE_SECONDS // 60}分間進みませんでした。{self._auto.state()["message"]}'
+        else:
+            return
+        self._end_follow(self._follow.failed(reason))
+
+    def _end_follow(self, message):
+        self._pending_advance = None
+        self._signal_path.unlink(missing_ok=True)
+        self._complete_capture(self._follow.result(message), self._auto.state()['seconds'])
+
     def _loading(self):
         self._overlay_ready.clear()
         self._auto.loaded()  # Invalidate extraction from the previous document.
@@ -2263,6 +2326,17 @@ class _Bridge:
                         self._auto.pause('ON・待機：' + str(reason), generation)
                     elif not same_page_url(probe.get('url'), current) or not same_page_url(current, self._window.get_current_url()):
                         self._auto.pause('ON・ページ切り替え待ち', generation)
+                    elif self.following() and probe.get('kind') == 'machines':
+                        # スロットの機種一覧がまだ見えている間。ここで次の機種を探すと、終わったスロットを取り直しかねない。
+                        self._auto.pause('ON・SAOの台一覧への移動待ち', generation)
+                    elif self.following() and probe.get('kind') == 'no_racks':
+                        text, url = self._follow.skip(probe.get('day'))
+                        self._auto.pause('ON・' + text, generation)
+                        if url:
+                            self._auto.run_current(generation, lambda: self._window.evaluate_js(
+                                'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+                        else:
+                            self._end_follow(text)
                     elif probe.get('kind') == 'machines':
                         # JS serializes asynchronous selection; admission is checked
                         # again in commit_auto_move after the awaited DB query.
@@ -2533,6 +2607,8 @@ class _Bridge:
                     checked_list = data.get('checked_list')
                     coverage = ((request.get('store'), target_day, floor, checked_list)
                                 if target_day and floor is not None and not self._tables_only else None)
+                    # 完了の文より先に決める（見張りのスレッドは完了の文を見て窓を閉じる）。
+                    self._slots_done = None if self._tables_only else request.get('store')
                     self._complete_capture(f'{message}（自動取り込みを停止しました）', state['seconds'], coverage)
         return result
 
@@ -2938,6 +3014,7 @@ class _Bridge:
             self._completed = None
         self._children.append(subprocess.Popen(command, env={**os.environ,
             'DATABASE_ADVANCE_SIGNAL': str(self._signal_path),
+            FOLLOW_ENV: '1' if self.following() else '0',
             'DATABASE_CAPTURE_TABLES_ONLY': '1' if self._tables_only else '0'}))
         self._saves_started += 1
 
@@ -2992,9 +3069,17 @@ def _stub_root(tk):
     return root
 
 
+# スロットの完了後に続けてSAOを取っている窓の保存の処理か。人が見ていないので、エラーの画面を開いて待たず、窓へ知らせる
+# （画面が開いたままだと窓が閉じず、バックアップが朝まで始まらない）。
+FOLLOW_ENV = 'DATABASE_SAO_FOLLOW'
+
+
 def _show_error(messagebox, root, title, text, db_path, where):
     """保存の確認画面のエラー。表示は閉じると消えるので、data/errors.log にも残す（2026-11-01、入れ替えの日の調査用）。"""
     error_log.note(Path(db_path).parent, where, f'{title}：{text}')
+    if os.environ.get(FOLLOW_ENV) == '1':
+        _write_advance_signal(f'{title}：{text}')
+        return
     messagebox.showerror(title, text, parent=root.get())
 
 
@@ -3266,6 +3351,10 @@ class PatientStore:
 
 def _show_unexpected(messagebox, root, db_path, exc):
     """保存の確認画面の最後の手段。使用中のまま待ちきれなかったときは、そうと分かる文で出す。"""
+    if os.environ.get(FOLLOW_ENV) == '1':
+        error_log.record(Path(db_path).parent, 'meruhen.save.unexpected', exc)
+        _write_advance_signal(f'保存できませんでした：{exc.__class__.__name__}: {exc}')
+        return
     if db_busy(exc):
         error_log.record(Path(db_path).parent, 'meruhen.save.db_busy_gave_up', exc)
         minutes = round(MERUHEN_DB_BUSY_LIMIT / 60)
@@ -3302,13 +3391,19 @@ def close_when_finished(bridge, window, data_dir, window_id=None, starter=None) 
     if (not message or bridge._submit_lock.locked() or bridge._pending_advance is not None
             or any(child.poll() is None for child in bridge._children)):
         return False
-    if starter is not None:
+    if starter is not None and bridge._follow is None:   # SAOを続けて取った窓は、スロットの完了をもう知らせてある
         if bridge._signal_path.exists():
             return False
         coverage = bridge._completion_coverage
         proof = coverage[2:] if coverage and coverage[:2] == (starter.store, starter.day) else ()
         if not starter.report('done', message, *proof):
             return False
+    if bridge.start_follow():
+        if starter is not None:
+            starter.mark_sao()
+        return False
+    if bridge._follow is not None:
+        bridge._follow.close()
     write_notice(finished_path(data_dir, window_id), message)
     window.destroy()
     return True
@@ -3497,18 +3592,19 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
 
     def watch_advance_signal():
         while not stop.wait(0.1 if bridge.get_auto_capture()['enabled'] else 0.35):
-            may_capture = starter is None
-            if starter is not None and starter.quiet(bridge):
+            may_capture = starter is None or bridge._follow is not None
+            if starter is not None and not may_capture and starter.quiet(bridge):
                 # 確かめを間引く回。保存中は、次の取り込みの時刻を保存の終わりから数え直す（_auto_tick と同じ）。
                 if any(child.poll() is None for child in bridge._children):
                     bridge._auto.due(busy=True)
                 continue
-            if starter is not None:
+            if starter is not None and not may_capture:
                 try:
                     may_capture = starter.step(bridge, window)
                 except Exception as error:  # noqa: BLE001 - 段取りの失敗は次の回に見直す
                     error_log.record(data_dir, 'meruhen.bulk.step', error, detail=window_detail)
             try:
+                bridge.check_follow()
                 if may_capture and not bridge._poll_advance():
                     bridge._auto_tick()
             except Exception as exc:

@@ -20,6 +20,7 @@ from core import db_changed_at
 from meruhen_bulk_registry import BulkRegistry
 
 LAUNCH_INTERVAL_MS = 2000
+SAO_NOTE = '続けてSAOを取り込み中'   # スロットが終わった窓（browser_import._Bridge.start_follow）
 # 残った窓がすべて人間認証待ちのまま、この秒数たったら知らせて、保存済みの分を先に書き出す（2026-12-03 レビュー指摘1）。
 AUTH_HOLD_SECONDS = 300
 # 前の営業日の窓が残っているとき、その日で補充してよいのは、その翌日の3時〜この時刻まで（2026-12-03 レビュー指摘2）。
@@ -117,6 +118,8 @@ class BulkWindow:
             return 'stopped', reason or '窓が閉じられました'
         if report.get('state') not in bi.BULK_STATE_LABELS:
             return 'preparing', '取り込み窓を開いています'
+        if report['state'] == 'done' and report.get('sao') and not report.get('closed_at'):
+            return 'done', SAO_NOTE
         return report['state'], report.get('message') or ''
 
     @staticmethod
@@ -138,7 +141,7 @@ class BulkWindow:
     def text(self, data_dir):
         state, message = self.status(data_dir)
         line = f'{self.label}　{bi.BULK_STATE_LABELS[state]}'
-        if message and state != 'done':
+        if message and (state != 'done' or message == SAO_NOTE):
             line += f'（{message.replace("ON・", "")}）'
         return state, line
 

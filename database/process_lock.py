@@ -86,10 +86,10 @@ def is_locked(path) -> bool:
         return True
 
 
-def hold_app(data_dir) -> bool:
-    """PCアプリの起動中、data/pc-app.lock の鍵を持ち続ける。同じプロセスで2回呼んでも1つだけ持つ。
-    ほかのPCアプリが先に持っていて取れなければ False（そのときは何もしない）。"""
-    path = Path(data_dir) / APP_LOCK_NAME
+def hold(path) -> bool:
+    """待たずに鍵を取り、release まで持ち続ける。同じプロセスで2回呼んでも1つだけ持つ。
+    ほかのプロセスが先に持っていて取れなければ False（そのときは何もしない）。"""
+    path = Path(path)
     key = str(path.resolve())
     if key in _kept:
         return True
@@ -101,9 +101,9 @@ def hold_app(data_dir) -> bool:
     return True
 
 
-def release_app(data_dir) -> None:
-    """hold_app で持った鍵を手放す（PCアプリを閉じたとき）。持っていなければ何もしない。"""
-    handle = _kept.pop(str((Path(data_dir) / APP_LOCK_NAME).resolve()), None)
+def release(path) -> None:
+    """hold で持った鍵を手放す。持っていなければ何もしない。"""
+    handle = _kept.pop(str(Path(path).resolve()), None)
     if handle is None:
         return
     try:
@@ -112,6 +112,16 @@ def release_app(data_dir) -> None:
         pass  # 閉じれば OS が手放す
     finally:
         handle.close()
+
+
+def hold_app(data_dir) -> bool:
+    """PCアプリの起動中、data/pc-app.lock の鍵を持ち続ける。"""
+    return hold(Path(data_dir) / APP_LOCK_NAME)
+
+
+def release_app(data_dir) -> None:
+    """hold_app で持った鍵を手放す（PCアプリを閉じたとき）。"""
+    release(Path(data_dir) / APP_LOCK_NAME)
 
 
 def app_running(data_dir) -> bool:

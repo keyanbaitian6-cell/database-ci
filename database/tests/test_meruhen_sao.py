@@ -261,6 +261,205 @@ class MeruhenSaoTests(unittest.TestCase):
         self.assertEqual(closed, [True, False, False, False, False])
         self.assertIsNone(browser_import.take_finished_message(self.data, 'w1'))
 
+    # ---- スロットの完了後に続けて取る（2026-12-25。12/23・12/24 の幸町・名掛丁が、手で始める作りのため抜けていた）
+    ONE = (('51', '9', '1/300.0', '2700'),)
+    SLOTS_DONE = json.dumps({'url': None, 'reason': 'all_done', 'message': '未取り込みの機種・グラフはありません。'}, ensure_ascii=False)
+
+    def finished_slots(self, store='saiwaichou', *, tables_only=False, peer=False, bulk=False):
+        """スロットの残り0を確かめて、自動取り込みが止まったところの窓。"""
+        bridge = browser_import._Bridge(str(self.data / 'database.sqlite3'), str(self.data), 'x.py')
+        self.addCleanup(lambda: bridge._follow and bridge._follow.close())
+        bridge._window, bridge._bulk = mock.Mock(), bulk
+        if tables_only:
+            bridge.set_tables_only(True)
+        day = browser_import.recent_days()[1]
+        bridge.set_auto_capture(True, 2.5, day, 'bottom')
+        if peer:
+            self.assertTrue(bridge._accept_peer_completion(day, 9e12, '残りなし。', True))
+        else:
+            with mock.patch.object(bridge, '_next_unimported_machine', return_value=self.SLOTS_DONE):
+                bridge.next_unimported_machine(json.dumps({'store': store, 'auto': True}))
+        self.assertFalse(bridge.get_auto_capture()['enabled'])
+        return bridge
+
+    def close(self, bridge, starter=None):
+        return browser_import.close_when_finished(bridge, bridge._window, self.data, 'w1', starter)
+
+    def signal(self, bridge, message, **values):
+        """続けて取っている窓が、保存の処理からの知らせを受け取る。"""
+        state = bridge.get_auto_capture()
+        bridge._advance_generation, bridge._advance_session = state['revision'], bridge._auto_session
+        bridge._advance_url = bridge._window.get_current_url.return_value = RACK.format(51, '2026-12-21')
+        bridge._window.evaluate_js.return_value = True
+        bridge._overlay_ready.set()
+        with mock.patch('browser_import._advance_signal_path', return_value=bridge._signal_path):
+            browser_import._write_advance_signal(message, **values)
+        self.assertTrue(bridge._poll_advance())
+
+    def notice(self):
+        return browser_import.take_finished_message(self.data, 'w1')
+
+    def test_finished_slots_go_on_to_sao_and_then_close(self):
+        bridge = self.finished_slots()
+        self.assertFalse(self.close(bridge), 'SAOが残っている間は閉じない')
+        bridge._window.destroy.assert_not_called()
+        opened = bridge._window.load_url.call_args.args[0]
+        self.assertTrue(opened.endswith('&target_date=2026-12-21'), opened)
+        state = bridge.get_auto_capture()
+        self.assertEqual([state['enabled'], state['target_day'], state['seconds']], [True, None, 2.5])
+        self.signal(bridge, 'SAO 51番台', next_url=RACK.format(53, '2026-12-21'))
+        self.assertIn(RACK.format(53, '2026-12-21'), bridge._window.evaluate_js.call_args_list[-1].args[0])
+        self.assertFalse(self.close(bridge))
+        self.signal(bridge, '全部そろいました。', finished=True)
+        self.assertTrue(self.close(bridge))
+        bridge._window.destroy.assert_called_once()
+        bridge._window.load_url.assert_called_once()
+        self.assertEqual(self.notice(), '未取り込みの機種・グラフはありません。（自動取り込みを停止しました） 続けて幸町のSAO：全部そろいました。')
+
+    def test_only_one_window_goes_on(self):
+        first, second = self.finished_slots(), self.finished_slots()
+        self.assertFalse(self.close(first))
+        with mock.patch('meruhen_sao.process_lock.hold', return_value=False):   # ほかのプロセスの窓が鍵を持っている
+            self.assertTrue(self.close(second))
+        second._window.load_url.assert_not_called()
+
+    def test_windows_that_close_as_before(self):
+        """長町南・表だけ・別窓の完了を受け取った窓・取り残しの無い店は、どのページも開かずに閉じる。"""
+        for name, options in (('長町南', dict(store='nagamachiminami')), ('表だけ', dict(tables_only=True)), ('別窓', dict(peer=True))):
+            with self.subTest(name):
+                bridge = self.finished_slots(**options)
+                self.assertTrue(self.close(bridge))
+                bridge._window.load_url.assert_not_called()
+        for day in ('2026-12-21', '2026-12-22'):
+            meruhen_sao.save_list(list_payload(day, self.ONE), self.data)
+            meruhen_sao.save_rack(rack_payload(51, day), self.data)
+        bridge = self.finished_slots()
+        self.assertTrue(self.close(bridge))
+        bridge._window.load_url.assert_not_called()
+
+    def test_nakakecho_opens_the_list_that_worked_before(self):
+        """名掛丁は区分の値を決めつけない：前に開けた一覧のURLの日付だけを替え、まだ無ければ開かない。幸町も実際に開けたURLを先に使う。"""
+        self.assertIsNone(meruhen_sao.list_url(self.data, sao.NAKAKECHO, '2026-12-22'))
+        self.assertTrue(self.close(self.finished_slots(sao.NAKAKECHO)))
+        top = 'https://vegasmobile.pt.teramoba2.com/hl-117/standlist_pachi?kind_code=P&machine_name=eSAO%2BMJ6&target_date='
+        meruhen_sao.save_list(dict(list_payload('2026-12-21', self.ONE), store=sao.NAKAKECHO, source_url=top + '2026-12-21'), self.data)
+        meruhen_sao.save_rack(dict(rack_payload(51), store=sao.NAKAKECHO), self.data)
+        bridge = self.finished_slots(sao.NAKAKECHO)
+        self.assertFalse(self.close(bridge))
+        bridge._window.load_url.assert_called_once_with(top + '2026-12-22')
+        self.assertTrue(meruhen_sao.list_url(self.data, sao.SAIWAICHOU, '2026-12-22').startswith(meruhen_sao.LIST_URL))
+        meruhen_sao.save_list(list_payload('2026-12-21', self.ONE), self.data)
+        self.assertEqual(parse_qs(urlparse(meruhen_sao.list_url(self.data, sao.SAIWAICHOU, '2026-12-22')).query)['machine_name'], ['eSAO MJ6'])
+
+    def test_trouble_closes_the_window_and_rests(self):
+        """保存できない・進まない・接続が切れたときは、理由を残して閉じる。ほかの窓は1時間は同じことを繰り返さない。"""
+        def stuck(bridge):
+            bridge._follow._moved_at -= meruhen_sao.FOLLOW_IDLE_SECONDS
+            bridge.check_follow()
+
+        def offline(bridge):
+            bridge._connection.failure = {'message': '接続できません'}
+            bridge.check_follow()
+        for name, trouble, expected in (('保存できない', lambda b: self.signal(b, '取り込みできません：数字がありません'), '数字がありません'),
+                                        ('進まない', stuck, '5分間進みませんでした'), ('接続', offline, '接続できません')):
+            with self.subTest(name):
+                (self.data / meruhen_sao.FOLLOW_NOTE).unlink(missing_ok=True)
+                bridge = self.finished_slots()
+                self.assertFalse(self.close(bridge))
+                bridge.check_follow()
+                self.assertTrue(bridge.get_auto_capture()['enabled'], '進んでいる間は止めない')
+                trouble(bridge)
+                self.assertTrue(self.close(bridge))
+                self.assertIn(expected, self.notice())
+                other = self.finished_slots()
+                self.assertTrue(self.close(other))
+                other._window.load_url.assert_not_called()
+        note = self.data / meruhen_sao.FOLLOW_NOTE
+        note.write_text(json.dumps({'saiwaichou': '2026-12-22T23:50:00+09:00'}), encoding='utf-8')
+        self.assertFalse(self.close(self.finished_slots()), '時間がたてば、また取りにいく')
+
+    def test_day_without_racks_is_skipped(self):
+        """店休日などで台一覧が空の日は飛ばして次の日へ。飛ばした日へは戻らない。"""
+        bridge = self.finished_slots()
+        self.assertFalse(self.close(bridge))
+        empty = LIST.format('2026-12-21')
+        bridge._window.get_current_url.return_value = empty
+        bridge._overlay_ready.set()
+        moves = []
+
+        def script(text):
+            if '__databaseAutoProbe' in text:
+                return {'kind': 'no_racks', 'url': empty, 'day': '2026-12-21'}
+            if '__databaseAutoAdvance' in text:
+                moves.append(text)
+            return True
+        bridge._window.evaluate_js.side_effect = script
+        with mock.patch.object(bridge._auto, 'due', return_value=bridge.get_auto_capture()['revision']):
+            bridge._auto_tick()
+        self.assertEqual(len(moves), 1)
+        self.assertIn('target_date=2026-12-22', moves[0])
+        bridge._window.evaluate_js.side_effect = None
+        meruhen_sao.save_list(list_payload('2026-12-22', self.ONE), self.data)
+        meruhen_sao.save_rack(rack_payload(51, '2026-12-22'), self.data)
+        self.signal(bridge, '12/22は全1台そろいました。次は12/21の台一覧へ移動します。', next_url=empty)   # 保存の処理は、飛ばした日を知らない
+        self.assertTrue(self.close(bridge))
+        self.assertTrue(self.notice().endswith('SAO：12/22は全1台そろいました。サイトに台情報が無い日は飛ばしました（12/21）。'))
+
+    def test_machine_list_is_not_captured_again_while_going_on(self):
+        """移動が始まる前にスロットの機種一覧が見えていても、次の機種を探さない。"""
+        bridge = self.finished_slots()
+        self.assertFalse(self.close(bridge))
+        page = SITE + 'rack_info_kt/?kind_code=21'
+        bridge._window.get_current_url.return_value = page
+        bridge._window.evaluate_js.side_effect = lambda text: {'kind': 'machines', 'url': page} if '__databaseAutoProbe' in text else None
+        bridge._overlay_ready.set()
+        with mock.patch.object(bridge._auto, 'due', return_value=bridge.get_auto_capture()['revision']):
+            bridge._auto_tick()
+        self.assertFalse([c for c in bridge._window.evaluate_js.call_args_list if '__databaseAutoMoveMachine' in c.args[0]])
+
+    def test_turning_off_leaves_the_window_open(self):
+        bridge = self.finished_slots()
+        self.assertFalse(self.close(bridge))
+        bridge.set_auto_capture(False, 2.5)
+        bridge.check_follow()
+        self.assertFalse(bridge.following())
+        self.assertFalse(self.close(bridge))
+        self.assertIsNone(self.notice())
+        self.assertFalse(self.close(self.finished_slots()), 'ほかの窓が続きを取れる')
+
+    def test_bulk_window_reports_the_slots_first(self):
+        """一括の窓：スロットの完了と照合の証拠を先に知らせ（ほかの2窓が閉じられる）、SAOのあとも上書きしない。"""
+        import meruhen_bulk
+        day = browser_import.recent_days()[1]
+        status = browser_import.bulk_status_path(self.data, 'w1')
+        status.parent.mkdir(parents=True, exist_ok=True)
+        starter = browser_import.BulkStart('saiwaichou', day, 'bottom', status)
+        bridge = self.finished_slots(bulk=True)
+        bridge._completion_coverage = ('saiwaichou', day, 123.0, None)
+        self.assertFalse(self.close(bridge, starter))
+        process = mock.Mock()
+        process.poll.return_value = None
+        window = meruhen_bulk.BulkWindow('saiwaichou', day, 'bottom', 'w1', process)
+        self.assertIn(meruhen_bulk.SAO_NOTE, window.text(self.data)[1])
+        self.signal(bridge, '全部そろいました。', finished=True)
+        self.assertTrue(self.close(bridge, starter), '一括の窓でも、続けて取ったあとは閉じる')
+        starter.mark_closed()
+        report = browser_import.read_bulk_status(self.data, 'w1')
+        self.assertEqual([report[k] for k in ('state', 'message', 'checked_cutoff')],
+                         ['done', '未取り込みの機種・グラフはありません。（自動取り込みを停止しました）', 123.0])
+        self.assertNotIn(meruhen_bulk.SAO_NOTE, window.text(self.data)[1])
+
+    def test_save_error_does_not_wait_for_a_person_while_going_on(self):
+        box, root = mock.Mock(), mock.Mock()
+        with mock.patch('browser_import._write_advance_signal') as signal:
+            with mock.patch.dict('os.environ', {browser_import.FOLLOW_ENV: '1'}):
+                browser_import._show_error(box, root, '取り込みできません', '数字がありません', self.data / 'x.sqlite3', 'sao.save.graph')
+                browser_import._show_unexpected(box, root, self.data / 'x.sqlite3', RuntimeError('x'))
+            self.assertEqual(signal.call_count, 2)
+            box.showerror.assert_not_called()
+            browser_import._show_error(box, root, '取り込みできません', '数字がありません', self.data / 'x.sqlite3', 'sao.save.graph')
+            box.showerror.assert_called_once()
+
     def test_past_days(self):
         self.assertEqual(sao.past_days('saiwaichou'), ['2026-12-21', '2026-12-22'])
 
