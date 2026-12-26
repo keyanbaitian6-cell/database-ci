@@ -2170,3 +2170,5 @@
 | 今の実データに抜けが新しく出ない | 済 | `sao.missing_days` が3店とも空 |
 | 全体ゲート・公開 | 未実施 | 表示とDartは変えていないので、ビルドも公開もしない |
 | 実サイト | 未確認 | 幸町は今もグラフが出ている。PCアプリを `start.cmd` で開くと新しいコードになる |
+
+- `7872f9b` のCIは成功（[run 51889187552](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/51889187552)、19分47秒。Windows・Ubuntu・full の3つとも）。
