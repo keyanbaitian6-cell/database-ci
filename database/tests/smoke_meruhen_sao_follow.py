@@ -6,7 +6,8 @@
 
 確かめること：1機種のスロット（表・グラフ）→ 残り0 → SAOの一番古い日の台一覧 → 台情報の無い日を飛ばす →
 1回転もしていない台は開かない → 確定した最後の日まで保存 → 知らせを残して窓が閉じる。スロットの機種一覧は取り直さない。
---broken では、台のページの数字が欠けたままのとき、エラーの画面で止まらずに理由を残して閉じる。
+--broken では、台のページの数字が欠けたままのとき、エラーの画面で止まらずに飛ばし、3台続いたら理由を残して閉じる。
+--one-bad では、1台だけ履歴の数が合わないとき、残りの台と日を全部取り、最後にその台を知らせる（--no-graph と一緒に使う）。
 --no-graph では、どの台のページにもグラフが無い夜（2026-12-26 のベガス名掛丁）：スロットは表だけに切り替わり、続けて
 SAOを当り履歴（「続きを見る」を押して全部）で保存し、推定グラフが書き出される。
 --bulk では、一括取り込みの窓（BulkStart）として動かし、スロットの完了の知らせがSAOのあとも残ることも見る。
@@ -53,17 +54,21 @@ def table(headers, rows):
                       for cells, url in rows) + '</table>')
 
 
-def win_table(day):
-    """当り履歴の一覧表示：9回・初当り2回。初めは5回分だけで、「続きを見る」で全部出る。"""
+def win_table(day, shown_first=None):
+    """当り履歴の一覧表示：9回・初当り2回。初めは5回分だけで、「続きを見る」で全部出る。
+    shown_first：初めに出ている日。取り込む日と違えば、日付のボタンを押すまで正しい日が出ない。"""
     rows = [f'<tr class="winlist"><td>{i}</td><td>1{i}:05</td><td>{1200 if i in (1, 4) else 0 if i < 9 else 200}</td><td>1430</td>'
             f'<td><span>{"大当" if i in (1, 4) else "確変"}</span></td></tr>' for i in range(1, 10)]
-    return (f'<div style="display:none"><div class="bonus_history_area table"><p class="date">{day.replace("-", "/")}  (1日前)</p>'
+    first = shown_first or day
+    slash = day.replace('-', '/')
+    return (f'<div style="display:none"><div class="bonus_history_area table"><p class="date">{first.replace("-", "/")}  (1日前)</p>'
+            f'<a href="" class="btn change_date" data-date="{day}" onclick="this.parentNode.querySelector(\'.date\').textContent=\'{slash}  (1日前)\'">日付</a>'
             f'<div class="sum">累計出玉数：{9 * 1430}<br><span>目安</span></div><table><tbody id="wins">{"".join(rows[:5])}</tbody></table>'
             '<a class="next_page">続きを見る</a></div></div><script>document.querySelector(".next_page").onclick = e => {'
             f'e.target.style.display = "none"; document.getElementById("wins").insertAdjacentHTML("beforeend", {json.dumps("".join(rows[5:]))}); }};</script>')
 
 
-def child(folder, broken, bulk, no_graph=False):
+def child(folder, broken, bulk, no_graph=False, one_bad=False):
     import pachinko
     import sao
     from collector import HEADERS
@@ -92,7 +97,8 @@ def child(folder, broken, bulk, no_graph=False):
             return '<p>710番台</p><p>総回転数 2700</p><p>最大持玉 11330</p>' if no_graph else SVG
         if rack:
             if no_graph:
-                return '<pre>' + page_text(int(rack), day, hold=8580) + '</pre>' + win_table(day)
+                bad = one_bad and rack == '51' and day == days[0]
+                return '<pre>' + page_text(int(rack), day, hold=8580, **({'total': 2701} if bad else {})) + '</pre>' + win_table(day, shown_first=days[-2])
             text = page_text(int(rack), day)
             return SVG + '<pre>' + (text.replace('初当り\n888888\n2\n', '初当り\n888888\n') if broken else text) + '</pre>' + win_table(day)
         return f'<table><tr><td><a href="/saiwaichou/standlist_slot/?kind_code=21&machine_name=Dummy">Dummy</a></td><td>1台</td></tr></table>'
@@ -150,15 +156,22 @@ def child(folder, broken, bulk, no_graph=False):
     assert notice and '続けて幸町のSAO' in notice, notice
     if bulk:
         report = bi.read_bulk_status(data, 'smoke')
-        assert (report['state'], report['sao']) == ('done', True) and report['closed_at'] and report['checked_cutoff'], report
+        assert (report['state'], report['sao']) == ('done', True) and report['closed_at'], report
+        assert no_graph or report['checked_cutoff'], report   # 照合の印は、表だけの取り込みでは付かない
         assert 'SAO' not in report['message'], report
     follow = paths[next(i for i, p in enumerate(paths) if 'standlist_pachi' in p):]
     assert not [p for p in follow if 'rack_info_kt' in p or 'standlist_slot' in p], 'スロットのページへ戻った'
     assert not [p for p in paths if 'rack_no=52' in p], '1回転もしていない台は開かない'
     if broken:
-        assert '取り切れませんでした' in notice and len(follow) == 2, (notice, follow)
+        # 読めない台は飛ばすが、続けて3台読めなければ終える（台一覧3ページ〔1つは台の無い日〕と台3ページ）。
+        assert '取り切れませんでした' in notice and '続けて3台' in notice and len(follow) == 6, (notice, follow)
         return
     taken = [d for d in days if d != empty_day]
+    if one_bad:
+        assert f'51番台（{sao.short(days[0])}）を読めませんでした' in notice, notice
+        assert [(d, r) for d, r, ok in saved if not ok and r != 52] == [(days[0], 51)], saved
+        assert len(follow) == len(set(follow)) == len(days) + 2 * len(taken), follow
+        return
     assert wins == 2 * len(taken), '当り履歴も全部の台で保存する'
     if no_graph:
         exported = json.loads((data / sao.EXPORT_NAME).read_text(encoding='utf-8'))['records']
@@ -173,7 +186,7 @@ if __name__ == '__main__':
         bi = localize(os.environ['DATABASE_TEST_BASE'])
         getattr(bi, '_confirm_' + sys.argv[1].split('-')[-1])(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
     elif len(sys.argv) > 2 and sys.argv[1] == '--child':
-        child(sys.argv[2], '--broken' in sys.argv, '--bulk' in sys.argv, '--no-graph' in sys.argv)
+        child(sys.argv[2], '--broken' in sys.argv, '--bulk' in sys.argv, '--no-graph' in sys.argv, '--one-bad' in sys.argv)
     else:
         if '--no-graph' in sys.argv:
             os.environ['DATABASE_TEST_NO_GRAPH'] = '1'

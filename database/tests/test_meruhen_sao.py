@@ -392,6 +392,77 @@ class MeruhenSaoTests(unittest.TestCase):
         note.write_text(json.dumps({'saiwaichou': '2026-12-22T23:50:00+09:00'}), encoding='utf-8')
         self.assertFalse(self.close(self.finished_slots()), '時間がたてば、また取りにいく')
 
+    def test_one_unreadable_rack_does_not_stop_the_rest(self):
+        """読めない台は飛ばして、残りの台と次の日を先に取り、最後に知らせる（2026-12-26。毎回その台で終わり、後ろの台が取れなかった）。"""
+        three = (('51', '9', '1/300.0', '2700'), ('53', '9', '1/300.0', '2700'), ('54', '9', '1/300.0', '2700'))
+        follow = meruhen_sao.Follow(self.data, 'saiwaichou', 'スロット完了。')
+        page = lambda rack, day='2026-12-21': RACK.format(rack, day)
+
+        def step(result, url):
+            return follow.saved({'message': result[0], 'next_url': result[1], **({'finished': True} if meruhen_sao.finished(*result) else {})}, url)
+        first = step(meruhen_sao.save_list(list_payload(racks=three), self.data), LIST.format('2026-12-21'))
+        self.assertEqual(first['next_url'], page(51))
+        after = follow.saved({'message': '取り込みできません：51番台：数が合いません。'}, page(51))
+        self.assertEqual((after['next_url'], after.get('finished')), (page(53), None))
+        self.assertIn('51番台は読めないため飛ばします', after['message'])
+        after = step(meruhen_sao.save_rack(rack_payload(53), self.data), page(53))
+        self.assertEqual(after['next_url'], page(54), '保存の処理は51番台へ戻そうとするが、戻らない')
+        after = step(meruhen_sao.save_rack(rack_payload(54), self.data), page(54))
+        self.assertIn('12/21は読めない台を残して終わりました', after['message'])
+        self.assertEqual(parse_qs(urlparse(after['next_url']).query)['target_date'], ['2026-12-22'])
+        after = step(meruhen_sao.save_list(list_payload('2026-12-22', self.ONE), self.data), after['next_url'])
+        self.assertEqual(after['next_url'], page(51, '2026-12-22'), '同じ台番号でも、別の日は開く')
+        after = step(meruhen_sao.save_rack(rack_payload(51, '2026-12-22'), self.data), page(51, '2026-12-22'))
+        self.assertEqual((after['next_url'], after['finished']), (None, True))
+        self.assertIn('取り切れませんでした（51番台（12/21）を読めませんでした', after['message'])
+        self.assertIn('数が合いません', after['message'])
+        self.assertTrue(follow._rested(), '残りがあるので、少し空けてからの取り直しに任せる')
+        self.assertEqual(sao.missing_days(self.data, 'saiwaichou', sao.past_days('saiwaichou')), ['2026-12-21'])
+
+    def test_many_unreadable_racks_end_early(self):
+        """続けて3台読めなければ、サイトの側の問題とみて終える。同じページで何度呼ばれても1台と数える。読めた台が挟まれば数え直す。"""
+        racks = tuple((str(n), '9', '1/300.0', '2700') for n in range(51, 58))
+        meruhen_sao.save_list(list_payload(racks=racks), self.data)
+        follow = meruhen_sao.Follow(self.data, 'saiwaichou', '')
+        read = lambda rack: follow.unread('2026-12-21', rack, '読めません', RACK.format(rack, '2026-12-21'))
+        for _ in range(4):
+            self.assertEqual(read(51)[1], RACK.format(52, '2026-12-21'))
+        self.assertEqual(read(52)[1], RACK.format(53, '2026-12-21'))
+        text, url = meruhen_sao.save_rack(rack_payload(53), self.data)
+        self.assertEqual(follow.saved({'message': text, 'next_url': url}, RACK.format(53, '2026-12-21'))['next_url'], RACK.format(54, '2026-12-21'))
+        self.assertEqual([read(54)[1], read(55)[1]], [RACK.format(55, '2026-12-21'), RACK.format(56, '2026-12-21')])
+        text, url = read(56)
+        self.assertIsNone(url)
+        self.assertIn('続けて3台読めませんでした', text)
+
+    def test_a_page_without_graph_and_history_is_passed_over(self):
+        """取り込みカードが「グラフも当り履歴も無い」と答えたら次の台へ。スロットなど、SAOの一覧に無い台のページでは動かない。"""
+        bridge = self.finished_slots()
+        self.assertFalse(self.close(bridge))
+        meruhen_sao.save_list(list_payload(), self.data)
+        bridge._overlay_ready.set()
+        moves = []
+
+        def show(rack):
+            here = RACK.format(rack, '2026-12-21')
+            bridge._window.get_current_url.return_value = here
+
+            def script(text):
+                if '__databaseAutoProbe' in text:
+                    return {'kind': 'graph_missing', 'url': here, 'store': 'saiwaichou', 'day': '2026-12-21', 'rack': rack}
+                if '__databaseAutoAdvance' in text:
+                    moves.append(text)
+                return True
+            bridge._window.evaluate_js.side_effect = script
+            bridge._auto._next = 0
+            with mock.patch.object(bridge._auto, 'due', return_value=bridge._auto.state()['revision']):
+                bridge._auto_tick()
+        show(710)
+        self.assertEqual(moves, [])
+        show(51)
+        self.assertEqual(len(moves), 1)
+        self.assertIn(RACK.format(53, '2026-12-21'), moves[0])
+
     def test_day_without_racks_is_skipped(self):
         """店休日などで台一覧が空の日は飛ばして次の日へ。飛ばした日へは戻らない。"""
         bridge = self.finished_slots()

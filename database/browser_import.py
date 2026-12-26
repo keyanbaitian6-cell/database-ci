@@ -40,6 +40,7 @@ from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_STAR
                        parse_table, store_from_url_parts, store_host, store_kind_code, store_url_path)
 import meruhen_sao
 import pachinko
+import sao
 from core import (EXCLUDED_MACHINE_NOTES, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
                   is_excluded_machine, normalize_machine_name, backup_from_snapshot, day_fully_graphed, duplicate_warning,
                   graph_done, has_graph, machine_last_capture, machine_progress, no_hit_graph_wanted, no_hits, stale_capture_cutoff, progress_text,
@@ -515,12 +516,20 @@ GRAPH_EXTRACT_BODY = READ_DAY_JS + r'''
     if (!table || !count) return {hits_pending: true};
     const textOf = el => (el ? el.textContent.trim() : '');
     const rows = Array.from(table.querySelectorAll('tr.winlist')).map(r => Array.from(r.cells).map(textOf));
+    // 押しても移動はしない（リンクの行き先は空）。サイトへの通信も起きず、ページの中の表が替わるだけ。
+    const press = link => { link.addEventListener('click', e => e.preventDefault(), {once: true}); link.click(); };
     const date = textOf(table.querySelector('p.date')), paid = textOf(table.querySelector('.sum')).match(/：\s*([\d,]+)/);
-    if (!day || !date.startsWith(day.replace(/-/g, '/'))) return {hits_pending: true};
+    if (!day) return {hits_pending: true};
+    if (!date.startsWith(day.replace(/-/g, '/'))) {
+      const other = Array.from(table.querySelectorAll('a.change_date')).find(a => a.dataset.date === day);
+      if (other) press(other);   // 表が別の日を出している
+      return {hits_pending: true, hits_pressed: !!other};
+    }
     if (rows.length !== Number(count[1])) {
       const more = table.querySelector('a.next_page');
-      if (more && more.style.display !== 'none') more.click();
-      return {hits_pending: true};
+      const open = more && more.style.display !== 'none';
+      if (open) press(more);
+      return {hits_pending: true, hits_pressed: !!open};
     }
     return {hits: {day: date, rows, paid: paid ? paid[1] : null}};
   };
@@ -2230,7 +2239,7 @@ class _Bridge:
             except (OSError, ValueError):
                 return True
             if self.following():
-                payload = self._follow.saved(payload)
+                payload = self._follow.saved(payload, self._advance_url)
             self._pending_advance = (payload, self._advance_generation,
                                      self._advance_session, self._advance_url)
         if self._pending_advance is None:
@@ -2407,8 +2416,20 @@ class _Bridge:
                         self._auto.run_current(generation, lambda: self._window.evaluate_js(
                             'window.__databaseAutoMoveMachine(' + str(generation) + ')'))
                     elif self.following() and probe.get('kind') == 'graph_missing':
-                        # グラフも当り履歴も読めない台は残せないので、待つ（進まなければ check_follow が終える）。
-                        self._auto.pause('ON・待機：グラフも当り履歴も読めません。', generation)
+                        # グラフも当り履歴も読めない台は飛ばして、残りを先に取る（読めない台は、終わりの知らせに書く）。
+                        # いま取っているSAOの台と確かめられないページでは、何もせず待つ（進まなければ check_follow が終える）。
+                        listed = (probe.get('store') == self._follow.store and probe.get('day') and probe.get('rack') is not None
+                                  and sao.find(self._layout_folder, self._follow.store, probe['day'], probe['rack']))
+                        if not listed:
+                            self._auto.pause('ON・待機：グラフも当り履歴も読めません。', generation)
+                        else:
+                            text, url = self._follow.unread(probe['day'], int(probe['rack']), 'グラフも当り履歴も読めません', current)
+                            self._auto.pause('ON・' + text, generation)
+                            if url and is_allowed_url(url):
+                                self._auto.run_current(generation, lambda: self._window.evaluate_js(
+                                    'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+                            else:
+                                self._end_follow(text)
                     elif probe.get('kind') in ('no_racks', 'table_only_return', 'graph_missing'):
                         # 「台情報なし」はその機種を飛ばす。表だけモードの台ページは一覧へ戻る。
                         # グラフの欄が無い台は飛ばし、続くようなら表だけに切り替える。

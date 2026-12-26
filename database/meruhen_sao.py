@@ -80,6 +80,7 @@ HISTORY_STORES = {sao.NAKAKECHO}
 FOLLOW_STORES = {sao.SAIWAICHOU: '幸町', sao.NAKAKECHO: '名掛丁'}
 FOLLOW_NOTE = 'meruhen-sao-follow.json'   # 取り切れずに終わった時刻（店ごと）
 FOLLOW_REST = timedelta(minutes=60)       # 取り切れなかったあと、同じ店のほかの窓が続けて取りにいかない時間
+UNREAD_LIMIT = 3                          # 続けてこの台数を読めなければ、サイトの側の問題とみて終える（開くページを増やさない）
 FOLLOW_IDLE_SECONDS = 300                 # 保存も移動も進まないまま、この秒数たったらあきらめて窓を閉じる
 
 
@@ -98,6 +99,8 @@ class Follow:
         self.url = None
         self.stopped = False      # 利用者が自動取り込みをOFFにした（窓は開いたまま）
         self._skipped = set()
+        self._unread = {}         # この窓で読めずに飛ばした台 {(日, 台番号): 理由}
+        self._unread_run = 0
         self._clock = clock
         self._moved_at = clock()
 
@@ -136,7 +139,8 @@ class Follow:
         return timedelta(0) <= since < FOLLOW_REST
 
     def _next_url(self):
-        days = [d for d in sao.missing_days(self.data_dir, self.store, sao.past_days(self.store)) if d not in self._skipped]
+        days = [d for d in sao.missing_days(self.data_dir, self.store, sao.past_days(self.store))
+                if d not in self._skipped and d not in {day for day, _ in self._unread}]
         if not days:
             return None
         url = list_url(self.data_dir, self.store, days[0])
@@ -161,29 +165,78 @@ class Follow:
             error_log.record(self.data_dir, 'sao.follow.note', error)
         return f'取り切れませんでした（{reason}）。残りは、次にスロットの取り込みが終わったときに取ります。'
 
-    def saved(self, payload):
-        """保存の処理からの知らせ。次に開くページを決め直す（飛ばした日へは戻らない）。続きが無ければ終わりの印を付ける。"""
+    def _after(self, day, page_url):
+        """[day] の続き（読めなかった台・飛ばした日へは戻らない）。（一言, 次に開くURL）。残りが無く、読めない台があれば取り切れずに終わる。"""
+        text, url = next_step(self.data_dir, self.store, day, page_url, passed=self._unread)
+        if url and self._is_skipped_list(url):
+            text, url = '', self._next_url()
+        return (text, url) if url else (self._unread_end(), None)
+
+    def _unread_end(self):
+        names = '・'.join(f'{rack}番台（{sao.short(day)}）' for day, rack in self._unread)
+        reasons = '／'.join(dict.fromkeys(str(r).rstrip('。') for r in self._unread.values()))
+        return self.failed(f'{names}を読めませんでした。読めた台は保存しました。理由：{reasons}')
+
+    def unread(self, day, rack, reason, page_url=None):
+        """読めない台を飛ばして残りを先に取る（2026-12-26。1台読めないと、毎回その台で終わり、後ろの台が取れなかった）。
+        （一言, 次に開くURL）。URL が None なら終わり。続けて UNREAD_LIMIT 台読めなければ、残りがあっても終わる。"""
+        if (day, rack) not in self._unread:   # 次のページへ移る前にもう一度呼ばれても、数え直さない
+            self._moved_at = self._clock()
+            self._unread[(day, rack)] = reason
+            self._unread_run += 1
+            error_log.note(self.data_dir, 'sao.follow', f'{FOLLOW_STORES[self.store]}：{rack}番台（{day}）を飛ばしました：{reason}')
+        if self._unread_run >= UNREAD_LIMIT:
+            return self.failed(f'続けて{self._unread_run}台読めませんでした。{reason}'), None
+        text, url = self._after(day, page_url)
+        return (f'{rack}番台は読めないため飛ばします。{text}' if url else text), url
+
+    def saved(self, payload, page_url=None):
+        """保存の処理からの知らせ。次に開くページを決め直す（飛ばした日・読めなかった台へは戻らない）。続きが無ければ終わりの印を付ける。
+        page_url は保存したページ。台のページなら、保存できなかったときにその台だけを飛ばす。"""
         self._moved_at = self._clock()
         url, message = payload.get('next_url'), payload.get('message') or ''
+        day, rack = page_rack(page_url)
         if payload.get('finished') is True:
             return payload
         if not url:
-            return {**payload, 'finished': True, 'message': self.failed(message or '次に開くページが分かりません')}
-        parsed = urlparse(url)
-        if parsed.path.rstrip('/').endswith('/standlist_pachi') and parse_qs(parsed.query).get('target_date', [''])[0] in self._skipped:
+            if day is None or rack is None:
+                return {**payload, 'finished': True, 'message': self.failed(message or '次に開くページが分かりません')}
+            text, url = self.unread(day, rack, message or '保存できませんでした', page_url)
+            return {**payload, 'next_url': url, 'message': text, **({} if url else {'finished': True})}
+        if rack is not None:
+            self._unread_run = 0
+        if self._unread and day is not None:
+            text, url = self._after(day, page_url)
+            return {**payload, 'next_url': url, 'message': message.partition('次は')[0] + text, **({} if url else {'finished': True})}
+        if self._is_skipped_list(url):
             url = self._next_url()
             if url is None:
                 return {**payload, 'next_url': None, 'finished': True, 'message': message.partition('次は')[0] + self._skip_text()}
         return {**payload, 'next_url': url}
 
+    def _is_skipped_list(self, url):
+        parsed = urlparse(url)
+        return (parsed.path.rstrip('/').endswith('/standlist_pachi')
+                and parse_qs(parsed.query).get('target_date', [''])[0] in self._skipped)
+
     def skip(self, day):
         """台一覧に台が無い日を飛ばす。（一言, 次に開くURL）。"""
         self._moved_at = self._clock()
         self._skipped.add(day)
-        return self._skip_text(), self._next_url()
+        url = self._next_url()
+        return (self._skip_text() if url or not self._unread else self._unread_end()), url
 
     def _skip_text(self):
         return f"サイトに台情報が無い日は飛ばしました（{'・'.join(sao.short(d) for d in sorted(self._skipped))}）。"
+
+
+def page_rack(url):
+    """サイトのページのURL → (日, 台番号)。台一覧なら台番号は None、日が分からなければ両方 None。"""
+    query = parse_qs(urlparse(url or '').query)
+    day, rack = query.get('target_date', [''])[0], query.get('rack_no', [''])[0]
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+        return None, None
+    return day, int(rack) if re.fullmatch(r'\d{1,5}', rack) else None
 
 
 def is_sao(machine) -> bool:
@@ -282,8 +335,9 @@ def rack_row(payload, store, day, machine, stamp):
     return row
 
 
-def next_step(data_dir, store, day, page_url):
-    """（一言, 次に開くURL）。その日の残りの台 → まだの日の台一覧 → 無ければ終わり。"""
+def next_step(data_dir, store, day, page_url, passed=()):
+    """（一言, 次に開くURL）。その日の残りの台 → まだの日の台一覧 → 無ければ終わり。
+    passed は、続けて取っている窓が読めずに飛ばした台 (日, 台番号)。その台と、その台しか残っていない日は開かない。"""
     db = sao.SaoStore(Path(data_dir) / sao.DB_NAME)
     try:
         rows = [r for r in db.rows(store) if r['day'] == day]
@@ -292,15 +346,18 @@ def next_step(data_dir, store, day, page_url):
         db.close()
     # 確定した日は、確定前に取った台も取り直す。営業中の日は、グラフがまだの台だけ。
     closed = day in sao.past_days(store) or day < sao.now_stamp()[:10]
-    left = [r for r in rows if not (sao.is_complete(r) if closed else sao.has_detail(r) or r.get('total_starts') == 0)]
+    left = [r for r in rows if not (sao.is_complete(r) if closed else sao.has_detail(r) or r.get('total_starts') == 0)
+            and (day, int(r['rack'])) not in passed]
     if left:
         rack = left[0]['rack']
         url = left[0].get('detail_url') or pachinko.with_rack(page_url, rack, day)
         return f'次は{rack}番台（残り{len(left)}台）。', url
-    others = [d for d in days if d != day]
+    tried = {d for d, _ in passed}
+    others = [d for d in days if d != day and d not in tried]
+    state = '読めない台を残して終わりました' if day in tried else f'全{len(rows)}台そろいました'
     if others:
-        return f'{sao.short(day)}は全{len(rows)}台そろいました。次は{sao.short(others[0])}の台一覧へ移動します。', _list_url(rows, others[0])
-    return f'{sao.short(day)}は全{len(rows)}台そろいました。{ALL_DONE}', None
+        return f'{sao.short(day)}は{state}。次は{sao.short(others[0])}の台一覧へ移動します。', _list_url(rows, others[0])
+    return f'{sao.short(day)}は{state}。{ALL_DONE}', None
 
 
 def _list_url(rows, day):

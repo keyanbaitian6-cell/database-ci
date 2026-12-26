@@ -88,12 +88,31 @@ try {
   assert.equal(await page.evaluate(() => window.clicks), 1);
   assert.match(raw.page_text, /大当り[\s\S]*88888/);
 
+  // 表が別の日を出していたら、取り込む日のボタンを押してから読む。押しても読み込み直し・移動は起きない。
+  await open(278, sao(278, {day: '2026/12/24'}).replace('<table>', `<a href="" class="btn change_date" data-date="2026-12-24">12/24</a>
+    <a href="" class="btn change_date" data-date="2026-12-25" onclick="document.querySelector('.date').textContent = '2026/12/25  (1日前)'">12/25</a><table>`), false, vegas);
+  await page.evaluate(() => { window.stayed = true; });
+  await probe(); await page.waitForTimeout(100);
+  const switched = await settle();
+  assert.equal(switched.kind, 'graph', JSON.stringify(switched));
+  assert.deepEqual([JSON.parse(switched.raw).hits.day.slice(0, 10), JSON.parse(switched.raw).hits.rows.length], ['2026/12/25', 11]);
+  assert.deepEqual([await page.evaluate(() => window.stayed), page.url()], [true, vegas(278)]);
+
+  // 確かめの間隔が長くても、押して進んでいる途中では「読めない」と決めない（日付 → 続き → 読む、の3回で終わる）。
+  await open(279, sao(279, {day: '2026/12/24'}).replace('<table>', `<a href="" class="btn change_date" data-date="2026-12-25"
+    onclick="document.querySelector('.date').textContent = '2026/12/25  (1日前)'">12/25</a><table>`), false, vegas);
+  const slow = [];
+  for (let i = 0; i < 3; i++) { slow.push((await probe()).kind); await page.waitForTimeout(100); await later(); }
+  assert.deepEqual(slow, [undefined, undefined, 'graph']);
+
   await open(275, sao(275, {hits: 0}), false, vegas);
   assert.deepEqual(JSON.parse((await settle()).raw).hits.rows, [], '当りの無い台は、空の履歴');
   for (const [name, rack, body, at] of [['別の日', 276, sao(276, {day: '2026/12/24'}), vegas], ['続きが出ない', 277, sao(277, {stuck: true}), vegas],
     ['幸町', 306, sao(306), url], ['スロットの台', 448, numbers(448), vegas]]) {
     await open(rack, body, false, at);
-    assert.equal((await settle()).kind, 'graph_missing', name);
+    let last = await settle();
+    for (let i = 0; i < 5 && last.kind === undefined; i++) last = await probe();   // 押しても変わらないときは、4回で決める
+    assert.equal(last.kind, 'graph_missing', name);
   }
 
   // 表だけのときは今までどおり、待たずに一覧へ戻る。
