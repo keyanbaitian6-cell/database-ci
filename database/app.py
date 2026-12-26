@@ -988,6 +988,9 @@ def _main_window():
     vegas_bulk_button.grid(row=4, column=0, columnspan=2, sticky='ew', ipadx=22, ipady=9, pady=(6, 0))
     bulk_rows = ttk.Frame(tab_home)
     bulk_rows.pack(anchor='w', fill='x', pady=(6, 0))
+    # 幸町・名掛丁のSAOの抜け（sao_watch.py、2026-12-26）。抜けがある間だけ文が入る。
+    sao_missing_var = tk.StringVar()
+    sao_missing_label = ttk.Label(tab_home, textvariable=sao_missing_var, style='Sub.TLabel', foreground='#b42318')
     # よく使うボタン（まとめ・記録・取り消し・パチンコ）を取り込みのすぐ下に。窓が小さいときに見切れても困らない
     # 説明の文は一番下（2026-11-07、最小の窓の大きさでまとめ・パチンコの段が隠れていた）。
     ttk.Separator(tab_home).pack(fill='x', pady=(12, 10))
@@ -1757,6 +1760,38 @@ def _main_window():
             logbox.see('end')
         if active:
             bulk_timer[0] = root.after(1000, refresh_bulk_rows)
+
+    def open_sao_window(store):
+        import uuid
+        import meruhen_sao
+        window_id = uuid.uuid4().hex[:12]
+        process = subprocess.Popen([*meruhen_browser_command(window_id), '--store', store, '--sao'], cwd=str(ROOT))
+
+        def take():
+            import browser_import
+            return browser_import.take_finished_message(DATA_DIR, window_id)
+        watch_capture_window(process, f'{meruhen_sao.FOLLOW_STORES[store]}のSAO', take)
+
+    import sao_watch
+    sao_watcher = sao_watch.Watch(DATA_DIR, open_sao_window)
+
+    def sao_tick():
+        if daily_closing[0]:
+            return
+        try:
+            notes, left = sao_watcher.tick(capture_open('meruhen'))
+            for note in notes:
+                logbox.insert('end', note + '\n')
+                logbox.see('end')
+            if sao_missing_var.get() != left:
+                sao_missing_var.set(left)
+                if left:
+                    sao_missing_label.pack(anchor='w', after=bulk_rows)
+                else:
+                    sao_missing_label.pack_forget()
+        except Exception as error:  # noqa: BLE001 - 見張りの失敗で画面を止めない
+            error_log.record(DATA_DIR, 'sao.watch', error)
+        root.after(60_000, sao_tick)
 
     anaslo_process = [None]
 
@@ -2919,6 +2954,7 @@ def _main_window():
     root.after(5_000, daily_on_start)
     root.after(10_000, daily_tick)
     root.after(10_000, daily_results_poll)
+    root.after(60_000, sao_tick)
     if started_version != '不明':
         root.after(VERSION_CHECK_FIRST_MS, version_check_loop)
     root.after(400, auto_sync_on_start)

@@ -3543,7 +3543,7 @@ def evaluate_with_deadline(dispatch, run, *, timeout=4.0):
 
 
 def install_bounded_webview2_evaluation(window):
-    """一括窓のWebView2だけ、失敗した結果も返し、監視を無期限に待たせない。"""
+    """WebView2 で、失敗した結果も返し、監視を無期限に待たせない。"""
     from System import Action, String
     from System.Threading.Tasks import Task
 
@@ -3572,7 +3572,11 @@ def install_bounded_webview2_evaluation(window):
     browser.evaluate_js = evaluate
 
 
-def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, slot=0):
+# SAOだけの窓が、入口の確認（人間認証など）を待つ時間。
+SAO_ONLY_WAIT_SECONDS = 600
+
+
+def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, slot=0, sao_only=False):
     """Open the embedded browser. Table/graph review happens in separate
     processes spawned by :class:`_Bridge`; this also runs one background
     thread that watches for the advance-signal file those processes write
@@ -3582,6 +3586,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
 
     store：最初に開く店（None は今までどおり長町南）。bulk：一括取り込みの {'day', 'direction'}（窓IDが要る）。
     slot：一括取り込みの何番目の窓か（0〜5。窓が重ならないよう少しずつずらす）。
+    sao_only：その店の、まだの日のSAOだけを取って閉じる窓（sao_watch.py が抜けを見つけたとき。2026-12-26）。
     """
     import threading
     import webview
@@ -3597,7 +3602,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             return  # 起動元が台帳を確定できなかった窓はサイトを開かない
     take_finished_message(data_dir, window_id)  # 同じ窓IDの古い知らせが残っていれば消す（ほかの窓の分は消さない）
     browser_log = DiagnosticLog(data_dir, BROWSER_LOG)
-    window_name = bulk_label(store, bulk['direction']) if bulk is not None else '単独'
+    window_name = bulk_label(store, bulk['direction']) if bulk is not None else 'SAOの取り直し' if sao_only else '単独'
 
     def note(kind, **data):
         browser_log.write(kind, window=window_name, id=window_id, **data)
@@ -3688,9 +3693,30 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
 
     stop = threading.Event()
     window.events.closed += stop.set
+
+    def release_follow():
+        # 閉じたあとも書き出しが終わるまで処理は残る。その間も受け持ちの鍵を持つと、ほかの窓が「誰かが取っている」と
+        # 見て閉じ、SAOが抜ける（2026-12-26）。
+        if bridge._follow is not None:
+            bridge._follow.close()
+    window.events.closed += release_follow
     def stop_auto_capture():
         bridge.set_auto_capture(False, bridge.get_auto_capture()['seconds'])
     window.events.closed += stop_auto_capture
+
+    sao_deadline = [monotonic() + SAO_ONLY_WAIT_SECONDS if sao_only else None]
+
+    def begin_sao_only():
+        """入口のページが開けたら、スロットが終わったのと同じ段取りでSAOへ進む。確認の画面なら済むまで待つ。"""
+        ready = bridge._overlay_ready.is_set() and window.evaluate_js(
+            'window.__databaseAutoWaitReason ? !window.__databaseAutoWaitReason() : false') is True
+        if ready:
+            sao_deadline[0] = None
+            bridge._slots_done, bridge._completed = store, 'SAOだけを取り直す窓です。'
+        elif monotonic() >= sao_deadline[0]:
+            sao_deadline[0] = None
+            error_log.note(data_dir, 'sao.follow', f'{STORE_NAMES[store]}：入口の確認の画面が済まず、SAOを取り直せませんでした')
+            bridge._completed = '確認の画面が済まなかったため、SAOを取り直せませんでした。'
 
     def watch_advance_signal():
         while not stop.wait(0.1 if bridge.get_auto_capture()['enabled'] else 0.35):
@@ -3706,6 +3732,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                 except Exception as error:  # noqa: BLE001 - 段取りの失敗は次の回に見直す
                     error_log.record(data_dir, 'meruhen.bulk.step', error, detail=window_detail)
             try:
+                if sao_deadline[0] is not None:
+                    begin_sao_only()
                 bridge.check_follow()
                 if may_capture and not bridge._poll_advance():
                     bridge._auto_tick()
@@ -3759,8 +3787,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         note(kind, **data)
 
     def install_native():
-        if starter is not None:
-            install_bounded_webview2_evaluation(window)
+        # 単独の窓も同じ（2026-12-26）。移動と重なって失敗した操作の返事を待ち続け、窓が止まったまま残り得た。
+        install_bounded_webview2_evaluation(window)
         native_handlers.extend(install_webview2_handlers(
             window, bridge._connection, failed, navigation_started, observe=observe))
 
@@ -3836,8 +3864,11 @@ if __name__ == '__main__':
         target = _confirm_table if args[0] == '--confirm-table' else _confirm_graph
         target(payload_arg, db_arg, reports_arg)
     else:
-        positional, store_arg, bulk_arg, slot_arg = parse_session_args(args)
+        sao_arg = '--sao' in args
+        positional, store_arg, bulk_arg, slot_arg = parse_session_args([a for a in args if a != '--sao'])
+        if sao_arg and store_arg not in meruhen_sao.FOLLOW_STORES:
+            raise ValueError('SAOだけの窓には、店の指定が要ります。')
         db_arg = Path(positional[0]) if len(positional) > 0 else root / 'data' / 'database.sqlite3'
         reports_arg = Path(positional[1]) if len(positional) > 1 else root / 'reports'
         run_session(db_arg, reports_arg, positional[2] if len(positional) > 2 else None,
-                    store=store_arg, bulk=bulk_arg, slot=slot_arg)
+                    store=store_arg, bulk=bulk_arg, slot=slot_arg, sao_only=sao_arg)

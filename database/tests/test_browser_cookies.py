@@ -141,5 +141,6 @@ class CookieSessionTests(unittest.TestCase):
             window.clear_cookies.assert_not_called()
 
         fake.start = start
-        with mock.patch.dict('sys.modules', webview=fake), mock.patch.object(browser, '_desktop_rect', return_value=None), mock.patch.object(browser, 'backup_after_session'):
+        with mock.patch.dict('sys.modules', webview=fake), mock.patch.object(browser, '_desktop_rect', return_value=None), mock.patch.object(browser, 'backup_after_session'), \
+             mock.patch.object(browser, 'install_bounded_webview2_evaluation'):  # 偽の webview には .NET が無い
             browser.run_session(self.path, self.path.parent)
