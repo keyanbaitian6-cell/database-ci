@@ -2320,7 +2320,7 @@ class _Bridge:
 
     def start_follow(self):
         """この窓がスロットの残り0を確かめて終わったなら、閉じる前に続けてその店のSAOを取り始める（2026-12-25 利用者の決定）。
-        始めたら True。ほかの窓が取っている・まだの日が無い・表だけの取り込み（名掛丁を除く）のときは False（今までどおり閉じる）。"""
+        始めたら True。ほかの窓が取っている・まだの日が無い・利用者が表だけを選んだ（グラフが消えた店を除く）ときは False（今までどおり閉じる）。"""
         store, self._slots_done = self._slots_done, None
         if store is None or self.following():
             return False
@@ -2560,6 +2560,8 @@ class _Bridge:
             if not self._auto.state()['enabled']:
                 return waiting
             self._tables_only = self._tables_only_auto = True
+        if limit == GRAPHLESS_LIMIT:   # この日・店のグラフが1台も無い
+            meruhen_sao.note_graph_gone(self._layout_folder, store_path, day)
         message = (f'{STORE_NAMES[store_path]}の{int(day[5:7])}/{int(day[8:10])}は、{len(self._graphless_run)}台続けて'
                    'サイトにグラフがありません。表だけの取り込みに切り替えました。')
         error_log.note(self._layout_folder, 'meruhen.graphless', message)
@@ -2739,9 +2741,11 @@ class _Bridge:
                     coverage = ((request.get('store'), target_day, floor, checked_list)
                                 if target_day and floor is not None and not self._tables_only else None)
                     # 完了の文より先に決める（見張りのスレッドは完了の文を見て窓を閉じる）。
-                    # 表だけの取り込みのあとは続けない。ただし、当り履歴だけで取れる店（名掛丁）は続ける（2026-12-26）。
-                    self._slots_done = (request.get('store') if not self._tables_only
-                                        or request.get('store') in meruhen_sao.HISTORY_STORES else None)
+                    # 利用者が選んだ表だけの取り込みのあとは続けない。サイトからグラフが消えて表だけにした夜は、
+                    # 当り履歴で取れるので続ける（2026-12-26）。
+                    self._slots_done = (request.get('store') if not self._tables_only or self._tables_only_auto
+                                        or target_day and meruhen_sao.without_graphs(self._layout_folder, request.get('store'), target_day)
+                                        else None)
                     self._complete_capture(f'{message}（自動取り込みを停止しました）', state['seconds'], coverage)
         return result
 

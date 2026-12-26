@@ -204,9 +204,42 @@ class SaveTests(unittest.TestCase):
                 meruhen_sao.save_rack(payload(hits=hits), self.data)
         self.assertIsNone(self.stored())
 
-    def test_saiwaicho_still_needs_the_graph_but_keeps_the_history(self):
-        with self.assertRaisesRegex(ValueError, 'グラフの線を読めません'):
-            meruhen_sao.save_rack(payload(sao.SAIWAICHOU, 306, hits=found()), self.data)
+    def test_saiwaicho_is_estimated_when_the_site_shows_no_graph(self):
+        """幸町も、グラフが無ければ当り履歴から推定する。総回転数は確変中の回転の一部を数えない（2026-12-26 利用者の決定）。"""
+        page = payload(sao.SAIWAICHOU, 306, hits=found())
+        page['page_text'] = page['page_text'].replace(f'\n{TOTAL}\n', f'\n{TOTAL - 40}\n')
+        text, _ = meruhen_sao.save_rack(page, self.data)
+        self.assertIn('推定差玉 約', text)
+        row = self.stored(sao.SAIWAICHOU)
+        self.assertEqual((row['wins'], row['total_starts'], row.get('graph')), (WINS, TOTAL - 40, None))
+        self.assertTrue(sao.is_complete(row))
+        self.assertEqual(self.exported()['estimate'], sao_history.estimate(row))
+        with self.assertRaisesRegex(ValueError, 'グラフの線を読めません'):   # 当り履歴を使わない店は今までどおり
+            meruhen_sao.save_rack({**payload(sao.SAIWAICHOU, 306, hits=found()), 'store': 'nagamachiminami'}, self.data)
+
+    def test_one_rack_without_a_graph_is_taken_again_later(self):
+        """同じ日のほかの台にグラフがあれば、一時的に出なかっただけかもしれない。60分空けて、翌日の終わりまで取り直す。"""
+        store, day = sao.SAIWAICHOU, [DAY]
+        meruhen_sao.save_rack(payload(store, 306, hits=found()), self.data)
+        self.assertEqual(sao.missing_days(self.data, store, day), [], 'どの台にもグラフが無い日は、推定で終わり')
+        text, url = meruhen_sao.save_rack(payload(store, 307, points=POINTS, hits=found()), self.data)
+        self.assertNotIn('rack_no=306', url or '', 'すぐには開き直さない')
+        self.assertEqual(sao.missing_days(self.data, store, day), [])
+        self.stamp = '2026-12-26T08:31:00+09:00'
+        self.assertEqual(sao.missing_days(self.data, store, day), day)
+        text, url = meruhen_sao.next_step(self.data, store, DAY, payload(store, 307)['source_url'])
+        self.assertIn('rack_no=306', url)
+        meruhen_sao.save_rack(payload(store, 306, hits=found()), self.data)
+        self.assertEqual(sao.missing_days(self.data, store, day), [], 'まだ出なければ、また60分空ける')
+        self.stamp = '2026-12-27T00:10:00+09:00'
+        self.assertEqual(sao.missing_days(self.data, store, day), [], '翌日を過ぎたら推定で確定')
+        self.stamp = '2026-12-26T09:40:00+09:00'
+        meruhen_sao.save_rack(payload(store, 306, points=POINTS, hits=found()), self.data)
+        self.stamp = '2026-12-26T12:00:00+09:00'
+        self.assertEqual(sao.missing_days(self.data, store, day), [])
+        self.assertNotIn('estimate', self.exported())
+
+    def test_saiwaicho_keeps_the_history_with_the_graph(self):
         meruhen_sao.save_rack(payload(sao.SAIWAICHOU, 306, points=POINTS, hits=found()), self.data)
         row = self.stored(sao.SAIWAICHOU)
         self.assertEqual((row['wins'], row['normal_starts'], bool(row['graph'])), (WINS, 1687, True))

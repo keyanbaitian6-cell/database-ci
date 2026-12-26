@@ -7,8 +7,8 @@
 - サイトには、取り直すときだけ触れる（まだの日の台一覧と台のページだけ。窓は店ごとに1つ）。
 - 受け持ちの窓が動いている間は何もしない。2回続けて（約1分）抜けたままなら開く。
 - 同じ抜けで開くのは MAX_TRIES 回まで。失敗のあとは meruhen_sao.FOLLOW_REST（60分）空ける。
-- 対象は、スロットのグラフを取った日だけ。グラフが消えて表だけで取った日は、SAOのグラフも無いので開かない。ただし名掛丁は、
-  グラフが無くても当り履歴で取れるので、表だけの日も対象（meruhen_sao.HISTORY_STORES）。
+- 対象は、スロットのグラフを取った日と、サイトからグラフが消えた店の日（当り履歴で取れる。meruhen_sao.without_graphs）。
+  利用者が「表だけ」を選んだ日は、開かない。
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ RETRY_AFTER = timedelta(minutes=60)
 
 def slots_taken(data_dir, store, day, now, windows_open):
     """その店・日のスロットの取り込みが終わったと見てよいか。窓の照合の印があるか、窓が無く翌日の3時を過ぎて、
-    グラフのある台（名掛丁は表だけでもよい）が保存されているとき。"""
+    グラフのある台（グラフが消えた店は表だけでもよい）が保存されているとき。"""
     if store in capture_wait.complete_stores(data_dir, day, [store]):
         return True
     night_over = datetime.fromisoformat(f'{day}T03:00:00+09:00') + timedelta(days=1)
@@ -44,7 +44,8 @@ def slots_taken(data_dir, store, day, now, windows_open):
     db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
         rows = db.execute('SELECT payload FROM days WHERE day=? AND store=?', (day, store))
-        return any(store in meruhen_sao.HISTORY_STORES or core.has_graph(json.loads(payload)) for (payload,) in rows)
+        gone = meruhen_sao.without_graphs(data_dir, store, day)
+        return any(gone or core.has_graph(json.loads(payload)) for (payload,) in rows)
     finally:
         db.close()
 

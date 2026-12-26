@@ -365,6 +365,33 @@ class MeruhenSaoTests(unittest.TestCase):
         bridge._window.load_url.assert_called_once()
         self.assertFalse(bridge.get_auto_capture()['tables_only'])
 
+    def test_saiwaicho_goes_on_after_a_tables_only_night_only_when_the_graphs_are_gone(self):
+        """幸町：利用者が「表だけ」を選んだ夜は続けない。サイトからグラフが消えて表だけになった夜と、そのあとの表だけの夜は続ける。"""
+        day = browser_import.recent_days()[1]
+        bridge = self.finished_slots(tables_only=True)
+        self.assertTrue(self.close(bridge))
+        bridge._window.load_url.assert_not_called()
+
+        def switched(bridge, enabled):   # 窓が自分で表だけに切り替えた夜
+            bridge._tables_only = bridge._tables_only_auto = enabled
+        with mock.patch.object(browser_import._Bridge, 'set_tables_only', switched):
+            bridge = self.finished_slots(tables_only=True)
+        self.assertFalse(self.close(bridge))
+        bridge._follow.close()
+        meruhen_sao.note_graph_gone(self.data, 'saiwaichou', day)
+        bridge = self.finished_slots(tables_only=True)
+        self.assertFalse(self.close(bridge))
+        self.assertFalse(bridge.get_auto_capture()['tables_only'], '台のページを開くので、表だけは外す')
+        # SAOのグラフを読めたら、消えたという覚えを取り消す（前の日のグラフでは取り消さない）。
+        meruhen_sao.save_list(list_payload('2026-12-21', self.ONE), self.data)
+        meruhen_sao.save_rack(rack_payload(51), self.data)
+        self.assertTrue(meruhen_sao.without_graphs(self.data, 'saiwaichou', day))
+        meruhen_sao.note_graph_gone(self.data, 'saiwaichou', '2026-12-21')
+        with mock.patch('meruhen_sao.atomic_writer', side_effect=PermissionError('使用中')):
+            self.assertIn('保存しました', meruhen_sao.save_rack(rack_payload(51), self.data)[0], '覚え書きを書けなくても台は保存する')
+        meruhen_sao.save_rack(rack_payload(51), self.data)
+        self.assertFalse(meruhen_sao.without_graphs(self.data, 'saiwaichou', day))
+
     def test_trouble_closes_the_window_and_rests(self):
         """保存できない・進まない・接続が切れたときは、理由を残して閉じる。ほかの窓は1時間は同じことを繰り返さない。"""
         def stuck(bridge):

@@ -116,9 +116,12 @@ class SlotsTakenTests(unittest.TestCase):
         morning = datetime(2026, 12, 26, 9, tzinfo=sao.JST)
         self.assertFalse(self.taken(morning), '保存が無い')
         self.save()
-        self.assertFalse(self.taken(morning), '表だけで取った日（SAOのグラフも無い）')
-        with mock.patch('sao_watch.meruhen_sao.HISTORY_STORES', {SHOP}):
-            self.assertTrue(self.taken(morning), '当り履歴で取れる店は、表だけの日も取り直す')
+        self.assertFalse(self.taken(morning), '利用者が表だけで取った日')
+        meruhen_sao.note_graph_gone(self.data, SHOP, '2026-12-26')
+        self.assertFalse(self.taken(morning), 'グラフが消えたのは次の日から')
+        meruhen_sao.note_graph_gone(self.data, SHOP, '2026-12-25')
+        self.assertTrue(self.taken(morning), 'サイトからグラフが消えた日は、当り履歴で取れるので取り直す')
+        (self.data / meruhen_sao.GONE_NOTE).unlink()
         with mock.patch('sao_watch.core.has_graph', return_value=True):
             self.assertTrue(self.taken(morning))
             self.assertFalse(self.taken(NOW), '夜のうちは、窓の照合の印を待つ')

@@ -33,6 +33,7 @@ FIRST_DAY = {PSTATION: '2026-12-21', SAIWAICHOU: '2026-12-21', NAKAKECHO: '2026-
 KEPT_DAYS = 7           # メルヘンのサイトでさかのぼって開ける日数（取り込み窓の日付の一覧と同じ）
 NUMBERS = ('starts', 'hits', 'first_hits', 'chain_hits', 'max_hold', 'last_start')
 FINAL_AT = timedelta(hours=23, minutes=30)
+RETAKE_AFTER = timedelta(minutes=60)
 
 # ---- 差玉（グラフの高さ → 玉） ----
 # 台データオンラインの目盛りの規則はスロットと同じ（daidata_net.py）。日別は振れの最大が 1000(k-1)〜1000k なら 500(k+1) を90px、
@@ -72,6 +73,20 @@ def is_complete(row) -> bool:
     全部あればよい（wins。推定グラフを描ける。2026-12-26）。"""
     # 累計スタートの項目は店で違う（メルヘンの店は total_starts、P-STATION は starts。2026-12-23）。
     return is_final(row) and bool(has_detail(row) or row.get('total_starts') == 0 or row.get('starts') == 0)
+
+
+def unfinished(rows):
+    """同じ店・同じ日の記録のうち、まだ取り終えていない台。
+
+    同じ日にグラフのある台があるのに、当り履歴だけで保存した台は、サイトの一時的な不調かもしれないので、翌日の終わりまでは
+    取り直す。すぐ取り直すとグラフの出ない台を開き続けるので、保存から RETAKE_AFTER 空ける（2026-12-26、幸町も対象にしたとき）。"""
+    drawn = any(r.get('graph') and is_final(r) for r in rows)
+    now = datetime.fromisoformat(now_stamp())
+
+    def retake(r):
+        return (drawn and has_detail(r) == 1 and r.get('total_starts') != 0 and now.date() <= date.fromisoformat(r['day']) + timedelta(days=1)
+                and now - datetime.fromisoformat(r['captured_at']) >= RETAKE_AFTER)
+    return [r for r in rows if not is_complete(r) or retake(r)]
 
 
 def past_days(store, now=None):
@@ -235,7 +250,7 @@ class SaoStore:
         for r in self.rows(store):
             by_day.setdefault(r['day'], []).append(r)
         return [d for d in sorted(days) if d >= FIRST_DAY.get(store, '')
-                and not (by_day.get(d) and all(is_complete(r) for r in by_day[d]))]
+                and (not by_day.get(d) or unfinished(by_day[d]))]
 
 
 def export_document(rows):

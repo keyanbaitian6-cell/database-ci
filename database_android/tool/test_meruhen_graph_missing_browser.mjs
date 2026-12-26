@@ -110,10 +110,15 @@ try {
   const plain = await settle();
   assert.deepEqual([plain.kind, JSON.parse(plain.raw).hits.rows.length], ['graph', 11], JSON.stringify(plain));
 
+  // 幸町も、グラフが無ければ当り履歴で進む（2026-12-26 利用者の決定）。
+  await open(306, sao(306), false, url);
+  const saiwai = await settle();
+  assert.deepEqual([saiwai.kind, JSON.parse(saiwai.raw).store, JSON.parse(saiwai.raw).hits.rows.length], ['graph', 'saiwaichou', 11], JSON.stringify(saiwai));
+
   await open(275, sao(275, {hits: 0}), false, vegas);
   assert.deepEqual(JSON.parse((await settle()).raw).hits.rows, [], '当りの無い台は、空の履歴');
   for (const [name, rack, body, at] of [['別の日', 276, sao(276, {day: '2026/12/24'}), vegas], ['続きが出ない', 277, sao(277, {stuck: true}), vegas],
-    ['幸町', 306, sao(306), url], ['スロットの台', 448, numbers(448), vegas]]) {
+    ['当り履歴を使わない店', 306, sao(306), rack => url(rack).replace('saiwaichou', 'nagamachiminami')], ['スロットの台', 448, numbers(448), vegas]]) {
     await open(rack, body, false, at);
     let last = await settle();
     for (let i = 0; i < 5 && last.kind === undefined; i++) last = await probe();   // 押しても変わらないときは、4回で決める

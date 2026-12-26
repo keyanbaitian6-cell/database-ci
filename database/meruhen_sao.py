@@ -72,9 +72,44 @@ def open_url(data_dir):
     return list_url(data_dir, sao.SAIWAICHOU, (pending or days[-1:] or [sao.now_stamp()[:10]])[0])
 
 
-# サイトがスランプグラフを出さなくなった店。グラフの無い台のページも、当り履歴が全部読めれば取り終えたとみなし、履歴から
-# 推定グラフを描く（2026-12-26 利用者の決定。sao_history.py）。
-HISTORY_STORES = {sao.NAKAKECHO}
+# グラフの無い台のページも、当り履歴が全部読めれば取り終えたとみなし、履歴から推定グラフを描く店（2026-12-26 利用者の決定。
+# sao_history.py）。名掛丁は 12/25 から実際に消えた。幸町は、サイトがグラフを出すのをやめても止まらないように。
+HISTORY_STORES = {sao.NAKAKECHO, sao.SAIWAICHOU}
+EXACT_STORES = {sao.NAKAKECHO}            # 総回転数が、履歴の回転の合計とぴったり合う店（sao_history.rows_from_page）
+GONE_NOTE = 'meruhen-graph-gone.json'     # サイトからグラフが消えたと分かった日（店ごと。スロットの取り込みが見つける）
+
+
+def _gone(data_dir):
+    try:
+        found = json.loads((Path(data_dir) / GONE_NOTE).read_text(encoding='utf-8'))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_graph_gone(data_dir, store, day, gone=True):
+    """[store] のグラフが [day] から出ていない（gone=False なら、[day] のグラフを読めたので取り消す）ことを覚える。
+    書けなくても、台の保存や取り込みは止めない。"""
+    known = _gone(data_dir)
+    since = known.get(store)
+    if gone and not (since and since <= day):
+        known[store] = day
+    elif not gone and since and since <= day:
+        del known[store]
+    else:
+        return
+    try:
+        with atomic_writer(Path(data_dir) / GONE_NOTE) as out:
+            json.dump(known, out, ensure_ascii=False)
+    except OSError as error:
+        error_log.record(data_dir, 'sao.graph_gone.note', error)
+
+
+def without_graphs(data_dir, store, day):
+    """スロットを表だけで取った日でも、SAOを当り履歴で取りにいくか。グラフがまだ出ている店で利用者が「表だけ」を選んだ夜は
+    今までどおり取りにいかない。"""
+    since = _gone(data_dir).get(store)
+    return store == sao.NAKAKECHO or store in HISTORY_STORES and since is not None and since <= day
 
 
 FOLLOW_STORES = {sao.SAIWAICHOU: '幸町', sao.NAKAKECHO: '名掛丁'}
@@ -309,7 +344,7 @@ def rack_row(payload, store, day, machine, stamp):
         raise ValueError(f"{payload.get('rack')}番台：グラフの線を読めません。")
     wins, trouble = None, None
     try:
-        wins = sao_history.rows_from_page(payload.get('hits'), day, hits=hits, total=total, last=last, exact=store in HISTORY_STORES)
+        wins = sao_history.rows_from_page(payload.get('hits'), day, hits=hits, total=total, last=last, exact=store in EXACT_STORES)
     except ValueError as error:
         trouble = error
     if wins is None and not drawn:
@@ -346,8 +381,8 @@ def next_step(data_dir, store, day, page_url, passed=()):
         db.close()
     # 確定した日は、確定前に取った台も取り直す。営業中の日は、グラフがまだの台だけ。
     closed = day in sao.past_days(store) or day < sao.now_stamp()[:10]
-    left = [r for r in rows if not (sao.is_complete(r) if closed else sao.has_detail(r) or r.get('total_starts') == 0)
-            and (day, int(r['rack'])) not in passed]
+    left = [r for r in (sao.unfinished(rows) if closed else [r for r in rows if not sao.has_detail(r) and r.get('total_starts') != 0])
+            if (day, int(r['rack'])) not in passed]
     if left:
         rack = left[0]['rack']
         url = left[0].get('detail_url') or pachinko.with_rack(page_url, rack, day)
@@ -400,6 +435,8 @@ def save_rack(payload, data_dir):
     if listed:
         row = {**{k: listed[k] for k in ('list_url',) if listed.get(k)}, **row}
     _, problem = sao.save_rows(data_dir, [row])
+    if row.get('graph'):
+        note_graph_gone(data_dir, store, day, gone=False)
     text, url = next_step(data_dir, store, day, payload.get('source_url'))
     guess = None if row.get('graph') else sao_history.estimate(row)
     net = row.get('net') or (guess or {}).get('net')

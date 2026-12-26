@@ -8,7 +8,7 @@
 1回転もしていない台は開かない → 確定した最後の日まで保存 → 知らせを残して窓が閉じる。スロットの機種一覧は取り直さない。
 --broken では、台のページの数字が欠けたままのとき、エラーの画面で止まらずに飛ばし、3台続いたら理由を残して閉じる。
 --one-bad では、1台だけ履歴の数が合わないとき、残りの台と日を全部取り、最後にその台を知らせる（--no-graph と一緒に使う）。
---no-graph では、どの台のページにもグラフが無い夜（2026-12-26 のベガス名掛丁）：スロットは表だけに切り替わり、続けて
+--no-graph では、どの台のページにもグラフが無い夜（2026-12-26 のベガス名掛丁。模擬ページは幸町）：スロットは表だけに切り替わり、続けて
 SAOを当り履歴（「続きを見る」を押して全部）で保存し、推定グラフが書き出される。
 --bulk では、一括取り込みの窓（BulkStart）として動かし、スロットの完了の知らせがSAOのあとも残ることも見る。
 """
@@ -25,9 +25,6 @@ from urllib.parse import parse_qs, quote, quote_plus, urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 STORE = 'saiwaichou'
-if os.environ.get('DATABASE_TEST_NO_GRAPH'):
-    import meruhen_sao
-    meruhen_sao.HISTORY_STORES = {STORE}   # 模擬ページは幸町のURLなので、当り履歴で取る店として扱う（ページの部品を作る前に決める）
 SLOTS = '/saiwaichou/rack_info_kt/?kind_code=21'
 # 機種名は、実際のサイトのURLと同じく2重に符号化されている。
 SAO_LIST = ('/saiwaichou/standlist_pachi?kind_code=4&machine_name=' + quote(quote_plus('eSAO ファントム・バレットMJ6')) + '&target_date=')
@@ -188,8 +185,6 @@ if __name__ == '__main__':
     elif len(sys.argv) > 2 and sys.argv[1] == '--child':
         child(sys.argv[2], '--broken' in sys.argv, '--bulk' in sys.argv, '--no-graph' in sys.argv, '--one-bad' in sys.argv)
     else:
-        if '--no-graph' in sys.argv:
-            os.environ['DATABASE_TEST_NO_GRAPH'] = '1'
         with tempfile.TemporaryDirectory(prefix='tmp-sao-smoke-', dir=ROOT) as folder:
             subprocess.run([sys.executable, __file__, '--child', folder] + sys.argv[1:], cwd=ROOT, timeout=170, check=True)
         print('OK')

@@ -72,6 +72,7 @@ class GraphlessTests(unittest.TestCase):
         self.assertEqual((state['tables_only'], state['enabled']), (True, True), '自動取り込みはONのまま')
         self.assertIn('表だけの取り込みに切り替えました', state['message'])
         self.assertIn('meruhen.graphless', (self.folder / 'errors.log').read_text(encoding='utf-8'))
+        self.assertEqual(json.loads((self.folder / 'meruhen-graph-gone.json').read_text(encoding='utf-8')), {SHOP: DAY})
         ask = lambda: json.loads(self.bridge.next_unimported_machine(json.dumps(
             dict(store=SHOP, day=DAY, machines=self.machines, auto=True))))
         self.assertEqual((ask()['reason'], ask()['machine']), ('table', '乙機'), 'グラフの残る甲機へは戻らない')
@@ -100,6 +101,7 @@ class GraphlessTests(unittest.TestCase):
             self.assertFalse(self.tables_only())
             self.missing(GRAPHLESS_LIMIT_WITH_GRAPHS)
             self.assertTrue(self.tables_only())
+            self.assertFalse((self.folder / 'meruhen-graph-gone.json').exists(), '店からグラフが消えたとは覚えない')
 
     def test_skipped_racks_do_not_bring_the_window_back(self):
         """グラフの無い台だけが残った機種は、残したまま次の機種へ進む（同じ台へ戻り続けない）。"""
