@@ -5,7 +5,7 @@
 データだけを見て、抜けが残っていれば、SAOだけの窓を1つ開いて取り直す。取れなければ、日付を画面に出したままにする。
 
 - サイトには、取り直すときだけ触れる（まだの日の台一覧と台のページだけ。窓は店ごとに1つ）。
-- 受け持ちの窓が動いている間は何もしない。2回続けて（約1分）抜けたままなら開く。
+- 受け持ちの窓が動いている間は何もしない。ほかの窓が開いたままでも、その店の保存が60分止まっていれば取り直す。2回続けて（約1分）抜けたままなら開く。
 - 同じ抜けで開くのは MAX_TRIES 回まで。失敗のあとは meruhen_sao.FOLLOW_REST（60分）空ける。
 - 対象は、スロットのグラフを取った日と、サイトからグラフが消えた店の日（当り履歴で取れる。meruhen_sao.without_graphs）。
   利用者が「表だけ」を選んだ日は、開かない。
@@ -28,24 +28,36 @@ from file_io import atomic_writer
 STATE = 'meruhen-sao-watch.json'
 MAX_TRIES = 2
 RETRY_AFTER = timedelta(minutes=60)
+IDLE_AFTER = timedelta(minutes=60)
+
+
+def _idle(row, now):
+    """保存から IDLE_AFTER 過ぎているか（時刻が分からなければ、過ぎていないとみなす）。"""
+    try:
+        return now - datetime.fromisoformat(row['captured_at']) >= IDLE_AFTER
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def slots_taken(data_dir, store, day, now, windows_open):
-    """その店・日のスロットの取り込みが終わったと見てよいか。窓の照合の印があるか、窓が無く翌日の3時を過ぎて、
-    グラフのある台（グラフが消えた店は表だけでもよい）が保存されているとき。"""
+    """その店・日のスロットの取り込みが終わったと見てよいか。窓の照合の印があるか、翌日の3時を過ぎて、グラフのある台
+    （グラフが消えた店は表だけでもよい）が保存されているとき。窓が開いている間は待つが、その店の保存が IDLE_AFTER 止まって
+    いれば待たない（2026-12-27、朝まで残った窓のせいで名掛丁の12/26を一晩中取り直さなかった）。"""
     if store in capture_wait.complete_stores(data_dir, day, [store]):
         return True
     night_over = datetime.fromisoformat(f'{day}T03:00:00+09:00') + timedelta(days=1)
-    if windows_open or now < night_over:
+    if now < night_over:
         return False
     path = Path(data_dir) / 'database.sqlite3'
     if not path.is_file():
         return False
     db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
-        rows = db.execute('SELECT payload FROM days WHERE day=? AND store=?', (day, store))
+        rows = [json.loads(payload) for (payload,) in db.execute('SELECT payload FROM days WHERE day=? AND store=?', (day, store))]
+        if windows_open and not all(_idle(r, now) for r in rows):
+            return False
         gone = meruhen_sao.without_graphs(data_dir, store, day)
-        return any(gone or core.has_graph(json.loads(payload)) for (payload,) in rows)
+        return any(gone or core.has_graph(r) for r in rows)
     finally:
         db.close()
 

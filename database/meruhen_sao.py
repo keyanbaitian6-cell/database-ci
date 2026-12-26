@@ -65,16 +65,17 @@ def list_url(data_dir, store, day):
     return _list_url(rows, day) or (LIST_URL + day if store == sao.SAIWAICHOU else None)
 
 
-def open_url(data_dir):
-    """幸町の、まだ取り終えていない一番古い日の台一覧。全部済んでいれば、確定したいちばん新しい日。"""
-    days = sao.past_days(sao.SAIWAICHOU)
-    pending = sao.missing_days(data_dir, sao.SAIWAICHOU, days)
-    return list_url(data_dir, sao.SAIWAICHOU, (pending or days[-1:] or [sao.now_stamp()[:10]])[0])
+def open_url(data_dir, store=sao.SAIWAICHOU):
+    """その店の、まだ取り終えていない一番古い日の台一覧。全部済んでいれば、確定したいちばん新しい日。"""
+    days = sao.past_days(store)
+    pending = sao.missing_days(data_dir, store, days)
+    return list_url(data_dir, store, (pending or days[-1:] or [sao.now_stamp()[:10]])[0])
 
 
 # グラフの無い台のページも、当り履歴が全部読めれば取り終えたとみなし、履歴から推定グラフを描く店（2026-12-26 利用者の決定。
 # sao_history.py）。名掛丁は 12/25 から実際に消えた。幸町は、サイトがグラフを出すのをやめても止まらないように。
 HISTORY_STORES = {sao.NAKAKECHO, sao.SAIWAICHOU}
+NO_GRAPH_STORES = {sao.NAKAKECHO}         # 規約が変わり、サイトがもうグラフを出さない店（2026-12-27 利用者）。グラフを待たない
 EXACT_STORES = {sao.NAKAKECHO}            # 総回転数が、履歴の回転の合計とぴったり合う店（sao_history.rows_from_page）
 GONE_NOTE = 'meruhen-graph-gone.json'     # サイトからグラフが消えたと分かった日（店ごと。スロットの取り込みが見つける）
 
@@ -109,7 +110,7 @@ def without_graphs(data_dir, store, day):
     """スロットを表だけで取った日でも、SAOを当り履歴で取りにいくか。グラフがまだ出ている店で利用者が「表だけ」を選んだ夜は
     今までどおり取りにいかない。"""
     since = _gone(data_dir).get(store)
-    return store == sao.NAKAKECHO or store in HISTORY_STORES and since is not None and since <= day
+    return store in NO_GRAPH_STORES or bool(store in HISTORY_STORES and since and day and since <= day)
 
 
 FOLLOW_STORES = {sao.SAIWAICHOU: '幸町', sao.NAKAKECHO: '名掛丁'}

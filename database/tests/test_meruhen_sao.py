@@ -1,4 +1,5 @@
 """幸町（メルヘンのサイト）のSAOの取り込み（meruhen_sao.py、2026-12-23）。サイトには接続しない。"""
+import itertools
 import json
 import sys
 import tempfile
@@ -190,9 +191,24 @@ class MeruhenSaoTests(unittest.TestCase):
             meruhen_sao.save_list(list_payload(day, one), self.data)
             meruhen_sao.save_rack(rack_payload(51, day), self.data)
             self.assertTrue(bridge.open_sao().endswith(following))
-        bridge.set_auto_capture(True)
+        # 名掛丁（2026-12-27）：台一覧の場所を知らないうちは理由を出し、設定も変えない。1回取り込めば、まだの日を開く。
+        bridge.set_tables_only(True)
+        with self.assertRaisesRegex(ValueError, '名掛丁のSAOの台一覧の場所'):
+            bridge.open_sao(sao.NAKAKECHO)
+        self.assertTrue(bridge.get_auto_capture()['tables_only'])
+        top = 'https://vegasmobile.pt.teramoba2.com/hl-117/standlist_pachi?kind_code=P&machine_name=eSAO%2BMJ6&target_date='
+        meruhen_sao.save_list(dict(list_payload('2026-12-21', one), store=sao.NAKAKECHO, source_url=top + '2026-12-21'), self.data)
+        self.assertEqual(bridge.open_sao(sao.NAKAKECHO), top + '2026-12-21')
+        self.assertTrue(browser_import.is_allowed_url(top + '2026-12-21'))
+        self.assertFalse(bridge.get_auto_capture()['tables_only'])
+        meruhen_sao.save_rack(dict(rack_payload(51), store=sao.NAKAKECHO), self.data)
+        self.assertEqual(bridge.open_sao(sao.NAKAKECHO), top + '2026-12-22')
         with self.assertRaises(ValueError):
-            bridge.open_sao()
+            bridge.open_sao('nagamachiminami')
+        bridge.set_auto_capture(True)
+        for store in meruhen_sao.FOLLOW_STORES:
+            with self.assertRaisesRegex(ValueError, 'OFF'):
+                bridge.open_sao(store)
 
     def test_axis_numbers_on_the_page_settle_the_net(self):
         """名掛丁のグラフには縦軸の数字が出る。あれば幅なしで決め、上下が揃わない・線が枠を出るときは今までの計算に戻す。"""
@@ -265,7 +281,7 @@ class MeruhenSaoTests(unittest.TestCase):
     ONE = (('51', '9', '1/300.0', '2700'),)
     SLOTS_DONE = json.dumps({'url': None, 'reason': 'all_done', 'message': '未取り込みの機種・グラフはありません。'}, ensure_ascii=False)
 
-    def finished_slots(self, store='saiwaichou', *, tables_only=False, peer=False, bulk=False):
+    def finished_slots(self, store='saiwaichou', *, tables_only=False, peer=False, bulk=False, unset_day=False):
         """スロットの残り0を確かめて、自動取り込みが止まったところの窓。"""
         bridge = browser_import._Bridge(str(self.data / 'database.sqlite3'), str(self.data), 'x.py')
         self.addCleanup(lambda: bridge._follow and bridge._follow.close())
@@ -273,12 +289,12 @@ class MeruhenSaoTests(unittest.TestCase):
         if tables_only:
             bridge.set_tables_only(True)
         day = browser_import.recent_days()[1]
-        bridge.set_auto_capture(True, 2.5, day, 'bottom')
+        bridge.set_auto_capture(True, 2.5, '' if unset_day else day, 'bottom')   # 単独の窓は、取り込み日が「指定なし」のことがある
         if peer:
             self.assertTrue(bridge._accept_peer_completion(day, 9e12, '残りなし。', True))
         else:
             with mock.patch.object(bridge, '_next_unimported_machine', return_value=self.SLOTS_DONE):
-                bridge.next_unimported_machine(json.dumps({'store': store, 'auto': True}))
+                bridge.next_unimported_machine(json.dumps({'store': store, 'day': day, 'auto': True}))
         self.assertFalse(bridge.get_auto_capture()['enabled'])
         return bridge
 
@@ -364,6 +380,47 @@ class MeruhenSaoTests(unittest.TestCase):
         self.assertFalse(self.close(bridge))
         bridge._window.load_url.assert_called_once()
         self.assertFalse(bridge.get_auto_capture()['tables_only'])
+
+    def test_a_window_without_a_chosen_day_goes_on_too(self):
+        """2026-12-27：取り込み日が「指定なし」の単独の窓だと、名掛丁を表だけで取り終えてもSAOへ続かずに閉じた。"""
+        top = 'https://vegasmobile.pt.teramoba2.com/hl-117/standlist_pachi?kind_code=P&machine_name=eSAO%2BMJ6&target_date='
+        meruhen_sao.save_list(dict(list_payload('2026-12-21', self.ONE), store=sao.NAKAKECHO, source_url=top + '2026-12-21'), self.data)
+        for tables_only in (True, False):
+            bridge = self.finished_slots(sao.NAKAKECHO, tables_only=tables_only, unset_day=True)
+            self.assertIsNone(bridge.get_auto_capture()['target_day'])
+            self.assertFalse(self.close(bridge), tables_only)
+            bridge._follow.close()
+        self.assertTrue(self.close(self.finished_slots(tables_only=True, unset_day=True)), '幸町は、グラフが消えていなければ続けない')
+        meruhen_sao.note_graph_gone(self.data, 'saiwaichou', browser_import.recent_days()[1])
+        self.assertFalse(self.close(self.finished_slots(tables_only=True, unset_day=True)))
+
+    def test_every_way_the_slots_can_end(self):
+        """店・取り込み日の指定・表だけ（なし／利用者が選んだ／窓が自分で切り替えた）・グラフが消えた覚え書き・一括か単独かの
+        全部の組み合わせ。例を1つずつ足す試験では、2026-12-27 の「指定なし×表だけ」が抜けていた。"""
+        top = 'https://vegasmobile.pt.teramoba2.com/hl-117/standlist_pachi?kind_code=P&machine_name=eSAO%2BMJ6&target_date='
+        meruhen_sao.save_list(dict(list_payload('2026-12-21', self.ONE), store=sao.NAKAKECHO, source_url=top + '2026-12-21'), self.data)
+        day, note, seen = browser_import.recent_days()[1], self.data / meruhen_sao.GONE_NOTE, 0
+
+        def switched(bridge, enabled):
+            bridge._tables_only = bridge._tables_only_auto = enabled
+        for store, unset, tables, gone, bulk in itertools.product(
+                ('saiwaichou', sao.NAKAKECHO), (False, True), (None, 'user', 'auto'), (False, True), (False, True)):
+            if bulk and unset:
+                continue   # 一括の窓は、必ず日を決めて始まる
+            with self.subTest(store=store, unset=unset, tables=tables, gone=gone, bulk=bulk):
+                note.unlink(missing_ok=True)
+                if gone:
+                    meruhen_sao.note_graph_gone(self.data, store, day)
+                set_tables = switched if tables == 'auto' else browser_import._Bridge.set_tables_only
+                with mock.patch.object(browser_import._Bridge, 'set_tables_only', set_tables):
+                    bridge = self.finished_slots(store, tables_only=tables is not None, unset_day=unset, bulk=bulk)
+                goes_on = tables != 'user' or store == sao.NAKAKECHO or gone
+                self.assertEqual(self.close(bridge), not goes_on)
+                self.assertEqual(bridge._window.load_url.called, goes_on)
+                if bridge._follow:
+                    bridge._follow.close()
+                seen += 1
+        self.assertEqual(seen, 36)
 
     def test_saiwaicho_goes_on_after_a_tables_only_night_only_when_the_graphs_are_gone(self):
         """幸町：利用者が「表だけ」を選んだ夜は続けない。サイトからグラフが消えて表だけになった夜と、そのあとの表だけの夜は続ける。"""

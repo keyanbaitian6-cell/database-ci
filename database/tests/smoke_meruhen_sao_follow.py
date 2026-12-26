@@ -1,6 +1,6 @@
 """手で流す実WebView2の試験：スロットの完了後に続けてSAOを取り、窓が自分で閉じるまで（2026-12-25）。
 
-使い方（PCだけ。窓が1つ、1分ほど開く）：.venv/Scripts/python.exe tests/smoke_meruhen_sao_follow.py [--broken | --bulk | --no-graph]
+使い方（PCだけ。窓が1つ、1分ほど開く）：.venv/Scripts/python.exe tests/smoke_meruhen_sao_follow.py [--broken | --bulk | --no-graph | --tables]
 サイトの代わりに、このPCの中の模擬ページだけを使う。DB・設定・同期フォルダは使い捨てで、対象サイトには接続しない。
 本番の run_session・取り込みカード・保存の別プロセスをそのまま使い、替えるのはサイトの場所だけ。
 
@@ -10,6 +10,7 @@
 --one-bad では、1台だけ履歴の数が合わないとき、残りの台と日を全部取り、最後にその台を知らせる（--no-graph と一緒に使う）。
 --no-graph では、どの台のページにもグラフが無い夜（2026-12-26 のベガス名掛丁。模擬ページは幸町）：スロットは表だけに切り替わり、続けて
 SAOを当り履歴（「続きを見る」を押して全部）で保存し、推定グラフが書き出される。
+--tables では、グラフが消えたあとの夜に、利用者が単独の窓で取り込み日を選ばず「表だけ」で取ったとき（2026-12-27 の名掛丁）。
 --bulk では、一括取り込みの窓（BulkStart）として動かし、スロットの完了の知らせがSAOのあとも残ることも見る。
 """
 import json
@@ -65,7 +66,7 @@ def win_table(day, shown_first=None):
             f'e.target.style.display = "none"; document.getElementById("wins").insertAdjacentHTML("beforeend", {json.dumps("".join(rows[5:]))}); }};</script>')
 
 
-def child(folder, broken, bulk, no_graph=False, one_bad=False):
+def child(folder, broken, bulk, no_graph=False, one_bad=False, tables=False):
     import pachinko
     import sao
     from collector import HEADERS
@@ -78,6 +79,10 @@ def child(folder, broken, bulk, no_graph=False, one_bad=False):
     Store(db_path).close()
     days = sao.past_days(STORE)
     slot_day, empty_day = days[-1], days[1]
+    no_graph = no_graph or tables
+    if tables:
+        import meruhen_sao
+        meruhen_sao.note_graph_gone(data, STORE, slot_day)
     requests = []
 
     def content(url):
@@ -98,7 +103,8 @@ def child(folder, broken, bulk, no_graph=False, one_bad=False):
                 return '<pre>' + page_text(int(rack), day, hold=8580, **({'total': 2701} if bad else {})) + '</pre>' + win_table(day, shown_first=days[-2])
             text = page_text(int(rack), day)
             return SVG + '<pre>' + (text.replace('初当り\n888888\n2\n', '初当り\n888888\n') if broken else text) + '</pre>' + win_table(day)
-        return f'<table><tr><td><a href="/saiwaichou/standlist_slot/?kind_code=21&machine_name=Dummy">Dummy</a></td><td>1台</td></tr></table>'
+        shown = f'&target_date={slot_day}' if tables else ''   # 取り込み日が「指定なし」なら、ページのリンクから日を読む
+        return f'<table><tr><td><a href="/saiwaichou/standlist_slot/?kind_code=21&machine_name=Dummy{shown}">Dummy</a></td><td>1台</td></tr></table>'
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -130,7 +136,9 @@ def child(folder, broken, bulk, no_graph=False, one_bad=False):
         value = original(*args, **kwargs)
         value._script_path = str(Path(__file__).resolve())
         if not bulk:
-            value.set_auto_capture(True, .5, slot_day, 'top')
+            if tables:
+                value.set_tables_only(True)
+            value.set_auto_capture(True, .5, '' if tables else slot_day, 'top')
         return value
 
     bi._Bridge = bridge
@@ -183,7 +191,7 @@ if __name__ == '__main__':
         bi = localize(os.environ['DATABASE_TEST_BASE'])
         getattr(bi, '_confirm_' + sys.argv[1].split('-')[-1])(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
     elif len(sys.argv) > 2 and sys.argv[1] == '--child':
-        child(sys.argv[2], '--broken' in sys.argv, '--bulk' in sys.argv, '--no-graph' in sys.argv, '--one-bad' in sys.argv)
+        child(sys.argv[2], '--broken' in sys.argv, '--bulk' in sys.argv, '--no-graph' in sys.argv, '--one-bad' in sys.argv, '--tables' in sys.argv)
     else:
         with tempfile.TemporaryDirectory(prefix='tmp-sao-smoke-', dir=ROOT) as folder:
             subprocess.run([sys.executable, __file__, '--child', folder] + sys.argv[1:], cwd=ROOT, timeout=170, check=True)

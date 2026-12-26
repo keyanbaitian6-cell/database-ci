@@ -88,6 +88,25 @@ try {
   assert.equal(await page.evaluate(() => window.clicks), 1);
   assert.match(raw.page_text, /大当り[\s\S]*88888/);
 
+  // 名掛丁はもうグラフが出ないので待たない（2026-12-27 利用者）。続けて2回、同じ内容を読めたら進む。待つ間は、読めた回数を出す。
+  await open(279, sao(279), false, vegas);
+  assert.match((await probe()).error, /当り履歴を読んでいます/);
+  await page.waitForTimeout(200);
+  assert.match((await probe()).error, /当り履歴を11回分読めました。もう一度/);
+  await page.evaluate(() => { const p = Array.from(document.querySelectorAll('p')).find(p => p.textContent === '13500'); p.textContent = '14000'; });
+  assert.equal((await probe()).kind, undefined, '数字が変わった直後は、まだ保存しない');
+  const quick = await probe();
+  assert.equal(quick.kind, 'graph');
+  assert.match(JSON.parse(quick.raw).page_text, /14000/);
+
+  // 幸町は、グラフが遅れて出るかもしれないので今までどおり20秒待つ。履歴を読めたことと、残りの秒数を出す。
+  await open(306, sao(306), false, url);
+  await probe();
+  await page.waitForTimeout(200);
+  for (let i = 0; i < 3; i++) assert.match((await probe()).error, /当り履歴を11回分読めました。あと約\d+秒グラフを待ち/);
+  await later();
+  assert.equal((await probe()).kind, 'graph');
+
   // 表が別の日を出していたら、取り込む日のボタンを押してから読む。押しても読み込み直し・移動は起きない。
   await open(278, sao(278, {day: '2026/12/24'}).replace('<table>', `<a href="" class="btn change_date" data-date="2026-12-24">12/24</a>
     <a href="" class="btn change_date" data-date="2026-12-25" onclick="document.querySelector('.date').textContent = '2026/12/25  (1日前)'">12/25</a><table>`), false, vegas);

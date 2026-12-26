@@ -126,6 +126,20 @@ class SlotsTakenTests(unittest.TestCase):
             self.assertTrue(self.taken(morning))
             self.assertFalse(self.taken(NOW), '夜のうちは、窓の照合の印を待つ')
             self.assertFalse(self.taken(morning, windows_open=True))
+    def test_a_window_left_open_all_night_does_not_block_the_retake(self):
+        """2026-12-27：動いていない窓が朝まで残り、名掛丁の12/26を一晩中取り直さなかった。保存が60分止まっていれば待たない。"""
+        self.save(captured_at='2026-12-26T01:35:17+09:00')
+        meruhen_sao.note_graph_gone(self.data, SHOP, '2026-12-25')
+        at = lambda hour, minute=0: datetime(2026, 12, 26, hour, minute, tzinfo=sao.JST)
+        self.assertFalse(self.taken(at(2, 50), windows_open=True), '3時までは待つ')
+        self.assertTrue(self.taken(at(3, 1), windows_open=True))
+        self.save(captured_at='2026-12-26T06:20:00+09:00')
+        self.assertFalse(self.taken(at(6, 30), windows_open=True), 'まだ取り込んでいる')
+        self.assertTrue(self.taken(at(6, 30)), '窓が無ければ待たない')
+        self.assertTrue(self.taken(at(7, 20), windows_open=True))
+
+    def test_the_mark_is_enough_with_other_windows_open(self):
+        self.save()
         with mock.patch('sao_watch.capture_wait.complete_stores', return_value={SHOP}):
             self.assertTrue(self.taken(NOW, windows_open=True), '印があれば、ほかの窓が開いていてもよい')
 

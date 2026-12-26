@@ -44,12 +44,17 @@ try {
   }
   assert.equal(await page.evaluate(() => window.starts.length), 2);
 
+  // 「名掛丁のSAOを開く」（2026-12-27）：押した店の名前を渡す。
+  await page.evaluate(() => { window.pywebview.api.open_sao = async store => { throw new Error('押した店:' + store); }; });
+  await page.getByRole('button', {name: '名掛丁のSAOを開く', exact: true}).click();
+  await page.waitForFunction(() => document.getElementById('database-capture-status').textContent.includes('押した店:vegasnakakecho'));
+
   // 「幸町のSAOを開く」：断られたら理由を出してとどまり、通ればそのページへ移る。
   const sao = page.getByRole('button', {name: '幸町のSAOを開く', exact: true});
   await page.evaluate(() => { window.pywebview.api.open_sao = async () => { throw new Error('自動取り込みをOFFにしてください'); }; });
   await sao.click();
   await page.waitForFunction(() => document.getElementById('database-capture-status').textContent.includes('OFFにしてください'));
-  await page.evaluate(() => { window.pywebview.api.open_sao = async () => location.origin + '/saiwaichou/standlist_pachi?target_date=2026-12-21'; });
+  await page.evaluate(() => { window.pywebview.api.open_sao = async store => location.origin + '/' + store + '/standlist_pachi?target_date=2026-12-21'; });
   await sao.click();
   await page.waitForURL('**/standlist_pachi?target_date=2026-12-21');
   console.log('17・28機種目の開始、営業日の引き継ぎ、選択表示と運転中の操作制限を確認しました。');

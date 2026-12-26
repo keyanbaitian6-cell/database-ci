@@ -692,17 +692,20 @@ OVERLAY_JS = (
     "    btn.onclick = () => { location.href = STORE_URLS[shop]; };\n"
     "    switchBtn.append(btn);\n"
     "  }\n"
-    # 幸町のSAO（meruhen_sao.py）の、まだ取り込んでいない日の台一覧へ（2026-12-23 利用者「幸町のsaoを、開く。ボタンを追加して」）。
-    "  const saoBtn = document.createElement('button');\n"
-    "  saoBtn.type = 'button';\n"
-    "  saoBtn.textContent = '幸町のSAOを開く';\n"
-    "  saoBtn.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#3a4a63;"
+    # SAO（meruhen_sao.py）の、まだ取り込んでいない日の台一覧へ（2026-12-23 利用者「幸町のsaoを、開く。ボタンを追加して」、
+    # 名掛丁は 2026-12-27「ボタンにしてもらった方がいいかも」）。
+    f"  for (const [shop, name] of Object.entries({json.dumps(meruhen_sao.FOLLOW_STORES, ensure_ascii=False)})) {{\n"
+    "    const saoBtn = document.createElement('button');\n"
+    "    saoBtn.type = 'button';\n"
+    "    saoBtn.textContent = name + 'のSAOを開く';\n"
+    "    saoBtn.style.cssText = 'padding:6px 10px;border:none;border-radius:6px;background:#3a4a63;"
     "color:#fff;cursor:pointer;font-size:12px;width:100%';\n"
-    "  saoBtn.onclick = async () => {\n"
-    "    try { location.href = await window.pywebview.api.open_sao(); }\n"
-    "    catch (error) { status.textContent = String(error && error.message || error); }\n"
-    "  };\n"
-    "  switchBtn.append(saoBtn);\n"
+    "    saoBtn.onclick = async () => {\n"
+    "      try { location.href = await window.pywebview.api.open_sao(shop); }\n"
+    "      catch (error) { status.textContent = String(error && error.message || error); }\n"
+    "    };\n"
+    "    switchBtn.append(saoBtn);\n"
+    "  }\n"
     # A person presses this one button on each page.  It chooses only the
     # matching operation for that displayed page (table, graph, or moving
     # from the machine list to the next needed machine); it never captures
@@ -1068,7 +1071,7 @@ OVERLAY_JS = (
     "      }\n"
     "    } catch (e) { status.textContent = String(e); }\n"
     "  };\n"
-    + AUTO_CAPTURE_JS + "})();"
+    + AUTO_CAPTURE_JS.replace('NO_GRAPH_STORES_JS', json.dumps(sorted(meruhen_sao.NO_GRAPH_STORES))) + "})();"
 )
 
 # 内部ブラウザにYouTubeを表示しない（クリックの邪魔になるため）。Android版
@@ -2154,14 +2157,19 @@ class _Bridge:
             self._auto.loaded()
             return self.get_auto_capture()
 
-    def open_sao(self):
-        """幸町のSAOの台一覧のURL。日をまたいで全台のグラフまで進めるよう、取り込み日は「指定なし」、表だけの設定は外す。"""
+    def open_sao(self, store=sao.SAIWAICHOU):
+        """その店のSAOの台一覧のURL。日をまたいで全台まで進めるよう、取り込み日は「指定なし」、表だけの設定は外す。"""
+        if store not in meruhen_sao.FOLLOW_STORES:
+            raise ValueError('SAOを取り込む店ではありません。')
         if self._auto.state()['enabled'] or any(c.poll() is None for c in self._children):
             raise ValueError('自動取り込みをOFFにし、保存の完了後に押してください。')
+        url = meruhen_sao.open_url(Path(self._db_path).parent, store)
+        if url is None:
+            raise ValueError(f'{meruhen_sao.FOLLOW_STORES[store]}のSAOの台一覧の場所をまだ知りません。サイトで台一覧を開いて1回取り込んでください。')
         if self._tables_only:
             self.set_tables_only(False)
         self.set_target_day('')
-        return meruhen_sao.open_url(Path(self._db_path).parent)
+        return url
 
     def set_target_day(self, day=None, direction=None):
         """取り込み日・向きを決める。day: None＝変えない、''＝指定なし。ONの間は変えられない。"""
@@ -2742,9 +2750,10 @@ class _Bridge:
                                 if target_day and floor is not None and not self._tables_only else None)
                     # 完了の文より先に決める（見張りのスレッドは完了の文を見て窓を閉じる）。
                     # 利用者が選んだ表だけの取り込みのあとは続けない。サイトからグラフが消えて表だけにした夜は、
-                    # 当り履歴で取れるので続ける（2026-12-26）。
-                    self._slots_done = (request.get('store') if not self._tables_only or self._tables_only_auto
-                                        or target_day and meruhen_sao.without_graphs(self._layout_folder, request.get('store'), target_day)
+                    # 当り履歴で取れるので続ける（2026-12-26）。窓の取り込み日が「指定なし」なら、表示中の日で見る。
+                    store = request.get('store')
+                    self._slots_done = (store if not self._tables_only or self._tables_only_auto
+                                        or meruhen_sao.without_graphs(self._layout_folder, store, target_day or request.get('day'))
                                         else None)
                     self._complete_capture(f'{message}（自動取り込みを停止しました）', state['seconds'], coverage)
         return result

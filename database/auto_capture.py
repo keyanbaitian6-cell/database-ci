@@ -317,6 +317,14 @@ AUTO_CAPTURE_JS = r'''
       graphMissingSince = {url: location.href, since: Date.now()};
     return Date.now() - graphMissingSince.since >= GRAPH_NUMBERS_WAIT_MS;
   };
+  // もうグラフを出さない店のSAOは、グラフを待たない（2026-12-27 利用者）。数字の表示が間に合わないまま保存しないよう、
+  // 同じページで続けて2回、同じ内容（当り履歴の全部と数字）を読めたら保存する。
+  let hitsSeen = null;
+  const hitsSettled = (payload, raw) => {
+    const now = location.href + raw, same = hitsSeen === now;
+    hitsSeen = payload.hits ? now : null;
+    return same && NO_GRAPH_STORES_JS.includes(payload.store);
+  };
   // グラフはあるのにSAOの当り履歴がそろわないとき、待つのも同じ時間まで（過ぎたら履歴なしで保存する）。
   let hitsPendingSince = null;
   const hitsWaited = () => {
@@ -352,8 +360,15 @@ AUTO_CAPTURE_JS = r'''
     const payload = JSON.parse(raw);
     if (payload.graph_missing) {
       const moving = hitsMoving(payload);
-      if (graphMissingSettled() && !moving)
+      const settled = hitsSettled(payload, raw);
+      if ((graphMissingSettled() || settled) && !moving)
         return payload.hits ? {kind, raw, url: location.href} : {kind: 'graph_missing', url: location.href, ...id, displayed_day: payload.displayed_day};
+      if (payload.hits && NO_GRAPH_STORES_JS.includes(payload.store))
+        return {error: `当り履歴を${payload.hits.rows.length}回分読めました。もう一度同じ内容か確かめて保存します。`};
+      const left = Math.max(1, Math.ceil((GRAPH_NUMBERS_WAIT_MS - (Date.now() - graphMissingSince.since)) / 1000));
+      // 履歴を読めているのに書かないと、読みに行っていないように見えた（2026-12-27 利用者）。
+      if (payload.hits) return {error: `サイトにグラフがありません。当り履歴を${payload.hits.rows.length}回分読めました。あと約${left}秒グラフを待ち、出なければ履歴から保存します。`};
+      if (payload.hits_pending) return {error: 'サイトにグラフがありません。当り履歴を読んでいます。'};
       return {error: 'サイトにグラフがありません。出るかどうか少し待っています。'};
     }
     graphMissingSince = null;
