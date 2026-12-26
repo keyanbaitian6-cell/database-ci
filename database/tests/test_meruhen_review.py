@@ -614,7 +614,7 @@ class AuthHoldAppTests(unittest.TestCase):
         launcher = mock.Mock()
         launcher.recover.return_value = []
         launcher.rows.side_effect = lambda: list(rows)
-        bulk = types.SimpleNamespace(has_unexported_saves=mock.Mock(return_value=unexported))
+        bulk = types.SimpleNamespace(has_unexported_saves=mock.Mock(return_value=unexported), bi=bi)
         env = dict(bulk_timer=[None], bulk_labels=[], bulk_shown={}, bulk_rows=mock.Mock(), ttk=mock.Mock(),
                    root=mock.Mock(), logbox=mock.Mock(), error_log=mock.Mock(), DATA_DIR=Path('unused'),
                    sqlite3=sqlite3, bulk_launcher=launcher, watch_bulk_window=mock.Mock(), daily_closing=[False],
@@ -655,6 +655,22 @@ class AuthHoldAppTests(unittest.TestCase):
         [line] = self.written(env)
         self.assertIn('前回の書き出しのあとに保存した分は無いため、書き出しはしません', line)
         env['meruhen_bulk'].has_unexported_saves.assert_called_once_with(Path('unused'), Path('unused') / 'database.sqlite3')
+
+    def test_a_window_that_gave_up_resuming_is_told_like_one_waiting_for_a_person(self):
+        """2026-12-27：自動の再開を3回でやめて止まった窓も、朝まで書き出しを待たせない。再開を待っている窓・利用者が止めた窓は数えない。"""
+        gave_up = self.window('w1', '名掛丁・上', 'stopped')
+        gave_up.auth_entered = lambda _: 0.0
+        rows = [gave_up, self.window('w2', '幸町・上', 'stopped')]
+        env, clock = self.namespace(rows)
+        for clock[0] in (0, 300, 900):
+            env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_not_called()
+        rows[1] = self.window('w3', '長町南・上', 'auth')
+        for clock[0] in (1000, 1300, 1600):
+            env['refresh_bulk_rows']()
+        env['schedule_outputs'].assert_called_once_with(reason='人間認証待ち', backup=True)
+        [line] = self.written(env)
+        self.assertTrue(line.startswith('名掛丁・上、長町南・上が人間認証待ちか停止のまま5分たちました。保存済みの分を先に'), line)
 
     def test_a_running_window_or_closing_app_does_not_export_early(self):
         rows = [self.window('w1', '長町南・上', 'running'), self.window('w2', '幸町・上', 'auth')]

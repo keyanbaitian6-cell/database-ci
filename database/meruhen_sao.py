@@ -184,6 +184,10 @@ class Follow:
             error_log.note(self.data_dir, 'sao.follow', f'{FOLLOW_STORES[self.store]}：SAOの台一覧のURLがまだ無いため、続けて取れません')
         return url
 
+    def touch(self):
+        """止まったページを自動で読み込み直した。進まないまま終える時間は、ここから数え直す。"""
+        self._moved_at = self._clock()
+
     def expired(self):
         return self._clock() - self._moved_at >= FOLLOW_IDLE_SECONDS
 

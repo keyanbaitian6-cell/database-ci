@@ -90,6 +90,11 @@ class AutoCapture:
             self._message = '保存処理中・完了待ち'
             return True
 
+    def forget(self):
+        """止まったページを読み込み直すとき、同じ内容ももう一度保存できるようにする（ON/OFFは変えない）。"""
+        with self._lock:
+            self._seen.clear()
+
     def run_current(self, generation, action):
         """Serialize a delayed navigation with OFF, without marking a save."""
         with self._lock:

@@ -27,6 +27,15 @@ class FakeConnection:
 
 
 class FakeBridge:
+    """自動の再開を使い切ったあとの窓（人を待つ）。再開する間の動きは test_meruhen_resume.py。"""
+    _gave_up = None
+
+    def _stopped(self, reason):
+        return None
+
+    def _told(self, text):
+        return text
+
     def __init__(self):
         self._completed = None
         self._connection = FakeConnection()

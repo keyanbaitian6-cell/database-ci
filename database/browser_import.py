@@ -38,6 +38,7 @@ from site777_browser import DiagnosticLog
 
 from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_START_NO_MAX_HOLD, HOST, dynamic_kind_store, forget_kind_code, learn_kind_code,
                        parse_table, store_from_url_parts, store_host, store_kind_code, store_url_path)
+import meruhen_resume
 import meruhen_sao
 import pachinko
 import sao
@@ -1454,6 +1455,17 @@ def page_kind(url, store):
     return 'store_page'
 
 
+COOKIE_REASON = 'Cookieの案内の画面です。'
+
+
+def cookie_page(url):
+    """サイトのCookieの案内の画面か。押すところが無く、店の入口から開き直すと進む（12/7〜27 に18回。開き直した窓は全部続いた）。
+    対象外のページのうち、この画面だけは自動の再開（meruhen_resume.py）の対象にする。"""
+    parsed = urlparse(url or '')
+    return (parsed.path.rstrip('/').endswith('/cookies_permission')
+            and parsed.hostname in {store_host(store) for store in BROWSER_URLS})
+
+
 def check_page_message(url):
     """サイトの確認の画面で、利用者にしてもらうこと。決まった文の無い画面は None（2026-12-24 利用者の了解）。
     規約の画面は「機種一覧へ進めませんでした」としか出ず（12/7〜24 に21回）、何を押せばよいか分からなかった。Cookieの案内は、
@@ -1463,7 +1475,7 @@ def check_page_message(url):
         return ('利用規約の画面です。窓を選んで「同意する」を押し、右下に出る「私はロボットではありません」を済ませてください'
                 '（機種一覧が出たら続けます）。')
     if path.endswith('/cookies_permission'):
-        return 'Cookieの案内の画面です。このまま進まないときは、この窓を閉じて、もう一度開いてください。'
+        return COOKIE_REASON + 'このまま進まないときは、この窓を閉じて、もう一度開いてください。'
     return None
 
 
@@ -1539,6 +1551,9 @@ class BulkStart:
         self._written_at = None
         self._closed_at = None
         self._sao = False   # スロットは完了し、続けてSAOを取っている
+        self.person = False   # いまのページは、人が確認を済ませるのを待っている（自動では読み込み直さない）
+        self.gave_up = False  # 自動の再開をやめて止まっている（人を待つので、認証待ちと同じように知らせる）
+        self._calling = False
         self._write_lock = threading.Lock()
 
     @property
@@ -1549,9 +1564,12 @@ class BulkStart:
         """where：認証待ちに入ったページのURL（記録に場所だけ残す）。"""
         previous, previous_message = self.state, self.last_message
         self.state = state
-        if self.flash is not None and (state == 'auth') != (previous == 'auth'):
+        calling = state == 'auth' or (state == 'stopped' and self.gave_up)
+        if calling != self._calling:
+            self._calling = calling
             try:
-                self.flash(state == 'auth')
+                if self.flash is not None:
+                    self.flash(calling)
             except Exception as error:  # noqa: BLE001 - 点滅は知らせだけ。失敗しても取り込みは続ける
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.flash', error)
         if self.note is not None and (state != previous or (state == 'auth' and message != previous_message)):
@@ -1575,7 +1593,8 @@ class BulkStart:
                     json.dump({'state': state, 'label': BULK_STATE_LABELS[state], 'message': message,
                                'store': self.store, 'direction': self.direction, 'day': self.day, 'pid': os.getpid(),
                                'at': at, 'checked_cutoff': checked_cutoff, 'checked_list': checked_list,
-                               'diagnostics': 1, 'closed_at': self._closed_at, 'sao': self._sao}, out, ensure_ascii=False)
+                               'diagnostics': 1, 'closed_at': self._closed_at, 'sao': self._sao,
+                               'gave_up': self.gave_up}, out, ensure_ascii=False)
             except OSError as error:
                 error_log.record(self.status_path.parent.parent, 'meruhen.bulk.status', error)
                 return False
@@ -1616,8 +1635,25 @@ class BulkStart:
 
     def _wait_for_auth(self, message, url=None):
         self._may_open_list = False
+        self.person = True
         self.report('auth', message, where=url)
         return False
+
+    def _wait_for_resume(self, bridge, reason, message, url):
+        """人が押すものの無い止まり方（2026-12-27）。1分後に入口から開き直すのを待ち、使い切ったら今までどおり人を待つ。
+        reason は止まった理由、message は人への案内。"""
+        plan = bridge._stopped(reason)
+        if plan is None:
+            return self._wait_for_auth(message, url)
+        self._may_open_list = False
+        self.report('stopped', plan, where=url)
+        return False
+
+    def reopened(self, entrance, message):
+        """止まったページを読み込み直した（_Bridge._resume_now）。入口からやり直すときは、機種一覧をもう一度開いてよい。"""
+        if entrance:
+            self._may_open_list, self._list_navigation = True, None
+        self.report('running' if self.started else 'preparing', message)
 
     def _waiting_for_check(self, window):
         """いまのページの待ちの理由（無ければ None）。取り込みカードの判定の部品がまだ入っていないページ
@@ -1638,10 +1674,10 @@ class BulkStart:
         取り込み中・停止中は、保存の知らせ・移動の予定・次の取り込みの時刻があればすぐ確かめる。"""
         if self._checked_at is None or self.state not in ('running', 'auth', 'stopped'):
             return False
-        if bridge._completed or bridge._connection.failure:
+        if bridge._completed or (bridge._connection.failure and self.state != 'stopped'):
             return False
         if self.state != 'auth' and (bridge._pending_advance is not None or bridge._signal_path.exists()
-                                     or bridge._auto.is_due()):
+                                     or (self.state == 'running' and bridge._auto.is_due())):
             return False
         return self._clock() - self._checked_at < self.IDLE_CHECK_SECONDS
 
@@ -1677,21 +1713,27 @@ class BulkStart:
                         continue
                     cutoff = min(cutoff, first[1])
                     message += ' 2窓で台情報がない機種を確認しました。'
-                if bridge._accept_peer_completion(self.day, cutoff, message, self.started):
+                if bridge._accept_peer_completion(self.day, cutoff, message, self.started and not self.gave_up):
                     return True
         return False
 
     def step(self, bridge, window):
         """自動取り込みの処理を進めてよいページであれば True。"""
         self._checked_at = self._clock()
+        self.person, self.gave_up = False, bridge._gave_up is not None
         if bridge._completed:
             return bridge._pending_advance is not None or bridge._signal_path.exists()
+        if self.gave_up:
+            if self._finish_from_peer(bridge):
+                return False  # 自動の再開をやめた窓も、同じ店のほかの窓が全部そろえたら閉じる
+            if self.state == 'preparing':
+                self.report('stopped', bridge._gave_up)  # 始める前にあきらめた。親画面が「準備中」のまま待ち続けないように
         if bridge._connection.failure:
-            self.report('stopped', bridge._connection.failure['message'])
+            self.report('stopped', bridge._gave_up or bridge._told(bridge._connection.failure['message']))
             return False
         state = bridge.get_auto_capture()
         if self.started and not state['enabled']:
-            self.report('stopped', '自動取り込みが止まりました。')
+            self.report('stopped', bridge._gave_up or '自動取り込みが止まりました。')
             # 対象ページで手動保存を行ったときは、停止中も保存通知を受け取る。
             return (bridge._overlay_ready.is_set()
                     and page_kind(window.get_current_url(), self.store) in ('list', 'capture')
@@ -1704,7 +1746,7 @@ class BulkStart:
         # 2026-12-06）。次にページを開いたら（移動が始まったら）消える。
         failure = getattr(bridge, '_browser_failure', None)
         if failure is not None:
-            self.report('stopped', failure)
+            self.report('stopped', bridge._told(failure))
             return False
 
         url = window.get_current_url()
@@ -1712,10 +1754,15 @@ class BulkStart:
             return False  # 起動時の空白ページは入口の移動枠を消費しない
         kind = page_kind(url, self.store)
         if kind == 'outside':
+            if cookie_page(url):
+                return self._wait_for_resume(bridge, COOKIE_REASON, check_page_message(url), url)
             return self._wait_for_auth(check_page_message(url) or f'認証・確認の画面です［{page_place(url)}］。'
                                        '窓を選んで済ませてください（済んだら続けます）。', url)
         if not bridge._overlay_ready.is_set():
-            if self.state == 'running' and state['message'] == '保存処理中・完了待ち' and not any(
+            plan = bridge._told(None)
+            if plan is not None:
+                self.report('running' if self.started else 'preparing', plan)
+            elif self.state == 'running' and state['message'] == '保存処理中・完了待ち' and not any(
                     child.poll() is None for child in bridge._children):
                 self.report('running', '保存処理は終了しました。画面の読み込み・操作準備を待っています。')
             return False  # 認証後や自動移動後の読み込み中も、直前の表示を保つ
@@ -1736,15 +1783,19 @@ class BulkStart:
                     if list_page is not None:
                         window.load_url(list_page)
                     elif window.evaluate_js('!!(window.__databaseOpenKind && window.__databaseOpenKind())') is not True:
-                        return self._wait_for_auth('店のトップに「1000円46枚スロット」が見つかりません。'
-                                                   'この店の1000円46枚スロットの機種一覧を開いてください。', url)
+                        missing = '店のトップに「1000円46枚スロット」が見つかりません。'
+                        return self._wait_for_resume(
+                            bridge, missing, missing + 'この店の1000円46枚スロットの機種一覧を開いてください。', url)
                 return False
             if self._list_navigation is not None:
                 document, deadline = self._list_navigation
                 if document == bridge._documents and monotonic() < deadline:
                     return False  # 移動直後に元の文書がまだ見えている
-            return self._wait_for_auth('機種一覧へ進めませんでした。必要な確認を済ませ、この店の機種一覧を開いてください。',
-                                       url)
+            missed = '機種一覧へ進めませんでした。'
+            advice = missed + '必要な確認を済ませ、この店の機種一覧を開いてください。'
+            if kind == 'other_store':
+                return self._wait_for_auth(advice, url)  # 利用者が別の店を開いた。自動では戻さない
+            return self._wait_for_resume(bridge, missed, advice, url)
 
         self._may_open_list = False
         self._list_navigation = None
@@ -1756,7 +1807,7 @@ class BulkStart:
             if not isinstance(probe, dict) or probe.get('kind') not in expected:
                 if kind == 'list' and dynamic_kind_store(self.store) and self._empty_kind_list(window):
                     return self._reopen_kind(window, url)
-                if self.state != 'auth':
+                if self.state != 'auth' and not self.gave_up:
                     self.report('preparing', '取り込み対象のページの表示待ち')
                 return False
         elif kind == 'list' and dynamic_kind_store(self.store) and self._empty_kind_list(window):
@@ -1927,7 +1978,7 @@ def _advance_signal_path():
                 str(Path(tempfile.gettempdir()) / 'database-browser-advance-signal.json'))
 
 
-def _write_advance_signal(message, next_url=None, rack_scope=None, rack_scope_identity=None, finished=False):
+def _write_advance_signal(message, next_url=None, rack_scope=None, rack_scope_identity=None, finished=False, failed=False):
     """Hand a status message (and optionally a URL to move on to) from the
     confirmation subprocess back to the main browser process -- the two are
     separate OS processes, so a small well-known file is the handoff, the
@@ -1936,6 +1987,8 @@ def _write_advance_signal(message, next_url=None, rack_scope=None, rack_scope_id
     payload = dict(message=message, next_url=next_url)
     if finished:
         payload['finished'] = True   # 取り込む日がもう無い（SAO）。自動取り込みを止めて窓を閉じる
+    if failed:
+        payload['failed'] = True     # 保存できなかった。窓が1分後に同じページから再開する（meruhen_resume.py）
     if rack_scope is not None:
         payload['rack_scope'] = _clean_rack_scope(rack_scope)
         if isinstance(rack_scope_identity, dict):
@@ -2109,6 +2162,17 @@ class _Bridge:
         self._overlay_ready = threading.Event()
         # WebView2 の部品が落ちてページが使えなくなったときの文（None＝無事）。次の移動の開始で消す（2026-12-06）。
         self._browser_failure = None
+        # 止まったときの自動の再開（meruhen_resume.py、2026-12-27 利用者「1分後に再開、3回までにして」）。
+        self._resume = meruhen_resume.Resume()
+        self._starting = False      # 一括・SAOだけの窓が、自動取り込みを始める前か（始める前に止まっても再開する）
+        self._gave_up = None        # 自動の再開をやめた理由の文
+        self._gave_up_on = None     # そのもとになった、ページを開けなかった失敗（_connection.failure）
+        self._refused = None        # いまのページのデータの通信を、サイトが断った番号（429）
+        self._browser_gone = False  # ブラウザごと落ちた（読み込み直せない）
+        self._left_at = None        # 対象外のページから入口へ戻した時刻
+        self._slot_day = None       # いま取り込んでいるスロットの営業日（機種一覧から残りを探し直すとき）
+        self._advance_page = None   # 保存に出したページ
+        self._on_reopen = None      # 一括の窓の段取り（BulkStart.reopened）
         self._auto_display = None
         self._manual_continuation = True
         # 台帳への書き込みに失敗しても、自分の窓は先へ進める。
@@ -2137,7 +2201,11 @@ class _Bridge:
                                   'overlay': dict(DEFAULT_BROWSER_LAYOUT['overlay'])}
 
     def get_auto_capture(self):
-        return dict(self._auto.state(), manual_continuation=self._manual_continuation,
+        state = self._auto.state()
+        plan = self._resume.plan() if self._wanted() else ''
+        if plan:   # 止まっている。理由と、自動で再開する予定を出す
+            state['message'] = f'{self._resume.reason or state["message"]}　{plan}'
+        return dict(state, manual_continuation=self._manual_continuation,
                     target_day=self._target_day, direction=self._direction, days=recent_days(),
                     tables_only=self._tables_only)
 
@@ -2204,12 +2272,23 @@ class _Bridge:
                 self._saved_advances.clear()
                 self._graphless.clear()
                 self._graphless_run.clear()
+                self._gave_up, self._gave_up_on, self._slot_day, self._starting = None, None, None, False
+                self._resume.begin()
+            elif not enabled and self._auto.state()['enabled']:
+                if self._gave_up is None and self._resume.plan():
+                    self._note('auto_resume_cancelled', message=self.get_auto_capture()['message'][:160])
+                self._resume.begin()
             self._auto.configure(enabled, seconds)
             self._auto_session += 1
             self._manual_continuation = False
             return self.get_auto_capture()
 
     def retry_page(self):
+        if self._connection.failure and self._wanted():
+            # 自動の再開を待っている間の「もう一度開く」。ONのまま、いま開き直す（3回の回数には数えない）。
+            if not self._resume_now(self._resume_target(), automatic=False):
+                raise ValueError('確認・保存中です。完了してから再読み込みしてください。')
+            return True
         # Review children can still save a previously accepted capture.
         with self._auto._lock, self._submit_lock:
             if self._retrying or any(child.poll() is None for child in self._children):
@@ -2236,20 +2315,46 @@ class _Bridge:
         return self._auto.run_current(revision, lambda: self._window.evaluate_js(
             'window.__databaseFinishMachine && window.__databaseFinishMachine()'))
 
+    def _take_signal(self):
+        """保存の処理からの知らせがあれば受け取る。まだ読めなければ False（次の回にもう一度読む）。"""
+        if not self._signal_path.exists():
+            return True
+        try:
+            payload = json.loads(self._signal_path.read_text(encoding='utf-8'))
+            self._signal_path.unlink()
+        except (OSError, ValueError):
+            return False
+        automatic = self._advance_generation is not None and self._advance_session == self._auto_session
+        failed = payload.pop('failed', None) is True
+        if failed and automatic and not (self.following() and meruhen_sao.page_rack(self._advance_url)[1] is not None):
+            # 保存できなかった。1分後に同じページから再開する（続けて取っているSAOの台は、今までどおり飛ばして残りを先に取る）。
+            self._stopped(payload.get('message') or '保存できませんでした。')
+            return True
+        if self.following():
+            payload = self._follow.saved(payload, self._advance_url)
+        if automatic and not failed:
+            recovered = self._resume.saved(self._advance_page)
+            if recovered:
+                self._note('auto_recovered', count=recovered)
+            if not payload.get('next_url') and payload.get('finished') is not True and self._slot_day is None:
+                self._resume.rest()    # 4円パチンコの台一覧など。次のページは利用者が選ぶ
+        self._pending_advance = (payload, self._advance_generation, self._advance_session, self._advance_url)
+        return True
+
+    def _go(self, generation, url):
+        """取り込んだページから次のページへ移る。移れたら、止まったときに開き直すページとして覚える。"""
+        moved = self._auto.run_current(generation, lambda: self._window.evaluate_js(
+            'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+        if moved:
+            self._resume.moving(url)
+        return moved
+
     def _poll_advance(self):
         """Consume this browser's save result; defer movement behind a challenge."""
-        if self._connection.failure:
+        if self._connection.failure or self._browser_failure is not None:
             return False
-        if self._signal_path.exists():
-            try:
-                payload = json.loads(self._signal_path.read_text(encoding='utf-8'))
-                self._signal_path.unlink()
-            except (OSError, ValueError):
-                return True
-            if self.following():
-                payload = self._follow.saved(payload, self._advance_url)
-            self._pending_advance = (payload, self._advance_generation,
-                                     self._advance_session, self._advance_url)
+        if not self._take_signal():
+            return True
         if self._pending_advance is None:
             return False
         payload, generation, session, source_url = self._pending_advance
@@ -2314,9 +2419,7 @@ class _Bridge:
                     text in waiting.get('error', '') for text in ('確認画面', '読み込み')):
                 return False
         else:
-            moved = self._auto.run_current(state['revision'], lambda: self._window.evaluate_js(
-                'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
-            if moved:
+            if self._go(state['revision'], url):
                 return True
         self._auto.pause('ON・確認画面の終了後に次へ進みます', state['revision'])
         self._render_auto()
@@ -2351,48 +2454,277 @@ class _Bridge:
         self.set_target_day('')
         self.set_auto_capture(True, self._auto.state()['seconds'])
         self._auto.pause('ON・続けてSAOの台一覧を開いています')
+        self._resume.moving(follow.url)
         self._window.load_url(follow.url)
         return True
 
     def check_follow(self):
-        """続けて取っているSAOが止まったままになっていないか。進まなければ理由を残して終わる（窓は close_when_finished が閉じる）。"""
+        """続けて取っているSAOが止まったままになっていないか。進まなければ理由を残して終わる（窓は close_when_finished が閉じる）。
+        通信エラーなどは、先に自動で再開する（_check_resume）。ここへ来るのは、確認の画面のように読み込み直さない止まり方。"""
         if not self.following() or self._completed:
             return
-        if self._connection.failure:
-            reason = self._connection.failure['message']
-        elif not self._auto.state()['enabled']:
+        if not self._auto.state()['enabled']:
             # 利用者がOFFにした。手動で使えるよう窓は残し、ほかの窓が続きを取れるようにする。
             self._follow.stopped = True
             self._follow.close()
-            return
-        elif self._browser_failure is not None:
-            reason = self._browser_failure
         elif self._follow.expired() and not any(child.poll() is None for child in self._children):
-            reason = f'{meruhen_sao.FOLLOW_IDLE_SECONDS // 60}分間進みませんでした。{self._auto.state()["message"]}'
-        else:
-            return
-        self._end_follow(self._follow.failed(reason))
+            self._end_follow(self._follow.failed(
+                f'{meruhen_sao.FOLLOW_IDLE_SECONDS // 60}分間進みませんでした。{self._auto.state()["message"]}'))
 
     def _end_follow(self, message):
         self._pending_advance = None
         self._signal_path.unlink(missing_ok=True)
         self._complete_capture(self._follow.result(message), self._auto.state()['seconds'])
 
+    # ---- 止まったときの自動の再開（2026-12-27 利用者「1分後に再開、3回までにして」。時刻と回数は meruhen_resume.py）
+
+    def _wanted(self):
+        """自動で取り込んでいる窓か（一括・SAOだけの窓は、始める前も含む。自動の再開をやめたあとは含まない）。"""
+        return self._gave_up is None and (self._starting or self._auto.state()['enabled'])
+
+    def _current_url(self):
+        """表示中のページ。読み込みが終わっていなければ、開いている途中のページ（get_current_url は読み込みの終わりを最長20秒待つ）。"""
+        events = getattr(self._window, 'events', None)
+        if events is not None and not events.loaded.is_set():
+            return self._connection.url or ''
+        try:
+            return self._window.get_current_url() or ''
+        except Exception:  # noqa: BLE001 - 読めないページは、場所が分からないものとして扱う
+            return ''
+
+    def _stopped(self, reason):
+        """はっきり止まった。1分後に自動で再開するなら、画面に出す文（理由と予定）を返す。再開しない・使い切ったときは None。"""
+        if not self._wanted():
+            return None
+        if self._resume.spent():
+            self._give_up(reason)
+            return None
+        if self._resume.failed(reason):
+            self._note('auto_stop', reason=reason[:160], count=self._resume.count, place=page_place(self._resume.target))
+        return self.get_auto_capture()['message']
+
+    def _told(self, text):
+        """止まった窓の文。自動で再開するなら、理由と予定にする。"""
+        return self.get_auto_capture()['message'] if self._wanted() and self._resume.plan() else text
+
+    def _connection_failed(self):
+        """ページを開けなかった（通信エラー・HTTP 400以上）。画面に出す文を返す。SAOの続きを終えたとき（窓が閉じる）は None。"""
+        failure = self._connection.failure
+        if failure is None:
+            return None
+        if failure is self._gave_up_on:
+            return None if self._completed else self._gave_up   # 見張りが、同じ失敗でもうやめている
+        if not self._wanted():
+            self.set_auto_capture(False, self._auto.state()['seconds'])
+            self._auto.pause(failure['message'])
+            return failure['message']
+        if failure['code'] in meruhen_resume.REFUSED:
+            self._give_up(failure['reason'], refused=True)   # 断られたら、時間を置く。読み込み直さない
+        else:
+            text = self._stopped(failure['reason'])
+            if text is not None:
+                return text
+        return None if self._completed else self._gave_up
+
+    def _give_up(self, reason, refused=False):
+        """自動の再開をやめる。SAOの続きなら取り切れなかったと知らせて窓を閉じ、それ以外は自動取り込みを止めて窓を残す。"""
+        count, following = self._resume.count, self.following()
+        text = reason.rstrip('。') + '。'
+        if self._resume.spent():
+            text += f'{meruhen_resume.RESUME_LIMIT}回読み込み直しても進みませんでした。'
+        if not following:
+            text += '自動取り込みを止めました。' + (
+                '時間を置いてから、もう一度始めてください。' if refused else 'この窓を閉じて開き直すか、ページを確かめてから、もう一度始めてください。')
+        with self._auto._lock:
+            if self._gave_up is not None:
+                return                 # 見張りと通信エラーの知らせが同時に来た
+            self._gave_up, self._gave_up_on = text, self._connection.failure
+        self._note('auto_gave_up', reason=reason[:160], count=count, place=page_place(self._current_url()))
+        if following:
+            self._end_follow(self._follow.failed(text))
+            return
+        error_log.note(self._layout_folder, 'meruhen.auto.gave_up', text)
+        self._starting = False
+        self.set_auto_capture(False, self._auto.state()['seconds'])
+        self._auto.pause(text)
+        self._show_plan()
+
+    def _show_plan(self):
+        if self._overlay_ready.is_set() and self._browser_failure is None:
+            self._render_auto()
+
+    def _outside_page(self, url):
+        """対象外のページが出た単独の窓（と、続けてSAOを取っている窓）が、すぐ戻る入口。None なら動かさない。
+
+        Cookieの案内は、取り込んでいた店の入口へ戻し、1分後に元のページから再開する。ログインなど、ほかの対象外のページは
+        今までどおり（単独の窓だけ入口へ戻す）で、元のページへは戻らない。自動取り込みの間は、入口も同じ画面なら続けて開き直さない。"""
+        entrance, wanted = self._start_url, self._wanted()
+        if wanted and cookie_page(url):
+            parsed = urlparse(self._resume.target or self._start_url)
+            entrance = BROWSER_URLS.get(store_from_url_parts(parsed.hostname, parsed.path), entrance)
+            self._stopped(COOKIE_REASON)
+            if self._completed:
+                return None
+        else:
+            self._resume.begin()
+            if self._bulk:
+                return None
+            if not wanted:
+                return entrance
+        now = monotonic()
+        if self._left_at is not None and now - self._left_at < meruhen_resume.RESUME_DELAY:
+            return None
+        self._left_at = now
+        return entrance
+
+    def _needs_person(self):
+        """人が済ませる画面か（人間認証・規約・ログインなどの対象外のページ・別の店）。自動では読み込み直さない。"""
+        if self._connection.showing_error or self._browser_failure is not None:
+            return False
+        url = self._current_url()
+        if not url or url == 'about:blank' or url.startswith('data:') or cookie_page(url):
+            return False
+        if not is_allowed_url(url) or check_page_message(url):
+            return True
+        if self._connection.failure is None:
+            parsed = urlparse(self._resume.target or self._start_url)
+            store = store_from_url_parts(parsed.hostname, parsed.path)
+            if store is not None and page_kind(url, store) == 'other_store':
+                return True
+        if not self._overlay_ready.is_set():
+            return False
+        try:
+            waiting = self._window.evaluate_js('window.__databaseAutoWaitReason && window.__databaseAutoWaitReason()')
+        except Exception:  # noqa: BLE001 - 固まったページ。読み込み直してよい
+            return False
+        return isinstance(waiting, dict) and '確認画面' in str(waiting.get('error'))
+
+    def _resume_target(self):
+        """止まった窓を、どのページから再開するか。None なら再開しない（取り込むページにまだ着いていない単独の窓）。"""
+        url = self._pending_advance[0].get('next_url') if self._pending_advance is not None else None
+        if isinstance(url, str) and is_allowed_url(url):
+            return url                 # 保存は済んでいる。次に開くはずだったページから
+        if self._starting or (self._on_reopen is not None and not self.following() and cookie_page(self._current_url())):
+            return self._start_url     # 窓を開き直したときと同じ、入口から
+        url = self._resume.target
+        if self._connection.failure:
+            url = retry_target(self._window, self._connection, url or self._start_url)
+        elif url is None:
+            # 読めないまま止まっているページで、利用者がONにした。スロットの機種一覧・表・台のページなら、そこを開き直す。
+            current = self._current_url()
+            parsed = urlparse(current)
+            if page_kind(current, store_from_url_parts(parsed.hostname, parsed.path)) in ('list', 'capture'):
+                url = current
+        if url and self._resume.count and self._slot_day and not self.following():
+            # 同じページを開き直しても進まなかった。機種一覧から、残りを探し直す。
+            parsed = urlparse(url)
+            store = store_from_url_parts(parsed.hostname, parsed.path)
+            if store is not None:
+                return machine_list_url(store, self._slot_day)
+        return url
+
+    def _check_resume(self):
+        """止まったまま1分たった窓を、1回だけ読み込み直す（見張りの周回ごと）。
+
+        取り込んだ分は取り直さない：取り込みを始めた時刻・保存済みの「次へ」・日・向きは変えず、止まったページ（2回目からは
+        機種一覧）から続ける。停止ボタンを押したあと・保存中・人が済ませる画面・断られたとき（403・429）は、読み込み直さない。"""
+        if self._completed or not self._wanted():
+            return
+        resume = self._resume
+        if any(child.poll() is None for child in self._children):
+            if resume.reason is None:
+                resume.alive()         # 保存の処理は、本体DBが空くのを最長5分待つ
+            return
+        if resume.reason is None:
+            if self._connection.failure:
+                self._connection_failed()
+            elif self._browser_failure is not None:
+                (self._give_up if self._browser_gone else self._stopped)(self._browser_failure.partition('この窓を閉じてから')[0])
+        if self._completed or not self._wanted():
+            return                     # 断られた・使い切った
+        due = resume.due()
+        if due and (not self._take_signal() or not resume.due()):
+            return                     # 保存の知らせが届いていた。次の回に続ける
+        if due or resume.unexplained():
+            if self._resume_target() is None or self._needs_person():
+                resume.alive()
+                return
+            if self._refused is not None:
+                self._give_up(f'サイトがデータの読み込みを断りました（HTTP {self._refused}）。', refused=True)
+                return
+            if resume.reason is None and not (self._overlay_ready.is_set() and self._auto.state()['enabled']):
+                self._auto.pause('ページの読み込みが終わりません。')   # 前のページの「保存処理中」のままになっている
+            resume.announce()
+        if not due:
+            if resume.plan():
+                self._show_plan()
+        elif resume.spent():
+            self._give_up(resume.reason or self._auto.state()['message'])
+        else:
+            self._resume_now(self._resume_target())
+
+    def _resume_now(self, target, automatic=True):
+        """止まったページを読み込み直して続ける。保存中・停止したあとなら、何もせず False。"""
+        reason = self._resume.reason or self._auto.state()['message']
+        with self._auto._lock, self._submit_lock:
+            if (self._retrying or self._completed or not self._wanted()
+                    or any(child.poll() is None for child in self._children)):
+                return False
+            self._resume.reopened(target, automatic)
+            self._auto.forget()
+            self._pending_advance = None
+            self._advance_generation = None
+            self._signal_path.unlink(missing_ok=True)
+            self._browser_failure = None
+            self._loading()
+            self._connection.start(target)
+            self._retrying = True
+        # reopen_page は画面のスレッドを待つ。retry_page と同じく、鍵を持ったまま呼ばない。
+        try:
+            count = self._resume.count
+            text = f'止まったページを開き直しています（{count}/{meruhen_resume.RESUME_LIMIT}回目）' if automatic else 'ページを開き直しています'
+            self._auto.pause('ON・' + text if self._auto.state()['enabled'] else text)
+            self._note('auto_resume', reason=reason[:160], count=count, automatic=automatic, place=page_place(target))
+            if self.following():
+                self._follow.touch()
+            if self._on_reopen is not None and not self.following():
+                self._on_reopen(target == self._start_url, text)
+            reopen_page(self._window, target)
+        finally:
+            with self._auto._lock:
+                self._retrying = False
+        return True
+
     def _loading(self):
         self._overlay_ready.clear()
         self._auto.loaded()  # Invalidate extraction from the previous document.
 
-    def _loaded(self):
+    def _loaded(self, url=None):
         self._documents += 1
         self._auto.loaded()
         self._auto_display = None
-        if self._connection.failure:
-            self._auto.pause(self._connection.failure['message'])
+        failure = self._connection.failure
+        if failure:
+            self._auto.pause(self._gave_up if failure is self._gave_up_on else failure['reason' if self._wanted() else 'message'])
+        elif url:
+            self._resume.loaded(url)
         self._overlay_ready.set()
+
+    def _remember_page(self, probe, url):
+        """取り込むページを読めていれば、止まったときに戻る場所として覚える（低貸しなど対象外の機種一覧は覚えない）。"""
+        kind = probe.get('kind') if isinstance(probe, dict) and not probe.get('error') else None
+        if kind is None or not same_page_url(probe.get('url'), url):
+            return
+        if kind == 'machines':
+            parsed = urlparse(url)
+            if self.following() or page_kind(url, store_from_url_parts(parsed.hostname, parsed.path)) != 'list':
+                return
+            self._slot_day = self._target_day or self._slot_day
+        self._resume.shown(url)
 
     def _auto_tick(self):
         """Python timer works independently of minimized-page JS timers."""
-        if not self._overlay_ready.is_set() or self._connection.failure:
+        if not self._overlay_ready.is_set() or self._connection.failure or self._browser_failure is not None:
             return
         generation = self._auto.due(busy=any(c.poll() is None for c in self._children))
         if generation is not None:
@@ -2402,6 +2734,7 @@ class _Bridge:
                     self._auto.pause('ON・対象店舗のページ待ち', generation)
                 else:
                     probe = self._window.evaluate_js('window.__databaseAutoProbe && window.__databaseAutoProbe()')
+                    self._remember_page(probe, current)
                     if not isinstance(probe, dict) or probe.get('error'):
                         reason = probe.get('error') if isinstance(probe, dict) else 'ページの準備待ち'
                         self._auto.pause('ON・待機：' + str(reason), generation)
@@ -2414,8 +2747,7 @@ class _Bridge:
                         text, url = self._follow.skip(probe.get('day'))
                         self._auto.pause('ON・' + text, generation)
                         if url:
-                            self._auto.run_current(generation, lambda: self._window.evaluate_js(
-                                'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+                            self._go(generation, url)
                         else:
                             self._end_follow(text)
                     elif probe.get('kind') == 'machines':
@@ -2434,8 +2766,7 @@ class _Bridge:
                             text, url = self._follow.unread(probe['day'], int(probe['rack']), 'グラフも当り履歴も読めません', current)
                             self._auto.pause('ON・' + text, generation)
                             if url and is_allowed_url(url):
-                                self._auto.run_current(generation, lambda: self._window.evaluate_js(
-                                    'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+                                self._go(generation, url)
                             else:
                                 self._end_follow(text)
                     elif probe.get('kind') in ('no_racks', 'table_only_return', 'graph_missing'):
@@ -2449,8 +2780,7 @@ class _Bridge:
                         if url and is_allowed_url(url):
                             self._window.evaluate_js("try { localStorage.setItem('database-last-status', " +
                                                      json.dumps(result.get('message', '')) + "); } catch (e) {}")
-                            self._auto.run_current(generation, lambda: self._window.evaluate_js(
-                                'window.__databaseAutoAdvance && window.__databaseAutoAdvance(' + json.dumps(url) + ')'))
+                            self._go(generation, url)
                     elif probe.get('kind') in ('table', 'graph'):
                         raw = self._checked(probe['raw'])
                         payload = json.loads(raw) if isinstance(raw, str) else raw
@@ -2462,13 +2792,15 @@ class _Bridge:
                                              (f'（{reason[:100]}）' if reason else ''), generation)
                         else:
                             day = resolve_day(payload)
+                            if probe['kind'] == 'table':
+                                self._slot_day = None if pachinko.is_pachinko_table(payload.get('matrix')) else day
                             key = (probe['kind'], current.split('#')[0], day,
                                    json.dumps(payload, sort_keys=True, ensure_ascii=False))
                             if key in self._saved_advances:
                                 url, source = self._saved_advances[key]
                                 self._advance_after_save(url, generation, self._auto_session, source)
                             elif self._auto.submit(generation, key, lambda: self._spawn(probe['kind'], raw)):
-                                self._advance_key = key
+                                self._advance_key, self._advance_page = key, key[:3]
                     else:
                         self._auto.pause('ON・対象ページ待ち', generation)
             except Exception as exc:
@@ -2767,7 +3099,7 @@ class _Bridge:
     def _accept_peer_completion(self, day, cutoff, message, started):
         with self._auto._lock, self._submit_lock:
             state = self._auto.state()
-            if (self._completed or self._retrying or self._connection.failure or state['enabled'] != started
+            if (self._completed or self._retrying or (self._connection.failure and self._gave_up is None) or state['enabled'] != started
                     or (self._target_day != day and (started or self._target_day is not None))
                     or any(child.poll() is None for child in self._children)
                     or not cutoff >= stale_capture_cutoff(day, self._fresh_since)):
@@ -3167,7 +3499,7 @@ class _Bridge:
             self._completed = None
         self._children.append(subprocess.Popen(command, env={**os.environ,
             'DATABASE_ADVANCE_SIGNAL': str(self._signal_path),
-            FOLLOW_ENV: '1' if self.following() else '0',
+            UNATTENDED_ENV: '1' if self.following() or state['enabled'] else '0',
             GRAPHLESS_ENV: json.dumps(sorted(self._graphless)),
             'DATABASE_CAPTURE_TABLES_ONLY': '1' if self._tables_only else '0'}))
         self._saves_started += 1
@@ -3223,9 +3555,10 @@ def _stub_root(tk):
     return root
 
 
-# スロットの完了後に続けてSAOを取っている窓の保存の処理か。人が見ていないので、エラーの画面を開いて待たず、窓へ知らせる
-# （画面が開いたままだと窓が閉じず、バックアップが朝まで始まらない）。
-FOLLOW_ENV = 'DATABASE_SAO_FOLLOW'
+# 自動取り込み（続けて取るSAOを含む）の保存の処理か。人が見ていないので、エラーの画面を開いて待たず、窓へ知らせる
+# （画面が開いたままだと、窓は「保存処理中」のまま朝まで止まる。2026-12-27 から自動取り込みの全部）。
+# 名前は、前の版で開いたままの窓とも通じるよう変えない。
+UNATTENDED_ENV = 'DATABASE_SAO_FOLLOW'
 
 # 窓が「サイトにグラフが無い」と確かめた台を、保存の処理へ渡す。保存のあとの「次の台」で同じページを開き直さないため。
 GRAPHLESS_ENV = 'DATABASE_GRAPHLESS'
@@ -3243,8 +3576,8 @@ def graphless_from_env(store, day):
 def _show_error(messagebox, root, title, text, db_path, where):
     """保存の確認画面のエラー。表示は閉じると消えるので、data/errors.log にも残す（2026-11-01、入れ替えの日の調査用）。"""
     error_log.note(Path(db_path).parent, where, f'{title}：{text}')
-    if os.environ.get(FOLLOW_ENV) == '1':
-        _write_advance_signal(f'{title}：{text}')
+    if os.environ.get(UNATTENDED_ENV) == '1':
+        _write_advance_signal(f'{title}：{text}', failed=True)
         return
     messagebox.showerror(title, text, parent=root.get())
 
@@ -3519,19 +3852,18 @@ class PatientStore:
 
 def _show_unexpected(messagebox, root, db_path, exc):
     """保存の確認画面の最後の手段。使用中のまま待ちきれなかったときは、そうと分かる文で出す。"""
-    if os.environ.get(FOLLOW_ENV) == '1':
-        error_log.record(Path(db_path).parent, 'meruhen.save.unexpected', exc)
-        _write_advance_signal(f'保存できませんでした：{exc.__class__.__name__}: {exc}')
+    busy = db_busy(exc)
+    error_log.record(Path(db_path).parent, 'meruhen.save.db_busy_gave_up' if busy else 'meruhen.save.unexpected', exc)
+    if os.environ.get(UNATTENDED_ENV) == '1':
+        _write_advance_signal(f'保存できませんでした：{exc.__class__.__name__}: {exc}', failed=True)
         return
-    if db_busy(exc):
-        error_log.record(Path(db_path).parent, 'meruhen.save.db_busy_gave_up', exc)
+    if busy:
         minutes = round(MERUHEN_DB_BUSY_LIMIT / 60)
         messagebox.showerror('保存できませんでした', (
             f'本体DBがほかの処理で{minutes}分使われたままで、この台を保存できませんでした（{exc}）。\n'
             'それまでに保存した分はそのまま残っています。自動取り込みを始め直すと、この台から取り直します。'),
             parent=root.get())
         return
-    error_log.record(Path(db_path).parent, 'meruhen.save.unexpected', exc)
     messagebox.showerror('予期しないエラー', f'{exc.__class__.__name__}: {exc}', parent=root.get())
 
 
@@ -3689,6 +4021,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     bridge = _Bridge(db_path, reports_folder, str(Path(__file__).resolve()), layout=layout, start_url=start_url)
     bridge._bulk = starter is not None
     bridge._note = note
+    bridge._starting = starter is not None or sao_only
+    bridge._on_reopen = starter.reopened if starter is not None else None
     placement = dict(layout['window'])
     title = 'database ブラウザ取り込み'
     if starter is not None:
@@ -3729,7 +4063,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                                            + "return !!document.getElementById('database-overlay');})()")
             if serial == load_serial[0] and revision == bridge._connection.revision and installed is True:
                 learn_kind_from_page(window, current)
-                bridge._loaded()
+                bridge._loaded(current)
                 return
         except Exception as error:  # noqa: BLE001 - 画面準備の途中なら次の回で見直す
             error_log.record(data_dir, 'meruhen.overlay', error, detail=window_detail)
@@ -3748,9 +4082,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         if bridge._connection.showing_error:
             return
         if current and not current.startswith('data:') and not is_allowed_url(current):
-            if starter is None:
-                window.load_url(start_url)  # 通常の単独窓は従来どおり入口へ戻す
-            # 一括窓に表示された認証・確認ページを移動で上書きしない。カードも入れない。
+            # 単独の窓は店の入口へ戻す。一括の窓に表示された認証・確認ページは、移動で上書きしない。カードも入れない
+            # （続けてSAOを取っている間のCookieの案内だけは戻す）。
+            back = bridge._outside_page(current) if starter is None or bridge.following() else None
+            if back is not None:
+                window.load_url(back)
             return
         # 重いときにページ・APIの準備より先に入れて失敗し、その画面で止まっていた（2026-11-30）。そろうまで待つ。
         ready = wait_until_ready(window, 'get_auto_capture', lambda: load_serial[0] == serial)
@@ -3775,19 +4111,27 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     sao_deadline = [monotonic() + SAO_ONLY_WAIT_SECONDS if sao_only else None]
 
     def begin_sao_only():
-        """入口のページが開けたら、スロットが終わったのと同じ段取りでSAOへ進む。確認の画面なら済むまで待つ。"""
-        ready = bridge._overlay_ready.is_set() and window.evaluate_js(
+        """入口のページが開けたら、スロットが終わったのと同じ段取りでSAOへ進む。確認の画面なら済むまで、開けなかったときは
+        開き直せるまで待つ（2026-12-27：HTTP 500 の画面を「開けた」とみなし、SAOを1台も取らずに閉じていた）。"""
+        failed = bridge._connection.failure or bridge._browser_failure
+        ready = not failed and bridge._overlay_ready.is_set() and window.evaluate_js(
             'window.__databaseAutoWaitReason ? !window.__databaseAutoWaitReason() : false') is True
         if ready:
             sao_deadline[0] = None
             bridge._slots_done, bridge._completed = store, 'SAOだけを取り直す窓です。'
-        elif monotonic() >= sao_deadline[0]:
+        elif monotonic() >= sao_deadline[0] or bridge._gave_up:
             sao_deadline[0] = None
-            error_log.note(data_dir, 'sao.follow', f'{STORE_NAMES[store]}：入口の確認の画面が済まず、SAOを取り直せませんでした')
-            bridge._completed = '確認の画面が済まなかったため、SAOを取り直せませんでした。'
+            reason = bridge._gave_up or '確認の画面が済みませんでした。'
+            error_log.note(data_dir, 'sao.follow', f'{STORE_NAMES[store]}：入口から進めず、SAOを取り直せませんでした：{reason}')
+            bridge._completed = f'SAOを取り直せませんでした：{reason}'
 
     def watch_advance_signal():
         while not stop.wait(0.1 if bridge.get_auto_capture()['enabled'] else 0.35):
+            try:
+                bridge._check_resume()
+            except Exception as error:  # noqa: BLE001 - 読み込み直せなくても見張りは続ける（次は1分後）
+                bridge._resume.alive()
+                error_log.record(data_dir, 'meruhen.auto.resume', error, detail=window_detail)
             may_capture = starter is None or bridge._follow is not None
             if starter is not None and not may_capture and starter.quiet(bridge):
                 # 確かめを間引く回。保存中は、次の取り込みの時刻を保存の終わりから数え直す（_auto_tick と同じ）。
@@ -3797,6 +4141,8 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             if starter is not None and not may_capture:
                 try:
                     may_capture = starter.step(bridge, window)
+                    if starter.person:
+                        bridge._resume.alive()  # 人の確認を待っている間は、止まったと数えない
                 except Exception as error:  # noqa: BLE001 - 段取りの失敗は次の回に見直す
                     error_log.record(data_dir, 'meruhen.bulk.step', error, detail=window_detail)
             try:
@@ -3826,7 +4172,6 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             if not connection.failure:
                 return
             revision = connection.revision
-            message = connection.failure['message']
         bridge._overlay_ready.clear()
 
         def show():
@@ -3834,15 +4179,15 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                 if stop.is_set() or revision != connection.revision or not connection.failure or connection.showing_error:
                     return
             # No AutoCapture lock or UI wait inside a native callback.
-            bridge.set_auto_capture(False, bridge.get_auto_capture()['seconds'])
-            bridge._auto.pause(message)
-            if not present_connection_failure(window, connection, revision, title='メルヘン'):
+            message = bridge._connection_failed()
+            if message is not None and not present_connection_failure(
+                    window, connection, revision, title='メルヘン', message=message):
                 bridge._render_auto()
         threading.Thread(target=show, name='meruhen-connection-error', daemon=True).start()
 
     def navigation_started():
         bridge._overlay_ready.clear()
-        bridge._browser_failure = None  # 新しいページを開き始めた＝表示部分は作り直される
+        bridge._refused = bridge._browser_failure = None  # 新しいページを開き始めた＝表示部分は作り直される
 
     def observe(kind, **data):
         # WebView2 の UI の呼び出しの中なので、待つ処理はしない（記録と印だけ）。
@@ -3850,8 +4195,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
             message = browser_failure_message(data)
             if message is not None:
                 bridge._browser_failure = message
+                bridge._browser_gone |= data.get('process') == 'BrowserProcessExited'
                 error_log.note(data_dir, 'meruhen.browser.process_failed',
                                f'{message}（{data.get("process")}・{window_detail or window_name}）')
+        elif kind == 'http_refused' and data.get('status') == 429:
+            bridge._refused = 429  # アクセスが多すぎると断られた。このページが止まっても、読み込み直さない
         note(kind, **data)
 
     def install_native():

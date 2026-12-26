@@ -206,6 +206,30 @@ class SessionTests(unittest.TestCase):
         _, window, _, _ = self.run_session(during, sao_only=True)
         self.assertIn('standlist_pachi', window.load_url.call_args.args[0])
 
+    def test_the_sao_only_window_waits_until_the_entrance_opens(self):
+        """入口が HTTP 500 だったのに準備ができたとみなし、SAOを1台も取らずに閉じていた（2026-12-27、実際の窓の模擬試験で見つけた）。"""
+        def during(func, bridge, window, closed, data):
+            self.addCleanup(lambda: bridge._follow and bridge._follow.close())
+            connection = bridge._connection
+            connection.start(bridge._start_url, 1)
+            self.assertTrue(connection.http_error(bridge._start_url, 500))
+            bridge._overlay_ready.set()
+            thread = threading.Thread(target=func, daemon=True)
+            thread.start()
+            thread.join(1.5)
+            window.load_url.assert_not_called()
+            window.destroy.assert_not_called()
+            self.assertIn('自動で再開します（1/3回目）', bridge.get_auto_capture()['message'])
+            connection.start(bridge._start_url, 2)   # 開き直せた
+            for _ in range(100):
+                if window.load_url.called:
+                    break
+                thread.join(.05)
+            window.destroy()
+            thread.join(5)
+        _, window, _, _ = self.run_session(during, sao_only=True)
+        self.assertIn('standlist_pachi', window.load_url.call_args.args[0])
+
     def test_an_unanswered_check_page_closes_with_a_reason(self):
         def during(func, bridge, window, closed, data):
             func()

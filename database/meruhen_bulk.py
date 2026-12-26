@@ -129,9 +129,10 @@ class BulkWindow:
         return bool(report.get('diagnostics')) and not report.get('closed_at') and report.get('state') != 'done'
 
     def auth_entered(self, data_dir):
-        """窓が状態のファイルに書いた、人間認証待ちになった時刻（UNIX秒）。認証待ちでない・分からないときは None。"""
+        """窓が状態のファイルに書いた、人を待ち始めた時刻（UNIX秒）。人間認証待ちと、自動の再開をやめて止まった窓（2026-12-27）。
+        どちらでもない・分からないときは None。"""
         report = bi.read_bulk_status(data_dir, self.window_id) or {}
-        if report.get('state') != 'auth':
+        if report.get('state') != 'auth' and not (report.get('state') == 'stopped' and report.get('gave_up')):
             return None
         try:
             return datetime.fromisoformat(report['at']).timestamp()

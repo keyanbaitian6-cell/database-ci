@@ -1709,6 +1709,7 @@ def _main_window():
         while len(bulk_labels) > len(rows):
             bulk_labels.pop().destroy()
         waiting = []  # 開いている窓の (窓ID, 名前, 状態)
+        halted = False
         for index, window in enumerate(rows):
             active = active or not window.closed
             try:
@@ -1736,10 +1737,12 @@ def _main_window():
             bulk_shown[window.window_id] = state
             if not window.closed:
                 try:
-                    entered = window.auth_entered(DATA_DIR) if state == 'auth' else None
+                    entered = window.auth_entered(DATA_DIR) if state in ('auth', 'stopped') else None
                 except OSError:
                     entered = None
-                waiting.append((window.window_id, window.label, state, entered))
+                # 自動の再開をやめて止まった窓も、人を待っているので同じに扱う（2026-12-27。朝まで書き出しを待たせない）。
+                halted = halted or (state == 'stopped' and entered is not None)
+                waiting.append((window.window_id, window.label, state if entered is None else 'auth', entered))
         # 残った窓がすべて人間認証待ちのまま5分たったら、1回だけ知らせて、保存済みの分を先に書き出す（2026-12-03 指摘1。
         # 11/29〜12/2 の4晩とも、認証待ちの窓が1つ残っただけで Google への書き出し・週表・日次学習がすべて待っていた）。
         # 一括の台帳の epoch・completed は変えないので、残った窓があとで閉じたときも、その窓の分は今までどおり書き出す。
@@ -1747,14 +1750,14 @@ def _main_window():
         # 前回の書き出しのあとに保存が無ければ（全窓が初めから認証待ち など）、同じ中身を書き直さない。
         stuck = bulk_auth_hold.check(waiting)
         if stuck and not daily_closing[0]:
-            names = '、'.join(stuck)
+            names, how = '、'.join(stuck), '人間認証待ちか停止の' if halted else '人間認証待ちの'
             if meruhen_bulk.has_unexported_saves(DATA_DIR, DATA_DIR / 'database.sqlite3'):
-                logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。保存済みの分を先にバックアップ・'
+                logbox.insert('end', f'{names}が{how}まま5分たちました。保存済みの分を先にバックアップ・'
                               'Googleへ書き出します。週表と、取り込みの残っている店の日次学習は、この窓が閉じるまで待ちます。窓で確認を済ませるか、'
                               '窓を閉じてください。\n')
                 schedule_outputs(reason='人間認証待ち', backup=True)
             else:
-                logbox.insert('end', f'{names}が人間認証待ちのまま5分たちました。前回の書き出しのあとに保存した分は'
+                logbox.insert('end', f'{names}が{how}まま5分たちました。前回の書き出しのあとに保存した分は'
                               '無いため、書き出しはしません。週表と、取り込みの残っている店の日次学習は、この窓が閉じるまで待ちます。窓で確認を'
                               '済ませるか、窓を閉じてください。\n')
             logbox.see('end')

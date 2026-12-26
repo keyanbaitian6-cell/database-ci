@@ -114,7 +114,7 @@ class CookieSessionTests(unittest.TestCase):
         self.assertEqual(options['gui'], 'edgechromium')
         window.clear_cookies.assert_not_called()
 
-    def test_native_failure_stops_auto_and_shows_retry_without_ui_js_wait(self):
+    def test_native_failure_keeps_auto_on_and_shows_the_plan_without_ui_js_wait(self):
         window = mock.Mock()
         window.events = types.SimpleNamespace(**{name: Event() for name in
             ['moved', 'resized', 'before_load', 'before_show', 'closed', 'loaded']})
@@ -134,9 +134,11 @@ class CookieSessionTests(unittest.TestCase):
             control.NavigationCompleted.handlers[0](control,
                 types.SimpleNamespace(NavigationId=1, IsSuccess=False, WebErrorStatus='HostNameNotResolved'))
             self.assertTrue(shown.wait(2), 'the error page is shown off the native callback thread')
-            self.assertFalse(bridge.get_auto_capture()['enabled'])
-            self.assertIn('メルヘン', window.load_html.call_args.args[0])
-            self.assertIn('DNSエラー', window.load_html.call_args.args[0])
+            self.assertTrue(bridge.get_auto_capture()['enabled'], '1分後に自動で再開する（2026-12-27）')
+            page = window.load_html.call_args.args[0]
+            for text in ('メルヘン', 'DNSエラー', 'ごろ自動で再開します（1/3回目）', 'もう一度開く'):
+                self.assertIn(text, page)
+            self.assertNotIn('自動取り込みを止めました', page)
             window.evaluate_js.assert_not_called()
             window.clear_cookies.assert_not_called()
 

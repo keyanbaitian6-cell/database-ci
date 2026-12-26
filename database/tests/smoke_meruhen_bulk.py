@@ -136,8 +136,9 @@ class Site:
             self.requests.append(path_qs)
             if url.path.endswith('/rack_info_kt/') and query.get('kind_code') == ['21'] and self.challenge.get(('entry', store)):
                 self.startup_redirects[store] += 1
-                # 長町南は店の入口、幸町は取り込み対象外の確認ページへ戻す。
-                return (f'/{store}/rack_info?check=1' if store == 'nagamachiminami'
+                # 長町南は店の中の規約のページ（実際のサイトと同じ場所）、幸町は取り込み対象外の確認ページへ移す。
+                # 店の入口に出る見分けられないページは、1分後に開き直す（2026-12-27、smoke_meruhen_resume.py で見る）。
+                return (f'/{store}/protection_redirect?check=1' if store == 'nagamachiminami'
                         else f'/verify?store={store}')
             if url.path == '/verify' and query.get('keep') == ['1']:
                 return '<h2>この窓は手動確認が済んでいません</h2>'

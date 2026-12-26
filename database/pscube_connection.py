@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 HOST = 'www.pscube.jp'
 SHOP_PATH = '/dedamajyoho-P-townDMMpachi/c740601/'
 PAGE_NAMES = {'nc-v03-001.php', 'nc-v05-011.php', 'nc-v06-001.php'}
+# ページの部品（画像・スクリプトなど）。断られても、データの読み込みを断られたとはみなさない。
+STATIC_FILES = ('.js', '.css', '.map', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.woff', '.woff2', '.ttf', '.mp4')
 
 
 def allowed_page(url):
@@ -69,7 +71,7 @@ class BrowserConnection:
                 return False
             message = ('サイトがページ・データへのアクセスを拒否しました（HTTP 403）。'
                        if status == 403 else f'ページ・データを読み込めませんでした（HTTP {status}）。')
-            self._fail('HTTP', status, url, message + '自動取り込みを止めました。Cookie削除で直るとは限りません。')
+            self._fail('HTTP', status, url, message, '自動取り込みを止めました。Cookie削除で直るとは限りません。')
             return True
 
     def navigation_completed(self, navigation_id, success, error):
@@ -93,15 +95,16 @@ class BrowserConnection:
             dns = str(error) == 'HostNameNotResolved'
             message = ('接続先の名前を確認できませんでした（DNSエラー）。'
                        if dns else 'ページの通信に失敗しました。')
-            self._fail('通信', str(error), self.url,
-                       message + '自動取り込みを止めました。Cookieを消さずに「もう一度開く」を試してください。')
+            self._fail('通信', str(error), self.url, message,
+                       '自動取り込みを止めました。Cookieを消さずに「もう一度開く」を試してください。')
             return True
 
-    def _fail(self, kind, code, url, message):
+    def _fail(self, kind, code, url, reason, advice):
         p = urlparse(url)
         report = (datetime.now(timezone.utc).isoformat() + f' {kind} {code}\n'
                   + f'{p.scheme}://{p.netloc}{p.path}')
-        self.failure = {'message': message, 'report': report, 'kind': kind}
+        # reason・code：止めずに自動で再開する窓（メルヘン、2026-12-27）が、理由だけを出す・断られたかを見分けるのに使う。
+        self.failure = {'message': reason + advice, 'reason': reason, 'code': code, 'report': report, 'kind': kind}
         self.history = (self.history + [report])[-8:]
 
 
@@ -139,24 +142,25 @@ def reopen_page(window, target):
         return
     from System import Action
 
+    # #以降だけが違うURLへの移動でも、ページは読み込み直されない（2026-12-27、機種一覧の#以降だけを替えて開き直すとき）。
     same_source = []
     native.Invoke(Action(lambda: same_source.append(
-        unquote(str(native.webview.CoreWebView2.Source)) == unquote(target))))
+        unquote(str(native.webview.CoreWebView2.Source)).split('#')[0] == unquote(target).split('#')[0])))
     # Keep pywebview's real_url, readiness events and browser state consistent.
     window.load_url(target)
     if same_source[0]:
         native.Invoke(Action(lambda: native.webview.CoreWebView2.Reload()))
 
 
-def present_connection_failure(window, connection, revision, title="P’s CUBE"):
-    """Called off the UI thread. HTTP documents may contain manual CAPTCHA."""
+def present_connection_failure(window, connection, revision, title="P’s CUBE", message=None):
+    """Called off the UI thread. HTTP documents may contain manual CAPTCHA. message：理由の代わりに出す文（自動の再開の予定）。"""
     with connection.lock:
         if revision != connection.revision or not connection.failure or connection.showing_error:
             return False
         if connection.failure['kind'] == 'HTTP':
             return False  # Keep the site's own response visible and operable.
         connection.showing_error = True
-        content = error_page(connection, title)
+        content = error_page(connection, title, message)
         connection.error_document_url = ('data:text/html;charset=utf-8;base64,'
             + base64.b64encode(content.encode('utf-8')).decode('ascii'))
     window.load_html(content)
@@ -173,10 +177,10 @@ def stop_navigation(window):
     return True
 
 
-def error_page(connection, title="P’s CUBE"):
+def error_page(connection, title="P’s CUBE", message=None):
     title = html.escape(title)
     with connection.lock:
-        message = html.escape(connection.failure['message'])
+        message = html.escape(message or connection.failure['message'])
         report = html.escape('\n\n'.join(connection.history))
     return '''<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -233,7 +237,8 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None,
     Native callbacks never wait for evaluate_js on the UI thread. Keep handler
     references alive for pythonnet, and do not change headers/UA/DNS or Cookies.
     observe(kind, **data)：記録だけをする呼び出し（2026-12-06、メルヘンの取り込み窓）。読み込みの失敗
-    （navigation_failed）、表示中の文書の HTTP 400 以上（http_error）、WebView2 の部品の異常終了（process_failed）を渡す。
+    （navigation_failed）、表示中の文書の HTTP 400 以上（http_error）、同じサイトのほかの通信が断られたこと（http_refused、403・429）、
+    WebView2 の部品の異常終了（process_failed）を渡す。
     observe の失敗で取り込みは止めない。P’s CUBE は渡さない（今までどおり）。
     """
     control = window.native.webview
@@ -281,8 +286,13 @@ def install_webview2_handlers(window, connection, failed, on_start=lambda: None,
         url, status = str(args.Request.Uri), args.Response.StatusCode
         if connection.http_error(url, status):
             failed()
-        if observe is not None and status >= 400 and connection.is_document(url):
+        if observe is None or status < 400:
+            return
+        if connection.is_document(url):
             tell('http_error', status=status, href=url)
+        elif (status in (403, 429) and urlparse(url).hostname == urlparse(connection.url).hostname
+              and not urlparse(url).path.lower().endswith(STATIC_FILES)):
+            tell('http_refused', status=status, href=url)
 
     def process_failed(sender, args):
         tell('process_failed', **process_failure(args))

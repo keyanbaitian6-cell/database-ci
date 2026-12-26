@@ -456,8 +456,16 @@ class MeruhenSaoTests(unittest.TestCase):
             bridge.check_follow()
 
         def offline(bridge):
-            bridge._connection.failure = {'message': '接続できません'}
+            # 1分後の再開を3回まで（test_meruhen_resume.py）。使い切ったあとの失敗で終わる。
+            failure = {'message': '接続できません。止めました。', 'reason': '接続できません。', 'code': 'Timeout'}
+            bridge._connection.failure = failure
+            self.assertIn('自動で再開します（1/3回目）', bridge._connection_failed())
             bridge.check_follow()
+            self.assertTrue(bridge.following())
+            bridge._resume.count = 3
+            bridge._check_resume()
+            bridge._resume.alive()
+            self.assertIsNone(bridge._connection_failed())
         for name, trouble, expected in (('保存できない', lambda b: self.signal(b, '取り込みできません：数字がありません'), '数字がありません'),
                                         ('進まない', stuck, '5分間進みませんでした'), ('接続', offline, '接続できません')):
             with self.subTest(name):
@@ -618,13 +626,13 @@ class MeruhenSaoTests(unittest.TestCase):
                          ['done', '未取り込みの機種・グラフはありません。（自動取り込みを停止しました）', 123.0])
         self.assertNotIn(meruhen_bulk.SAO_NOTE, window.text(self.data)[1])
 
-    def test_save_error_does_not_wait_for_a_person_while_going_on(self):
+    def test_save_error_does_not_wait_for_a_person_while_automatic(self):
         box, root = mock.Mock(), mock.Mock()
         with mock.patch('browser_import._write_advance_signal') as signal:
-            with mock.patch.dict('os.environ', {browser_import.FOLLOW_ENV: '1'}):
+            with mock.patch.dict('os.environ', {browser_import.UNATTENDED_ENV: '1'}):
                 browser_import._show_error(box, root, '取り込みできません', '数字がありません', self.data / 'x.sqlite3', 'sao.save.graph')
                 browser_import._show_unexpected(box, root, self.data / 'x.sqlite3', RuntimeError('x'))
-            self.assertEqual(signal.call_count, 2)
+            self.assertEqual([c.kwargs for c in signal.call_args_list], [{'failed': True}] * 2, '保存できなかった印を付けて窓へ知らせる')
             box.showerror.assert_not_called()
             browser_import._show_error(box, root, '取り込みできません', '数字がありません', self.data / 'x.sqlite3', 'sao.save.graph')
             box.showerror.assert_called_once()

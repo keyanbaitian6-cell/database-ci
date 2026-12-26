@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
-from smoke_meruhen_sao_follow import SLOTS, STORE, SVG, localize, table  # noqa: E402
+from smoke_meruhen_sao_follow import SLOTS, STORE, SVG, localize, table, win_table  # noqa: E402
 
 MACHINES = {'Alpha': range(700, 705), 'Beta': range(710, 716), 'Gamma': range(720, 724)}
 
@@ -39,7 +39,7 @@ def serve(requests):
             return table(pachinko.PACHI_HEADERS, [((str(r), '9', '1/300.0', '2700'), f'/saiwaichou/standgraph?rack_no={r}&target_date={day}')
                                                   for r in (51, 53)])
         if rack:
-            return SVG + ('' if int(rack) >= 700 else '<pre>' + page_text(int(rack), day) + '</pre>')
+            return SVG + ('' if int(rack) >= 700 else '<pre>' + page_text(int(rack), day) + '</pre>' + win_table(day))
         return '<table>' + ''.join(f'<tr><td><a href="/saiwaichou/standlist_slot/?kind_code=21&machine_name={m}">{m}</a></td><td>{len(r)}台</td></tr>'
                                    for m, r in MACHINES.items()) + '</table>'
 
@@ -147,8 +147,9 @@ def main(count, with_rescue=False):
         missing = sao.missing_days(data, STORE, sao.past_days(STORE))
         log = read_log(data)
         for item in log:
-            if item['kind'] in ('sao_follow', 'closed'):
-                print(item['at'][11:], item['id'], item['kind'], item.get('event', ''), item.get('result', ''))
+            if item['kind'] in ('sao_follow', 'closed') or item['kind'].startswith('auto_'):
+                print(item['at'][11:], item['id'], item['kind'], item.get('event', ''), item.get('result', ''), item.get('reason', ''),
+                      item.get('place', ''))
         errors = data / 'errors.log'
         print(errors.read_text(encoding='utf-8') if errors.is_file() else 'errors.log なし')
         follow = [p for _, p in requests if 'standlist_pachi' in p]
