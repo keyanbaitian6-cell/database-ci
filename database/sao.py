@@ -14,6 +14,8 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import sao_history
+
 JST = timezone(timedelta(hours=9))
 DB_NAME = 'sao.sqlite3'
 EXPORT_NAME = 'sao-records.json'
@@ -60,10 +62,16 @@ def is_final(row) -> bool:
         return False
 
 
+def has_detail(row) -> int:
+    """台のページまで取れているか：グラフあり 2・グラフが無い店の当り履歴だけ 1・台一覧だけ 0。"""
+    return 2 if row.get('graph') else 1 if row.get('wins') is not None else 0
+
+
 def is_complete(row) -> bool:
-    """確定後に取り込み、グラフもある（1回転もしていない台はグラフが無くてよい）。"""
+    """確定後に取り込み、グラフもある（1回転もしていない台はグラフが無くてよい）。グラフを出さなくなった店は、当り履歴が
+    全部あればよい（wins。推定グラフを描ける。2026-12-26）。"""
     # 累計スタートの項目は店で違う（メルヘンの店は total_starts、P-STATION は starts。2026-12-23）。
-    return is_final(row) and bool(row.get('graph') or row.get('total_starts') == 0 or row.get('starts') == 0)
+    return is_final(row) and bool(has_detail(row) or row.get('total_starts') == 0 or row.get('starts') == 0)
 
 
 def past_days(store, now=None):
@@ -193,7 +201,7 @@ class SaoStore:
         return [json.loads(p) for (p,) in found]
 
     def save(self, rows):
-        """台をまとめて保存する。確定した記録は、確定前の取り込みや、グラフの無い取り込みで置き換えない。
+        """台をまとめて保存する。確定した記録は、確定前の取り込みや、グラフ・当り履歴の無い取り込みで置き換えない。
         そのあと、その台の全部の日の差玉を計算し直す。保存した台数を返す。"""
         saved = 0
         with self.db:
@@ -201,8 +209,11 @@ class SaoStore:
                 key = (row['store'], row['day'], int(row['rack']))
                 old = self.db.execute('SELECT payload FROM racks WHERE store=? AND day=? AND rack=?', key).fetchone()
                 old = json.loads(old[0]) if old else None
-                if old and ((is_final(old) and not is_final(row)) or (old.get('graph') and not row.get('graph'))):
+                if old and ((is_final(old) and not is_final(row)) or has_detail(row) < has_detail(old)
+                            and (is_final(old) or not is_final(row) or not has_detail(row))):
                     continue
+                if old and old.get('wins') and row.get('wins') is None and row.get('graph') and is_final(old):
+                    row = {**row, 'wins': old['wins']}   # 履歴を読めなかった取り直しで、読めていた履歴を消さない
                 self._put(row)
                 saved += 1
             for store, rack in sorted({(r['store'], int(r['rack'])) for r in rows if r.get('site') == 'daidata'}):
@@ -235,6 +246,11 @@ def export_document(rows):
         item = {k: r[k] for k in keys if r.get(k) is not None}
         if r.get('graph'):
             item['graph'] = r['graph']
+        elif r.get('wins') is not None:
+            # 本物のグラフ・差玉とは別の名前で渡す（古い共有カレンダーが、推定を本物として出さないように）。
+            guess = sao_history.estimate(r)
+            if guess:
+                item['estimate'] = guess
         item['final'] = is_final(r)
         records.append(item)
     return {'format': EXPORT_FORMAT, 'version': 1, 'updated_at': now_stamp(), 'records': records}

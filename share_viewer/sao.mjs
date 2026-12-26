@@ -65,16 +65,20 @@ function graphOf(raw) {
   return points.length === raw.points.length ? {zero: raw.zero_y, points} : null;
 }
 
+const netOf = (raw, guess) => (raw && whole(raw.value) != null
+  ? {value: raw.value, low: whole(raw.low) ?? raw.value, high: whole(raw.high) ?? raw.value, ...(guess ? {guess: true} : {})} : null);
+
 /** ?file=sao の応答を {店: {日: [台…]}} に。形が違えば null（まだ対応していない古いスクリプトの応答も null）。 */
 export function parseSao(raw) {
   if (!raw || typeof raw !== 'object' || raw.error || raw.format !== 'database-sao' || raw.version !== 1 || !Array.isArray(raw.records)) return null;
   const stores = {};
   for (const r of raw.records) {
     if (!r || typeof r.store !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.day) || natural(r.rack) == null || typeof r.machine !== 'string') continue;
-    const net = r.net && whole(r.net.value) != null
-      ? {value: r.net.value, low: whole(r.net.low) ?? r.net.value, high: whole(r.net.high) ?? r.net.value} : null;
+    // サイトがグラフを出さない日は、PCが当り履歴から作った推定（estimate）を使う。本物があれば本物（2026-12-26）。
+    const real = graphOf(r.graph), guess = !real && !r.net && r.estimate ? r.estimate : null;
+    const net = guess ? netOf(guess.net, true) : netOf(r.net);
     ((stores[r.store] ??= {})[r.day] ??= []).push({
-      store: r.store, day: r.day, rack: r.rack, machine: r.machine, final: r.final === true, net, graph: graphOf(r.graph),
+      store: r.store, day: r.day, rack: r.rack, machine: r.machine, final: r.final === true, net, graph: real ?? graphOf(guess?.graph),
       starts: natural(r.starts), total: natural(r.total_starts), normalStarts: natural(r.normal_starts), normalHits: natural(r.normal_hits), hits: natural(r.hits), first: natural(r.first_hits), chain: natural(r.chain_hits),
       hold: natural(r.max_hold), last: natural(r.last_start),
     });
@@ -91,7 +95,8 @@ export function saoDays(sao, store, rack = null) {
 const odds = (starts, hits) => (starts > 0 && hits > 0 ? `1/${(starts / hits).toFixed(1)}` : '—');
 const show = (n, unit = '') => (n == null ? '—' : `${count(n)}${unit}`);
 const round100 = (n) => Math.round(n / 100) * 100;
-const netText = (net) => (net ? `約${signed(round100(net.value))}` : '—');
+const netText = (net) => (net ? `${net.guess ? '<span class="small">推定</span> ' : ''}約${signed(round100(net.value))}` : '—');
+const hasGuess = (rows) => rows.some(r => r.net?.guess);
 const rangeText = (net) => (net && net.low !== net.high ? `${signed(round100(net.low))}〜${signed(round100(net.high))}` : '');
 const unfinished = (r) => (r.final ? '' : '<span class="small">営業中の記録</span>');
 
@@ -99,8 +104,8 @@ function graphSvg(r) {
   if (!r.graph) return '<p class="caption">グラフなし</p>';
   const {zero, points} = r.graph;
   const line = points.map(([x, y]) => `${x},${y}`).join(' ');
-  return `<svg class="sao-graph" viewBox="0 0 370 ${zero * 2}" role="img" aria-label="${r.rack}番台の差玉グラフ">
-    <line x1="0" y1="${zero}" x2="370" y2="${zero}" class="sao-zero"/><polyline points="${line}" class="sao-line"/></svg>`;
+  return `<svg class="sao-graph" viewBox="0 0 370 ${zero * 2}" role="img" aria-label="${r.rack}番台の${r.net?.guess ? '推定' : '差玉'}グラフ">
+    <line x1="0" y1="${zero}" x2="370" y2="${zero}" class="sao-zero"/><polyline points="${line}" class="sao-line"/>${r.net?.guess ? '<text x="8" y="30" class="sao-guess">推定</text>' : ''}</svg>`;
 }
 
 // 店名だけ（スロットの貸玉「20スロ」は付けない）。
@@ -109,6 +114,7 @@ const shop = (store, short = false) => esc(storeLabel(store, short).replace(/（
 export const SAO_STORES = ['pscube:c740601:20', 'saiwaichou', 'vegasnakakecho'];
 
 const NET_NOTE = '差玉はサイトに数字が無いため、グラフの高さと最大持ち玉から計算した「約」の値です。P-STATIONは入った直後は幅が広く、日がたまるほど狭くなります。本当の差玉との照合はまだできていません。';
+const GUESS_NOTE = '「推定」は、サイトがグラフを出していない日に、当り履歴（時刻・回転数・出玉）から計算した線と差玉です。通常時は250玉で18.7回転として減らし、確変中の回転では減らしていません。グラフがあった12台分と比べると、差玉のずれはおよそ800玉（最大で約2,300玉）でした。傾向の学習の差玉には使っていません。';
 const SETTING_NOTE = '推定設定は、初当り確率（通常時の回転数÷初当り）だけを設定差の表と比べ、合う順に2つ並べたものです（左が1位）。1日の初当りは10〜20回ほどで設定ごとの差が小さいため、1日分ではほとんど絞り込めません。確定ではありません。';
 
 function sum(rows, key) {
@@ -121,7 +127,7 @@ function storeLine(label, rows) {
   const nets = rows.filter(r => r.net);
   const total = nets.length ? nets.reduce((a, r) => a + r.net.value, 0) : null;
   return `<span class="sao-store-line"><span class="small num">${label}・初当り ${oddsOf(basisSum(rows))}</span>
-    <span class="value num ${total == null ? 'zero' : tone(total)}">${netText(total == null ? null : {value: total})}${nets.length && nets.length < rows.length ? `<span class="small">（${nets.length}/${rows.length}台）</span>` : ''}</span></span>`;
+    <span class="value num ${total == null ? 'zero' : tone(total)}">${netText(total == null ? null : {value: total, guess: hasGuess(nets)})}${nets.length && nets.length < rows.length ? `<span class="small">（${nets.length}/${rows.length}台）</span>` : ''}</span></span>`;
 }
 
 /** 3店舗別のまとめ：店ごとに「この日」と「これまで」。店を押すと、下の台がその店に替わる。店どうしは足し合わせない。 */
@@ -157,7 +163,7 @@ export function saoSection(sao, shortDate) {
     return `
         <article class="store-compare-card heat-${total == null ? 'empty' : total > 0 ? 'plus-1' : total < 0 ? 'minus-1' : 'empty'}" data-sao-card="${esc(s)}">
           <div class="store-compare-top" id="${id}"><span class="store-compare-name">${shop(s, true)}</span><span class="store-compare-day num">${days.length ? esc(shortDate(days[0])) : '—'}</span></div>
-          <div class="store-compare-main num ${total == null ? 'zero' : tone(total)}">${total == null ? '—' : `約${compactSigned(round100(total))}`}</div>
+          <div class="store-compare-main num ${total == null ? 'zero' : tone(total)}">${total == null ? '—' : `${hasGuess(rows) ? '<span class="small">推定</span> ' : ''}約${compactSigned(round100(total))}`}</div>
           <div class="store-compare-meta num">${meta.map(p => `<span>${esc(p)}</span>`).join('')}</div>
           <button type="button" class="store-compare-cta" data-sao-open="${esc(s)}" aria-describedby="${id}"${days.length ? '' : ' disabled'}>${days.length ? '詳細を見る ›' : '取り込み待ち'}</button>
         </article>`; }).join('')}
@@ -173,7 +179,7 @@ export function saoLearning(sao, store) {
   if (!learned.has(sao)) learned.set(sao, {});
   return learned.get(sao)[store] ??= learnSaoPatterns(Object.entries(sao[store]).map(([day, rows]) => ({day, racks: rows.filter(r => r.final).flatMap(r => {
     const basis = saoBasis(r);
-    return basis ? [{rack: r.rack, starts: basis.starts, hits: basis.hits, lost: !r.net ? null : r.net.high < 0 ? true : r.net.low > 0 ? false : null}] : [];
+    return basis ? [{rack: r.rack, starts: basis.starts, hits: basis.hits, lost: !r.net || r.net.guess ? null : r.net.high < 0 ? true : r.net.low > 0 ? false : null}] : [];
   })})));
 }
 
@@ -229,7 +235,7 @@ export function saoDayHtml(sao, store, day, dateText, dayText = day, shortDate =
   const nets = rows.filter(r => r.net);
   const total = nets.length ? nets.reduce((a, r) => a + r.net.value, 0) : null;
   const low = nets.reduce((a, r) => a + r.net.low, 0), high = nets.reduce((a, r) => a + r.net.high, 0);
-  const all = total == null ? null : {value: total, low, high};
+  const all = total == null ? null : {value: total, low, high, guess: hasGuess(nets)};
   return `
       ${saoStoresHtml(sao, store, day, dayText)}
       <p class="store">${shop(store)}　${esc(dateText)}</p>
@@ -249,7 +255,7 @@ export function saoDayHtml(sao, store, day, dateText, dayText = day, shortDate =
           <span class="sao-setting">推定設定 <strong>${fit ? fit.pair : '—'}</strong>${fit ? `<span class="small">${fit.caution}</span>` : ''}</span>
         </button></li>`; }).join('')}</ul>
       ${saoLearningHtml(sao, store, shortDate)}
-      <p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}</p>`;
+      ${hasGuess(rows) ? `<p class="note">${GUESS_NOTE}</p>` : ''}<p class="note">${NET_NOTE}</p><p class="note">${SETTING_NOTE}</p>`;
 }
 
 function settingSection(r) {
@@ -287,5 +293,5 @@ export function saoRackHtml(sao, store, rack, day, dateText, shortDate) {
         <ol class="rack-trend-list">${history.map(h => `<li><button type="button" class="row sao-day${h.day === day ? ' current' : ''}" data-sao-day="${h.day}">
           <span class="num">${esc(shortDate(h.day))}</span><span class="small num">初当り ${show(h.first)}・${oddsOf(saoBasis(h))}</span>
           <span class="value num ${h.net ? tone(h.net.value) : 'zero'}">${netText(h.net)}</span></button></li>`).join('')}</ol></section>
-      <p class="note">${NET_NOTE}</p>`;
+      ${hasGuess(history) ? `<p class="note">${GUESS_NOTE}</p>` : ''}<p class="note">${NET_NOTE}</p>`;
 }

@@ -25,6 +25,7 @@ import error_log
 import pachinko
 import process_lock
 import sao
+import sao_history
 from file_io import atomic_writer
 
 METHOD = 'sao-meruhen-v1'
@@ -69,6 +70,11 @@ def open_url(data_dir):
     days = sao.past_days(sao.SAIWAICHOU)
     pending = sao.missing_days(data_dir, sao.SAIWAICHOU, days)
     return list_url(data_dir, sao.SAIWAICHOU, (pending or days[-1:] or [sao.now_stamp()[:10]])[0])
+
+
+# サイトがスランプグラフを出さなくなった店。グラフの無い台のページも、当り履歴が全部読めれば取り終えたとみなし、履歴から
+# 推定グラフを描く（2026-12-26 利用者の決定。sao_history.py）。
+HISTORY_STORES = {sao.NAKAKECHO}
 
 
 FOLLOW_STORES = {sao.SAIWAICHOU: '幸町', sao.NAKAKECHO: '名掛丁'}
@@ -245,20 +251,35 @@ def rack_row(payload, store, day, machine, stamp):
         raise ValueError(f"{payload.get('rack')}番台：数字（総回転数・初当り・大当り・スタート）がまだ表示されていません。もう一度取り込んでください。")
     points = [(float(x), float(y)) for x, y in payload.get('points') or []]
     zero = payload.get('baseline_y')
-    if len(points) < 2 or zero is None:
+    drawn = len(points) >= 2 and zero is not None
+    if not drawn and store not in HISTORY_STORES:
         raise ValueError(f"{payload.get('rack')}番台：グラフの線を読めません。")
+    wins, trouble = None, None
+    try:
+        wins = sao_history.rows_from_page(payload.get('hits'), day, hits=hits, total=total, last=last, exact=store in HISTORY_STORES)
+    except ValueError as error:
+        trouble = error
+    if wins is None and not drawn:
+        raise ValueError(f"{payload.get('rack')}番台：グラフが無く、{trouble}もう一度取り込んでください。")
     history = pachinko.hit_history(text, day)
     # 履歴は新しい10回分まで。数が合わない（読み込みの途中など）ときは、通常時の回転として使わない。
     sound = history is not None and len(history) == min(first, HISTORY_LIMIT) and all(h['games'] >= 0 for h in history)
     normal = sum(h['games'] for h in history) + last if sound else None
-    width = float(payload.get('width') or points[-1][0])
-    return dict(store=store, day=day, rack=int(payload['rack']), machine=machine, site='meruhen',
+    counted = len(history) if sound else None
+    whole = sound and first <= HISTORY_LIMIT
+    if wins is not None and sum(1 for w in wins if not w[3]) == first:   # 表には全部の当りがある
+        normal, counted, whole = sao_history.normal_starts(wins, last), first, True
+    width = float(payload.get('width') or points[-1][0]) if drawn else None
+    row = dict(store=store, day=day, rack=int(payload['rack']), machine=machine, site='meruhen',
                 total_starts=total, hits=hits, first_hits=first, chain_hits=hits - first if hits >= first else None,
                 max_hold=hold, last_start=last, hit_history=history,
-                normal_starts=normal, normal_hits=len(history) if sound else None,
-                graph=dict(zero_y=float(zero), points=[[round(x * DAY_WIDTH / width, 1), round(y, 1)] for x, y in points]),
-                net=net_of(points, zero, hold, total, normal if first <= HISTORY_LIMIT else None, axis_top(text)),
-                captured_at=stamp, detail_url=payload.get('source_url'))
+                normal_starts=normal, normal_hits=counted, captured_at=stamp, detail_url=payload.get('source_url'))
+    if wins is not None:
+        row['wins'] = wins
+    if drawn:
+        row.update(graph=dict(zero_y=float(zero), points=[[round(x * DAY_WIDTH / width, 1), round(y, 1)] for x, y in points]),
+                   net=net_of(points, zero, hold, total, normal if whole else None, axis_top(text)))
+    return row
 
 
 def next_step(data_dir, store, day, page_url):
@@ -271,7 +292,7 @@ def next_step(data_dir, store, day, page_url):
         db.close()
     # 確定した日は、確定前に取った台も取り直す。営業中の日は、グラフがまだの台だけ。
     closed = day in sao.past_days(store) or day < sao.now_stamp()[:10]
-    left = [r for r in rows if not (sao.is_complete(r) if closed else r.get('graph') or r.get('total_starts') == 0)]
+    left = [r for r in rows if not (sao.is_complete(r) if closed else sao.has_detail(r) or r.get('total_starts') == 0)]
     if left:
         rack = left[0]['rack']
         url = left[0].get('detail_url') or pachinko.with_rack(page_url, rack, day)
@@ -323,7 +344,8 @@ def save_rack(payload, data_dir):
         row = {**{k: listed[k] for k in ('list_url',) if listed.get(k)}, **row}
     _, problem = sao.save_rows(data_dir, [row])
     text, url = next_step(data_dir, store, day, payload.get('source_url'))
-    net = row['net']
-    amount = '差玉は不明' if net is None else f"差玉 約{net['value']:+,}"
+    guess = None if row.get('graph') else sao_history.estimate(row)
+    net = row.get('net') or (guess or {}).get('net')
+    amount = '差玉は不明' if net is None else f"{'推定' if guess else ''}差玉 約{net['value']:+,}"
     return (f"SAO {rack}番台（{sao.short(day)}）を保存しました（初当り{row['first_hits']}・大当り{row['hits']}・{amount}）。{text}"
             + (f'（{problem}）' if problem else '')), url

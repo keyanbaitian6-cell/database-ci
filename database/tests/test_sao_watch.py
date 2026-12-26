@@ -117,6 +117,8 @@ class SlotsTakenTests(unittest.TestCase):
         self.assertFalse(self.taken(morning), '保存が無い')
         self.save()
         self.assertFalse(self.taken(morning), '表だけで取った日（SAOのグラフも無い）')
+        with mock.patch('sao_watch.meruhen_sao.HISTORY_STORES', {SHOP}):
+            self.assertTrue(self.taken(morning), '当り履歴で取れる店は、表だけの日も取り直す')
         with mock.patch('sao_watch.core.has_graph', return_value=True):
             self.assertTrue(self.taken(morning))
             self.assertFalse(self.taken(NOW), '夜のうちは、窓の照合の印を待つ')

@@ -57,6 +57,27 @@ test('画面：差玉は約と幅を出し、文字はHTMLとして解釈しな�
   assert.equal((rack.match(/<tr><th scope="row">/g) ?? []).length, 5);
 });
 
+test('推定グラフ：サイトのグラフが無い日だけ使い、「推定」と書く。学習の差玉には使わない（2026-12-26）', () => {
+  const estimate = {graph: {zero_y: 200.5, points: [[0, 200.5], [180, 260], [370, 120]]}, net: {value: -5980, low: -9000, high: -4900, method: 'sao-history-v1'}, hold: 13400};
+  const shop = 'vegasnakakecho', base = {store: shop, starts: undefined, total_starts: 3045, normal_starts: 2800, normal_hits: 13, first_hits: 13, hits: 26, net: undefined, graph: undefined};
+  const sao = parseSao(doc(row({...base, rack: 274, estimate}), row({...base, rack: 275, estimate, net: {value: 1000, low: 1000, high: 1000}, graph: {zero_y: 190, points: [[0, 190], [370, 100]]}}),
+    row({...base, rack: 276}), row({...base, rack: 277, estimate: {net: {value: 'x'}, graph: 'x'}})));
+  const [guess, real, none, broken] = sao[shop]['2026-12-21'];
+  assert.deepEqual([guess.net.guess, guess.net.value, guess.graph.points.length], [true, -5980, 3]);
+  assert.deepEqual([real.net.guess, real.net.value, real.graph.points.length], [undefined, 1000, 2]);
+  assert.deepEqual([none.net, none.graph, broken.net, broken.graph], [null, null, null, null]);
+  const day = saoDayHtml(sao, shop, '2026-12-21', '12月21日');
+  assert.equal((day.match(/class="sao-guess"/g) ?? []).length, 1);
+  assert.match(day, /推定<\/span> 約-6,000/);
+  assert.match(day, /274番台の推定グラフ/);
+  assert.match(day, /275番台の差玉グラフ/);
+  assert.match(day, /当り履歴（時刻・回転数・出玉）から計算/);
+  const rack = saoRackHtml(sao, shop, 275, '2026-12-21', '12月21日', d => d);
+  assert.ok(!rack.includes('推定</span>') && !rack.includes('当り履歴（時刻'));
+  assert.match(saoRackHtml(sao, shop, 274, '2026-12-21', '12月21日', d => d), /-9,000〜-4,900/);
+  assert.match(saoSection(sao, d => d), /推定<\/span> 約-/);
+});
+
 test('3店舗別のまとめ：店ごとに「この日」と「これまで」。足し合わせず、記録の無い店・日もそう書く', () => {
   const sao = parseSao(doc(row(), row({rack: 310, net: null}), row({day: '2026-12-22', net: {value: -4000, low: -4000, high: -4000}}),
     row({store: 'saiwaichou', day: '2026-12-22', net: {value: 7000, low: 7000, high: 7000}})));

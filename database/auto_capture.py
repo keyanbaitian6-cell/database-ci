@@ -317,6 +317,12 @@ AUTO_CAPTURE_JS = r'''
       graphMissingSince = {url: location.href, since: Date.now()};
     return Date.now() - graphMissingSince.since >= GRAPH_NUMBERS_WAIT_MS;
   };
+  // グラフはあるのにSAOの当り履歴がそろわないとき、待つのも同じ時間まで（過ぎたら履歴なしで保存する）。
+  let hitsPendingSince = null;
+  const hitsWaited = () => {
+    if (!hitsPendingSince || hitsPendingSince.url !== location.href) hitsPendingSince = {url: location.href, since: Date.now()};
+    return Date.now() - hitsPendingSince.since >= GRAPH_NUMBERS_WAIT_MS;
+  };
   window.__databaseAutoProbe = () => {
     if (autoCancelled || autoChanging) return {error: '切り替え待ち'};
     const waiting = autoWaitReason();
@@ -338,13 +344,14 @@ AUTO_CAPTURE_JS = r'''
     const payload = JSON.parse(raw);
     if (payload.graph_missing) {
       if (graphMissingSettled())
-        return {kind: 'graph_missing', url: location.href, ...id, displayed_day: payload.displayed_day};
+        return payload.hits ? {kind, raw, url: location.href} : {kind: 'graph_missing', url: location.href, ...id, displayed_day: payload.displayed_day};
       return {error: 'サイトにグラフがありません。出るかどうか少し待っています。'};
     }
     graphMissingSince = null;
     if (payload.error) return {error: payload.error};
     if (kind === 'graph' && graphNumbersPending(payload))
       return {error: '台の数値（総回転数・最大持玉など）の表示待ち'};
+    if (payload.hits_pending && !hitsWaited()) return {error: '当り履歴の表示待ち'};
     return {kind, raw, url: location.href};
   };
   window.__databaseAutoMoveMachine = revision => {

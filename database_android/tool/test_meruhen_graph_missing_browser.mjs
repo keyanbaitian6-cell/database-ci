@@ -22,9 +22,9 @@ try {
   let content = '';
   await page.route('**/*', route => route.fulfill({status: 200, contentType: 'text/html; charset=utf-8',
     body: `<html><head><meta charset="utf-8"></head><body>${content}</body></html>`}));
-  const open = async (rack, body, tables_only = false) => {
+  const open = async (rack, body, tables_only = false, at = url) => {
     content = body;
-    await page.goto(url(rack));
+    await page.goto(at(rack));
     await page.evaluate(tables_only => {
       window.pywebview = {api: {
         retry_page: async () => {}, progress: async () => JSON.stringify({text: ''}),
@@ -52,6 +52,9 @@ try {
   await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), svg);
   await later();
   assert.equal((await probe()).kind, 'graph');
+  // スロットの台は、操作カードに「SAO」の文字があっても、SAOの当り履歴を待たない（待つと1台ごとに20秒遅くなる）。
+  await open(449, numbers(449) + '<p>Lソードアート・オンライン</p><p>初当り 3</p>' + svg);
+  assert.equal((await probe()).kind, 'graph');
 
   // 台の番号・数値が出ていない画面（読み込み途中・エラー・別の台）は、いくら待ってもグラフなしとしない。
   for (const body of ['', '<p>ただいま混み合っています</p>', '<p>450番台</p>', numbers(451)]) {
@@ -61,6 +64,36 @@ try {
     const result = await probe();
     assert.equal(result.kind, undefined, body);
     assert.match(result.error, /グラフを検出できません/);
+  }
+
+  // 名掛丁のSAO（2026-12-26）：グラフが無くても、当り履歴の表が全部そろえば取り込む。表はページの中にあるだけで、画面には
+  // 出ていない。初めは9回分だけなので「続きを見る」を押す。日付が違う・そろわない・ほかの店では、グラフなしのまま。
+  const sao = (rack, {hits = 11, day = '2026/12/25', stuck = false} = {}) => `<p>eｿｰﾄﾞｱｰﾄ･ｵﾝﾗｲﾝ ﾌｧﾝﾄﾑMJ6</p><p>${rack}番台</p>
+    <select><option selected>2026/12/25</option></select><p>大当り</p><p>88888</p><p>${hits}</p><p>総回転数</p><p>888888</p><p>3045</p><p>初当り</p><p>888888</p><p>6</p><p>最大持玉</p><p>13500</p><p>当り履歴</p>
+    <div style="display: none"><div class="bonus_history_area table"><p class="date">${day}  (1日前)</p><div class="sum">累計出玉数：2,970<br><span>目安</span></div><table><tbody>
+    <tr class="wintitle"><th>回数</th><th>時刻</th><th>スタート</th><th>出玉</th><th>種別</th></tr></tbody></table><a class="next_page">続きを見る</a></div></div><script>
+    const body = document.querySelector('.bonus_history_area tbody'), more = document.querySelector('.next_page');
+    const add = (from, to) => { for (let i = from; i <= to; i++) body.insertAdjacentHTML('beforeend',
+      '<tr class="winlist"><td>' + i + '</td><td>1' + (i % 10) + ':03</td><td>10</td><td>270</td><td><span>' + (i % 2 ? '大当' : '確変') + '</span></td></tr>'); };
+    window.clicks = 0; add(1, Math.min(9, ${hits}));
+    more.onclick = () => { window.clicks++; if (${stuck}) return; setTimeout(() => { add(10, ${hits}); more.style.display = 'none'; }, 50); };</script>`;
+  const vegas = rack => `https://vegasmobile.pt.teramoba2.com/hl-117/standgraph?dai_hall_id=2737&rack_no=${rack}&target_date=2026-12-25`;
+  const settle = async () => { await probe(); await page.waitForTimeout(200); await later(); return probe(); };
+  await open(274, sao(274), false, vegas);
+  const found = await settle();
+  assert.equal(found.kind, 'graph', JSON.stringify(found));
+  const raw = JSON.parse(found.raw);
+  assert.deepEqual([raw.store, raw.rack, raw.target_date, raw.points, raw.baseline_y, raw.error], ['vegasnakakecho', 274, '2026-12-25', [], null, undefined]);
+  assert.deepEqual([raw.hits.rows.length, raw.hits.rows[0], raw.hits.rows[10][0], raw.hits.paid], [11, ['1', '11:03', '10', '270', '大当'], '11', '2,970']);
+  assert.equal(await page.evaluate(() => window.clicks), 1);
+  assert.match(raw.page_text, /大当り[\s\S]*88888/);
+
+  await open(275, sao(275, {hits: 0}), false, vegas);
+  assert.deepEqual(JSON.parse((await settle()).raw).hits.rows, [], '当りの無い台は、空の履歴');
+  for (const [name, rack, body, at] of [['別の日', 276, sao(276, {day: '2026/12/24'}), vegas], ['続きが出ない', 277, sao(277, {stuck: true}), vegas],
+    ['幸町', 306, sao(306), url], ['スロットの台', 448, numbers(448), vegas]]) {
+    await open(rack, body, false, at);
+    assert.equal((await settle()).kind, 'graph_missing', name);
   }
 
   // 表だけのときは今までどおり、待たずに一覧へ戻る。

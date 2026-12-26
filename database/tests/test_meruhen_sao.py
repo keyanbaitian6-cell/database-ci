@@ -356,6 +356,15 @@ class MeruhenSaoTests(unittest.TestCase):
         meruhen_sao.save_list(list_payload('2026-12-21', self.ONE), self.data)
         self.assertEqual(parse_qs(urlparse(meruhen_sao.list_url(self.data, sao.SAIWAICHOU, '2026-12-22')).query)['machine_name'], ['eSAO MJ6'])
 
+    def test_nakakecho_goes_on_after_a_tables_only_night(self):
+        """グラフが無く表だけで取った夜も、名掛丁は当り履歴で取れるのでSAOへ続く。台のページを開くので表だけは外す（2026-12-26）。"""
+        top = 'https://vegasmobile.pt.teramoba2.com/hl-117/standlist_pachi?kind_code=P&machine_name=eSAO%2BMJ6&target_date='
+        meruhen_sao.save_list(dict(list_payload('2026-12-21', self.ONE), store=sao.NAKAKECHO, source_url=top + '2026-12-21'), self.data)
+        bridge = self.finished_slots(sao.NAKAKECHO, tables_only=True)
+        self.assertFalse(self.close(bridge))
+        bridge._window.load_url.assert_called_once()
+        self.assertFalse(bridge.get_auto_capture()['tables_only'])
+
     def test_trouble_closes_the_window_and_rests(self):
         """保存できない・進まない・接続が切れたときは、理由を残して閉じる。ほかの窓は1時間は同じことを繰り返さない。"""
         def stuck(bridge):

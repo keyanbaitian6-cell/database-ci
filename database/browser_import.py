@@ -503,14 +503,41 @@ GRAPH_EXTRACT_BODY = READ_DAY_JS + r'''
   // 種別（kind_code）は Python 側で見る：パチンコの台のページ（pachinko.py）も同じ作りのため。
   const kind = new URL(location.href).searchParams.get('kind_code');
   const svg = document.querySelector('svg.today');
+  // SAO だけ：当り履歴の表（一覧表示。画面に出していなくてもページの中にある）を全部読む（sao_history.py、2026-12-26）。
+  // 初めは9回分だけなので「続きを見る」を押す（サイトへの通信は起きない）。まだそろわなければ hits_pending。
+  const readHits = () => {
+    const shown = document.body ? document.body.innerText || '' : '';
+    // 機種名の行（「eSAO…」「eソードアート…」）だけを見る。操作カードの「幸町のSAO」やスロットの「Lソードアート…」には反応しない。
+    if (!/^\s*e\s*(SAO|ソードアート)/m.test(shown.normalize('NFKC')) || !shown.includes('初当り')) return {};
+    const table = document.querySelector('.bonus_history_area.table');
+    const count = shown.match(/大当り\s+8{3,}\s+(\d+)/), day = readTargetDay();
+    if (count && day && Number(count[1]) === 0) return {hits: {day: day.replace(/-/g, '/'), rows: [], paid: null}};
+    if (!table || !count) return {hits_pending: true};
+    const textOf = el => (el ? el.textContent.trim() : '');
+    const rows = Array.from(table.querySelectorAll('tr.winlist')).map(r => Array.from(r.cells).map(textOf));
+    const date = textOf(table.querySelector('p.date')), paid = textOf(table.querySelector('.sum')).match(/：\s*([\d,]+)/);
+    if (!day || !date.startsWith(day.replace(/-/g, '/'))) return {hits_pending: true};
+    if (rows.length !== Number(count[1])) {
+      const more = table.querySelector('a.next_page');
+      if (more && more.style.display !== 'none') more.click();
+      return {hits_pending: true};
+    }
+    return {hits: {day: date, rows, paid: paid ? paid[1] : null}};
+  };
   // graph_missing：台の番号・数値は出ているのに、グラフの欄だけが無いページ（2026-12-26 ベガス名掛丁）。
   // 読み込み途中・エラーの画面は番号や数値が無いので、ここには入れない。
   if (!svg) {
     const rackNo = new URL(location.href).searchParams.get('rack_no');
     const shown = document.body ? document.body.innerText || '' : '';
-    return JSON.stringify({error: 'グラフを検出できません。個別台のグラフ画面を表示してください。',
-      graph_missing: !!rackNo && shown.includes(rackNo + '番台') && /総回転数|最大持玉|当り履歴/.test(shown),
-      displayed_day: readDisplayedDay()});
+    const graph_missing = !!rackNo && shown.includes(rackNo + '番台') && /総回転数|最大持玉|当り履歴/.test(shown);
+    const store = __dbDetectStore(location.hostname, location.pathname);
+    const found = graph_missing && HISTORY_STORES_JS.includes(store) ? readHits() : {};
+    if (!found.hits) return JSON.stringify({error: 'グラフを検出できません。個別台のグラフ画面を表示してください。',
+      graph_missing, displayed_day: readDisplayedDay(), ...found});
+    const at = shown.indexOf('台データ情報');
+    return JSON.stringify({graph_missing, ...found, kind_code: kind, store, machine: null, rack: Number(rackNo),
+      page_text: shown.slice(at >= 0 ? at : 0, (at >= 0 ? at : 0) + 20000), points: [], baseline_y: null,
+      target_date: readTargetDay(), displayed_day: readDisplayedDay(), source_url: location.href});
   }
   const path = svg.querySelector('.path-slump path');
   const zero = svg.querySelector('.back-line-middle line');
@@ -572,7 +599,7 @@ GRAPH_EXTRACT_BODY = READ_DAY_JS + r'''
   const from = bodyText.indexOf('台データ情報');
   const page_text = bodyText.slice(from >= 0 ? from : 0, (from >= 0 ? from : 0) + 20000);
   return JSON.stringify({
-    kind_code: kind, info, page_text,
+    kind_code: kind, info, page_text, ...readHits(),
     points, baseline_y: Number(zero.getAttribute('y1')), width, height,
     games: numOf('.info_soukaiten'), bb: numOf('.info_big'), rb: numOf('.info_reg'),
     max_hold: numOf('.info_max_mochidama'),
@@ -581,7 +608,7 @@ GRAPH_EXTRACT_BODY = READ_DAY_JS + r'''
     rack_scope,
     machine: machine || null, store, source_url: location.href,
   });
-'''
+'''.replace('HISTORY_STORES_JS', json.dumps(sorted(meruhen_sao.HISTORY_STORES)))
 
 # サイトが機種の表の代わりに出す「台情報なし」の文（2026-10-11、長町南の10/10の
 # Sハイパーラッシュで「該当する台情報が見つかりませんでした」）。取り込みカードのJSもこれを使う。
@@ -1013,7 +1040,11 @@ OVERLAY_JS = (
     "      const id = pageIdentity();\n"
     "      if (id.rack !== null) {\n"
     "        if (tablesOnly) { await moveToNextRack(); return; }\n"
-    "        const result = extractGraph();\n"
+    "        let result = extractGraph();\n"
+    "        for (let i = 0; i < 6 && JSON.parse(result).hits_pending; i++) {\n"
+    "          await new Promise(done => setTimeout(done, 500));\n"
+    "          result = extractGraph();\n"
+    "        }\n"
     "        status.textContent = 'グラフを送信しました。';\n"
     "        window.pywebview.api.submit_graph(result);\n"
     "      } else if (id.machine) {\n"
@@ -2280,7 +2311,7 @@ class _Bridge:
 
     def start_follow(self):
         """この窓がスロットの残り0を確かめて終わったなら、閉じる前に続けてその店のSAOを取り始める（2026-12-25 利用者の決定）。
-        始めたら True。ほかの窓が取っている・まだの日が無い・表だけの取り込みのときは False（今までどおり閉じる）。"""
+        始めたら True。ほかの窓が取っている・まだの日が無い・表だけの取り込み（名掛丁を除く）のときは False（今までどおり閉じる）。"""
         store, self._slots_done = self._slots_done, None
         if store is None or self.following():
             return False
@@ -2299,6 +2330,7 @@ class _Bridge:
             return False
         self._note('sao_follow', event='start', store=store, target=follow.url[-10:])
         self._follow = follow
+        self._tables_only = self._tables_only_auto = False   # SAOは台のページまで開く
         self.set_target_day('')
         self.set_auto_capture(True, self._auto.state()['seconds'])
         self._auto.pause('ON・続けてSAOの台一覧を開いています')
@@ -2375,8 +2407,8 @@ class _Bridge:
                         self._auto.run_current(generation, lambda: self._window.evaluate_js(
                             'window.__databaseAutoMoveMachine(' + str(generation) + ')'))
                     elif self.following() and probe.get('kind') == 'graph_missing':
-                        # SAOの台は表だけでは残せないので、これまでどおり待つ（進まなければ check_follow が終える）。
-                        self._auto.pause('ON・待機：グラフを検出できません。', generation)
+                        # グラフも当り履歴も読めない台は残せないので、待つ（進まなければ check_follow が終える）。
+                        self._auto.pause('ON・待機：グラフも当り履歴も読めません。', generation)
                     elif probe.get('kind') in ('no_racks', 'table_only_return', 'graph_missing'):
                         # 「台情報なし」はその機種を飛ばす。表だけモードの台ページは一覧へ戻る。
                         # グラフの欄が無い台は飛ばし、続くようなら表だけに切り替える。
@@ -2686,7 +2718,9 @@ class _Bridge:
                     coverage = ((request.get('store'), target_day, floor, checked_list)
                                 if target_day and floor is not None and not self._tables_only else None)
                     # 完了の文より先に決める（見張りのスレッドは完了の文を見て窓を閉じる）。
-                    self._slots_done = None if self._tables_only else request.get('store')
+                    # 表だけの取り込みのあとは続けない。ただし、当り履歴だけで取れる店（名掛丁）は続ける（2026-12-26）。
+                    self._slots_done = (request.get('store') if not self._tables_only
+                                        or request.get('store') in meruhen_sao.HISTORY_STORES else None)
                     self._complete_capture(f'{message}（自動取り込みを停止しました）', state['seconds'], coverage)
         return result
 
