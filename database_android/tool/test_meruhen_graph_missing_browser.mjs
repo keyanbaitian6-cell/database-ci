@@ -105,6 +105,11 @@ try {
   for (let i = 0; i < 3; i++) { slow.push((await probe()).kind); await page.waitForTimeout(100); await later(); }
   assert.deepEqual(slow, [undefined, undefined, 'graph']);
 
+  // 最大持玉の欄が無くなっても、待ち続けずに履歴を読んで進む。
+  await open(276, sao(276).replace('<p>最大持玉</p><p>13500</p>', ''), false, vegas);
+  const plain = await settle();
+  assert.deepEqual([plain.kind, JSON.parse(plain.raw).hits.rows.length], ['graph', 11], JSON.stringify(plain));
+
   await open(275, sao(275, {hits: 0}), false, vegas);
   assert.deepEqual(JSON.parse((await settle()).raw).hits.rows, [], '当りの無い台は、空の履歴');
   for (const [name, rack, body, at] of [['別の日', 276, sao(276, {day: '2026/12/24'}), vegas], ['続きが出ない', 277, sao(277, {stuck: true}), vegas],

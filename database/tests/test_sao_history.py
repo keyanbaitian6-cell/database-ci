@@ -71,7 +71,7 @@ class EstimateTests(unittest.TestCase):
         """通常時は減り、出玉はそのまま足し、確変の当りまでの回転では減らさない。"""
         guess = sao_history.estimate(self.ROW)
         use = 250 / sao_history.SPINS_PER_250
-        end = 4570 - 1687 * use
+        end = 4570 - (1687 - 3) * use   # 確変が終わったあとの3回転（電サポ2回＋残保留1個）も減らさない
         self.assertEqual(guess['net']['value'], int(round(end, -1)))
         self.assertLess(guess['net']['low'], guess['net']['value'])
         self.assertGreater(guess['net']['high'], guess['net']['value'])
@@ -91,8 +91,41 @@ class EstimateTests(unittest.TestCase):
         self.assertIsNone(sao_history.estimate({**self.ROW, 'max_hold': 9000}))
         self.assertIsNone(sao_history.estimate({**self.ROW, 'max_hold': 1000}))
 
+    # 谷（1,000回転のあと）から山（最後の当り）まで。間の通常の回転は 603・53・20 で、確変のあとの3回転ずつを除くと 670。
+    LONG = [[600, 1000, 1400, 0], *([605 + i, 3, 1400, 1] for i in range(8)), [700, 603, 1400, 0], *([705 + i, 2, 1400, 1] for i in range(8)),
+            [800, 53, 280, 0], [900, 20, 1400, 0]]
+    PAID = 1400 * 19 + 280
+
+    def test_the_line_is_fitted_to_the_maximum_hold(self):
+        """谷から山までに打った玉数は最大持ち玉から分かる。線はそこに合い、その回り方で残りの減り方も少し直す。"""
+        inside, paid, last, use = 670, self.PAID, 1000, 250 / sao_history.SPINS_PER_250
+        ends = {}
+        for name, per in (('よく回る', use * .9), ('ふつう', use), ('回らない', use * 1.1)):
+            hold = round(paid - inside * per)
+            guess = sao_history.estimate(dict(wins=self.LONG, last_start=last, max_hold=hold))
+            self.assertEqual(guess['hold'], round(hold, -1), name)
+            ends[name] = guess['net']['value']
+            # 谷より前（1,000回転）と山のあと（1,000回転）は、いつもの率からその台の率へ少しだけ寄せる。
+            outside = (paid - inside * per - guess['net']['value']) / 2000
+            self.assertTrue(min(per, use) - .01 <= outside <= max(per, use) + .01, (name, outside))
+            self.assertLess(abs(outside - use), abs(per - use) * .5 + .01, name)
+        self.assertTrue(ends['よく回る'] > ends['ふつう'] > ends['回らない'])
+
+    def test_a_small_difference_without_normal_spins_goes_to_the_payouts(self):
+        guess = sao_history.estimate({**self.ROW, 'max_hold': 4200})
+        self.assertEqual(guess['hold'], 4200)
+        self.assertAlmostEqual(guess['net']['value'], sao_history.estimate(self.ROW)['net']['value'] - 90, delta=10)
+
+    def test_still_drawn_after_the_site_stops_showing_the_maximum_hold(self):
+        """広告宣伝ガイドライン第4版で最大持ち玉が消えても（2027-02 の見込み）、推定は続ける。合わせられないぶん幅は広い。"""
+        known = dict(wins=self.LONG, last_start=1000, max_hold=round(self.PAID - 670 * 250 / 18.7))
+        fitted, alone = sao_history.estimate(known), sao_history.estimate({**known, 'max_hold': None})
+        self.assertAlmostEqual(fitted['net']['value'], alone['net']['value'], delta=10)
+        width = lambda guess: guess['net']['high'] - guess['net']['low']
+        self.assertGreater(width(alone), width(fitted) * 1.1)
+
     def test_nothing_to_draw(self):
-        for change in (dict(wins=None), dict(last_start=None), dict(max_hold=None), dict(wins=[], last_start=0)):
+        for change in (dict(wins=None), dict(last_start=None), dict(wins=[], last_start=0)):
             self.assertIsNone(sao_history.estimate({**self.ROW, **change}))
         only_loss = sao_history.estimate(dict(wins=[], last_start=187, max_hold=0))
         self.assertEqual(only_loss['net']['value'], -2500)
@@ -132,6 +165,19 @@ class SaveTests(unittest.TestCase):
         record = self.exported()
         self.assertFalse({'graph', 'net', 'wins'} & set(record), '推定を、本物のグラフ・差玉の名前では渡さない')
         self.assertEqual(record['estimate'], sao_history.estimate(row))
+
+    def test_a_page_without_the_maximum_hold_is_saved_and_estimated(self):
+        for name, gone in (('項目ごと無い', '最大持玉\n888888\n4310\n'), ('値だけ無い', '4310\n')):
+            with self.subTest(name):
+                page = payload(hits=found())
+                self.assertIn(gone, page['page_text'])
+                page['page_text'] = page['page_text'].replace(gone, '')
+                text, _ = meruhen_sao.save_rack(page, self.data)
+                self.assertIn('推定差玉 約', text)
+                row = self.stored()
+                self.assertIsNone(row['max_hold'])
+                self.assertTrue(sao.is_complete(row))
+                self.assertIn('graph', self.exported()['estimate'])
 
     def test_the_real_graph_always_wins(self):
         meruhen_sao.save_rack(payload(hits=found()), self.data)

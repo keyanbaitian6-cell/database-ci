@@ -58,7 +58,7 @@ test('画面：差玉は約と幅を出し、文字はHTMLとして解釈しな�
 });
 
 test('推定グラフ：サイトのグラフが無い日だけ使い、「推定」と書く。学習の差玉には使わない（2026-12-26）', () => {
-  const estimate = {graph: {zero_y: 200.5, points: [[0, 200.5], [180, 260], [370, 120]]}, net: {value: -5980, low: -9000, high: -4900, method: 'sao-history-v1'}, hold: 13400};
+  const estimate = {graph: {zero_y: 200.5, points: [[0, 200.5], [180, 260], [370, 120]]}, net: {value: -5980, low: -9000, high: -4900, method: 'sao-history-v2'}, hold: 13400};
   const shop = 'vegasnakakecho', base = {store: shop, starts: undefined, total_starts: 3045, normal_starts: 2800, normal_hits: 13, first_hits: 13, hits: 26, net: undefined, graph: undefined};
   const sao = parseSao(doc(row({...base, rack: 274, estimate}), row({...base, rack: 275, estimate, net: {value: 1000, low: 1000, high: 1000}, graph: {zero_y: 190, points: [[0, 190], [370, 100]]}}),
     row({...base, rack: 276}), row({...base, rack: 277, estimate: {net: {value: 'x'}, graph: 'x'}})));
@@ -76,6 +76,10 @@ test('推定グラフ：サイトのグラフが無い日だけ使い、「推�
   assert.ok(!rack.includes('推定</span>') && !rack.includes('当り履歴（時刻'));
   assert.match(saoRackHtml(sao, shop, 274, '2026-12-21', '12月21日', d => d), /-9,000〜-4,900/);
   assert.match(saoSection(sao, d => d), /推定<\/span> 約-/);
+  // サイトが最大持ち玉を出さなくなっても（2027-02 の見込み）、推定の線と差玉は出る。
+  const alone = parseSao(doc(row({...base, rack: 274, estimate, max_hold: undefined})));
+  assert.equal(alone[shop]['2026-12-21'][0].hold, null);
+  assert.match(saoRackHtml(alone, shop, 274, '2026-12-21', '12月21日', d => d), /274番台の推定グラフ/);
 });
 
 test('3店舗別のまとめ：店ごとに「この日」と「これまで」。足し合わせず、記録の無い店・日もそう書く', () => {
