@@ -24,6 +24,22 @@ const longName='L スマスロ 長い機種名の折り返しを確認するテ�
 function historyBase(store){return {version:2,store,symbols:store==='saiwaichou'?['優','良']:['😍','😀'],weeks:
   ['2026-10-05','2026-10-12','2026-10-19'].map(from=>({type:'バラエティ',from,to:new Date(Date.parse(from+'T00:00:00Z')+6*86400000).toISOString().slice(0,10),
     machines:['機種A',longName].map((name,i)=>({name,record_name:name,count:1,results:[...(i?['']: [store==='saiwaichou'?'優':'😍']),...Array(6).fill('')]}))}))};}
+// トップのボタンは、起動時のGoogleドライブの更新が終わり、位置が止まってから押す。更新の案内やまとめが出入りする間は
+// ボタンが上下に20〜100pxほど動く。遅いCIではその途中で押して、すぐ上の「日次学習」の画面が開き、次のボタンを30秒待って
+// 時間切れになった（11月末・12月上旬・2026-12-28 の3回）。
+async function pressHomeButton(page,name){
+  await page.getByText(/^Googleドライブから自動で読み込み：/).first().waitFor({state:'attached',timeout:60000});
+  await page.getByText('Googleドライブの最新を確認しています…',{exact:true}).first().waitFor({state:'detached',timeout:60000});
+  const button=page.getByRole('button',{name,exact:true});
+  await button.waitFor({timeout:60000});await button.scrollIntoViewIfNeeded();
+  const limit=Date.now()+60000;
+  for(let last=null,since=Date.now();Date.now()-since<500;await page.waitForTimeout(50)){
+    if(Date.now()>limit) throw new Error(`「${name}」のボタンの位置が止まらない`);
+    const box=JSON.stringify(await button.boundingBox({timeout:1000}).catch(()=>null));
+    if(box==='null'||box!==last){last=box;since=Date.now();}
+  }
+  await button.click();
+}
 try{
   for(const width of [320,393,1280]) for(const store of ['saiwaichou','nagamachiminami']){
     const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});
@@ -48,7 +64,7 @@ try{
       await page.goto(origin+prefix);
       await page.waitForSelector('flt-glass-pane',{state:'attached',timeout:60000});
       const placeholder=page.locator('flt-semantics-placeholder');if(await placeholder.count())await placeholder.evaluate(e=>e.click());
-      await page.getByRole('button',{name:title[store],exact:true}).click({timeout:60000});
+      await pressHomeButton(page,title[store]);
       if(store==='nagamachiminami'){
         await page.getByRole('button',{name:/4台構成/}).click();
         await page.getByRole('menuitem',{name:'バラエティ',exact:true}).click();
