@@ -2185,6 +2185,9 @@ class _Bridge:
         self._slots_done = None
         self._follow = None
         self._note = lambda kind, **data: None  # 窓の動きの記録（meruhen-browser.log）。run_session が決める
+        self._flash = lambda on: None  # タスクバーの点滅。run_session が窓の題名で決める
+        self._person = ''              # 人を待っている理由の文（待っていなければ空）
+        self._person_at = 0.0          # 次に人を待つ画面かを確かめる時刻
         self._advance_generation = None
         self._auto_session = 0
         self._advance_session = None
@@ -2579,25 +2582,66 @@ class _Bridge:
 
     def _needs_person(self):
         """人が済ませる画面か（人間認証・規約・ログインなどの対象外のページ・別の店）。自動では読み込み直さない。"""
+        return bool(self._person_screen())
+
+    def _person_screen(self):
+        """人が済ませる画面なら、その理由の文。そうでなければ ''。読み込みの途中・固まったページなど、分からなければ None。"""
         if self._connection.showing_error or self._browser_failure is not None:
-            return False
+            return ''
         url = self._current_url()
-        if not url or url == 'about:blank' or url.startswith('data:') or cookie_page(url):
-            return False
-        if not is_allowed_url(url) or check_page_message(url):
-            return True
-        if self._connection.failure is None:
-            parsed = urlparse(self._resume.target or self._start_url)
+        if not url or url == 'about:blank' or url.startswith('data:'):
+            return None
+        if cookie_page(url):
+            return ''
+        if check_page_message(url):
+            return check_page_message(url)
+        if not is_allowed_url(url):
+            return '対象外のページです。'
+        # 単独の窓はどれも長町南の入口から開く。取り込むページをまだ読めていなければ、どの店の窓かは決まっていない。
+        own = self._resume.target or (self._start_url if self._bulk or self._starting else None)
+        if own and self._connection.failure is None:
+            parsed = urlparse(own)
             store = store_from_url_parts(parsed.hostname, parsed.path)
             if store is not None and page_kind(url, store) == 'other_store':
-                return True
+                return '別の店のページです。'
         if not self._overlay_ready.is_set():
-            return False
+            return None
         try:
             waiting = self._window.evaluate_js('window.__databaseAutoWaitReason && window.__databaseAutoWaitReason()')
         except Exception:  # noqa: BLE001 - 固まったページ。読み込み直してよい
-            return False
-        return isinstance(waiting, dict) and '確認画面' in str(waiting.get('error'))
+            return None
+        reason = str(waiting.get('error')) if isinstance(waiting, dict) else ''
+        if '確認画面' in reason:
+            return reason.removeprefix('ON・')
+        return None if '待ち' in reason else ''   # 読み込み・通信の途中
+
+    def check_person(self):
+        """人を待って止まった窓を、タスクバーの点滅で知らせて記録に残す。済んだら点滅を止める（見張りの周回ごと）。
+
+        2026-12-28：最小化した名掛丁の窓2つが確認の画面で約6時間待ち、記録にも残らなかった（利用者「はい」）。一括の窓が
+        スロットを取っている間は、BulkStart.report が同じことをする。自動の再開をやめた窓も、人を待つので知らせる。"""
+        if monotonic() < self._person_at:
+            return
+        try:
+            if self._completed or not (self._wanted() or self._gave_up):
+                reason = ''
+            elif self._gave_up:
+                reason = self._gave_up
+            elif not self._person and self._resume.waited() < meruhen_resume.PERSON_AFTER:
+                return
+            else:
+                reason = self._person_screen()
+        finally:
+            self._person_at = monotonic() + BulkStart.IDLE_CHECK_SECONDS
+        if reason is None or reason == self._person:
+            return
+        turned, self._person = bool(reason) != bool(self._person), reason
+        if not reason:
+            self._note('auto_person_done')
+        elif not self._gave_up:        # あきらめた理由は auto_gave_up に残してある
+            self._note('auto_person', reason=reason[:160], place=page_place(self._current_url()))
+        if turned:
+            self._flash(bool(reason))
 
     def _resume_target(self):
         """止まった窓を、どのページから再開するか。None なら再開しない（取り込むページにまだ着いていない単独の窓）。"""
@@ -4033,6 +4077,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
         if placement.get('x') is not None:
             placement['x'] = placement['x'] - offset
             placement['y'] = max(0, placement['y'] - offset)
+    bridge._flash = lambda on: flash_taskbar(title, on)
     window = webview.create_window(title, start_url,
                                     width=placement['width'], height=placement['height'],
                                     x=placement['x'], y=placement['y'], js_api=bridge)
@@ -4133,6 +4178,11 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
                 bridge._resume.alive()
                 error_log.record(data_dir, 'meruhen.auto.resume', error, detail=window_detail)
             may_capture = starter is None or bridge._follow is not None
+            if may_capture:
+                try:
+                    bridge.check_person()
+                except Exception as error:  # noqa: BLE001 - 知らせだけ。失敗しても取り込みは続ける
+                    error_log.record(data_dir, 'meruhen.auto.person', error, detail=window_detail)
             if starter is not None and not may_capture and starter.quiet(bridge):
                 # 確かめを間引く回。保存中は、次の取り込みの時刻を保存の終わりから数え直す（_auto_tick と同じ）。
                 if any(child.poll() is None for child in bridge._children):

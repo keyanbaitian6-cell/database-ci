@@ -129,6 +129,8 @@ class Case(unittest.TestCase):
         self.bridge._auto = AutoCapture(lambda: self.now)
         self.bridge._resume = meruhen_resume.Resume(lambda: self.now, lambda: datetime(2026, 12, 27, 7, 0, 0))
         self.bridge._note = lambda kind, **data: self.notes.append((kind, data))
+        self.flashes = []
+        self.bridge._flash = self.flashes.append
         self.window = self.bridge._window = Window(url or slot(store, 51))
         for name, value in values.items():
             setattr(self.bridge, name, value)
@@ -150,6 +152,7 @@ class Case(unittest.TestCase):
     def turn(self):
         """見張りの1周（run_session と同じ順）。"""
         self.bridge._check_resume()
+        self.bridge.check_person()
         self.bridge.check_follow()
         if not self.bridge._poll_advance():
             self.bridge._auto_tick()
@@ -584,6 +587,110 @@ class NeverReloadTests(Case):
         self.assertEqual(self.env[bi.UNATTENDED_ENV], '0')
 
 
+class CallPersonTests(Case):
+    """人を待つ画面で止まった単独の窓を、タスクバーの点滅で知らせて記録に残す（2026-12-28、確認の画面で約6時間待っていた）。"""
+
+    def stop(self, store='saiwaichou', url=None, wait=CHALLENGE):
+        self.open(store)
+        page = self.window.url
+        self.arrive(page, self.page(page))
+        self.bridge._resume.shown(page)
+        self.arrive(url or page, wait=wait)
+        return page
+
+    @each_store
+    def test_flashes_once_until_the_screen_is_done(self, store):
+        self.notes.clear()
+        page = self.stop(store)
+        self.pass_time(4)
+        self.assertEqual(self.flashes, [], '進んでいないと分かるまでは調べない')
+        self.pass_time(3)
+        self.assertEqual((self.flashes, self.kinds()), ([True], ['auto_person']))
+        self.assertIn('確認画面で待機中', self.notes[0][1]['reason'])
+        self.assertTrue(self.notes[0][1]['place'])
+        self.pass_time(6 * 3600, step=20)
+        self.assertEqual((self.flashes, self.kinds(), self.window.loads), ([True], ['auto_person'], []), '6時間待っても1回だけ')
+        self.arrive(page, self.page(page))            # 人が済ませた
+        self.pass_time(2)
+        self.assertEqual((self.flashes, self.kinds()), ([True, False], ['auto_person', 'auto_person_done']))
+
+    def test_each_screen_for_a_person(self):
+        base = 'https://meruhenworld.pt.teramoba2.com/'
+        for url, wait, text in ((base + 'saiwaichou/protection_redirect', CHALLENGE, '利用規約'),
+                                (base + 'nagamachiminami/rack_info', {'error': 'ON・対象ページ待ち'}, '別の店'),
+                                (base + 'login', None, '対象外')):
+            with self.subTest(text):
+                self.notes.clear()
+                self.stop(url=url, wait=wait)
+                self.pass_time(10)
+                self.assertEqual((self.flashes, self.kinds()), ([True], ['auto_person']))
+                self.assertIn(text, self.notes[0][1]['reason'])
+
+    def test_a_screen_that_reloads_itself_is_told_once(self):
+        page = self.stop()
+        self.pass_time(10)
+        for _ in range(5):
+            self.bridge._loading()
+            self.pass_time(2)
+            self.arrive(page, wait={'error': 'ON・読み込み完了待ち'})
+            self.pass_time(2)
+            self.arrive(page, wait=CHALLENGE)
+            self.pass_time(10)
+        self.assertEqual((self.flashes, self.kinds()), ([True], ['auto_person']))
+
+    def test_nobody_is_called_while_it_resumes_by_itself_or_is_off(self):
+        for wait in ({'error': 'ON・読み込み完了待ち'}, None):
+            self.stop(wait=wait)
+            self.pass_time(59)
+            self.assertEqual(self.flashes, [], '1分後に自動で再開する')
+        self.stop(url='https://meruhenworld.pt.teramoba2.com/cookies_permission', wait=None)
+        self.pass_time(59)
+        self.assertEqual(self.flashes, [], 'Cookieの案内も自動で再開する')
+        self.stop()
+        self.bridge.set_auto_capture(False, 3.5)
+        self.pass_time(60)
+        self.assertEqual(self.flashes, [], 'OFFなら、利用者が窓を使っている')
+
+    def test_pressing_stop_ends_the_flash(self):
+        self.stop()
+        self.pass_time(10)
+        self.bridge.set_auto_capture(False, 3.5)
+        self.pass_time(2)
+        self.assertEqual(self.flashes, [True, False])
+
+    def test_giving_up_calls_a_person_too(self):
+        page = self.stop(wait={'error': 'ON・読み込み完了待ち'})
+        for _ in range(4):
+            self.pass_time(62)
+            self.arrive(self.window.url, wait={'error': 'ON・読み込み完了待ち'})
+        self.pass_time(2)
+        self.assertIsNotNone(self.bridge._gave_up)
+        self.assertEqual((self.flashes, self.kinds().count('auto_gave_up'), 'auto_person' in self.kinds()), ([True], 1, False))
+        self.arrive(page, self.page(page))
+        self.bridge.set_auto_capture(True, 3.5, DAY, 'bottom')
+        self.pass_time(2)
+        self.assertEqual(self.flashes, [True, False])
+
+    def test_a_window_that_opened_at_another_store(self):
+        """単独の窓はどれも長町南の入口から開く。そこから名掛丁へ移ってONにした窓を「別の店」とみなすと、知らせが誤って出て、
+        読めないページの自動の再開も働かない。"""
+        self.open('nagamachiminami', on=False)
+        url = bi.machine_list_url('vegasnakakecho', DAY)
+        self.arrive(url, wait={'error': 'ON・読み込み完了待ち'})
+        self.bridge.set_auto_capture(True, 3.5, DAY, 'bottom')
+        self.pass_time(59)
+        self.assertEqual((self.flashes, self.window.loads), ([], []))
+        self.pass_time(3)
+        self.assertEqual(self.window.loads, [url])
+
+    def test_a_failure_to_flash_is_not_repeated(self):
+        self.stop()
+        self.bridge._flash = lambda on: 1 / 0
+        with self.assertRaises(ZeroDivisionError):    # run_session が errors.log に残す
+            self.pass_time(10)
+        self.pass_time(60)
+
+
 class KeepTests(Case):
     """再開しても、取り込んだ分を取り直さない。"""
 
@@ -928,6 +1035,7 @@ class FollowTests(Case):
         page = self.LIST + DAY
         self.arrive(page, wait=CHALLENGE)
         self.pass_time(299)
+        self.assertEqual(self.flashes, [True], '終わる前に知らせる')
         self.assertTrue(self.bridge.following() and not self.bridge._completed)
         self.pass_time(3)
         self.assertIn('5分間進みませんでした', self.bridge._completed)

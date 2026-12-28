@@ -9,7 +9,8 @@
 最後まで保存して窓が閉じる。
 名掛丁（一括の窓）：始める前のCookieの案内・規約（人が押すまで触らない）・機種一覧でないページ。始めたあとは、何度開いても
 保存できない台で3回読み込み直し、止めて理由を残す。
-長町南（単独の窓）：人間認証は待つだけ。利用者がOFFにしたら読み込み直さない。HTTP 429 で断られたら止める。
+長町南（単独の窓）：人間認証は待つだけ。最小化したままでもタスクバーの点滅で知らせ、記録に残し、済んだら点滅を止める。
+利用者がOFFにしたら読み込み直さない。HTTP 429 で断られたら止め、点滅で知らせる。
 SAOだけ（見張りが開く窓、幸町）：入口が開けなくても続け、取り終えて閉じる。
 """
 import json
@@ -169,7 +170,7 @@ def child(folder, name):
     import meruhen_resume
     import sao
     from core import Store
-    meruhen_resume.RESUME_DELAY, meruhen_resume.NOTICE_AFTER = DELAY, DELAY / 2
+    meruhen_resume.RESUME_DELAY, meruhen_resume.NOTICE_AFTER, meruhen_resume.PERSON_AFTER = DELAY, DELAY / 2, 1.0
     store = STORES[name]
     data = Path(folder) / 'data'
     data.mkdir()
@@ -193,8 +194,10 @@ def child(folder, name):
     assert 'const GRAPH_NUMBERS_WAIT_MS = 20000' in bi.OVERLAY_JS
     bi.OVERLAY_JS = bi.OVERLAY_JS.replace('const GRAPH_NUMBERS_WAIT_MS = 20000', 'const GRAPH_NUMBERS_WAIT_MS = 1000')
     bi.BulkRegistry.admits = lambda *args: True     # 親画面が無いので、台帳の登録だけ省く
-    made, results = [], {}
-    original = bi._Bridge
+    made, results, flashes = [], {}, []
+    original, real_flash = bi._Bridge, bi.flash_taskbar
+    # 本物の FlashWindowEx を、この試験の本物の窓に使う（found は、窓が見つかって呼べたか）。
+    bi.flash_taskbar = lambda title, on, pid=None: flashes.append((on, real_flash(title, on, pid)))
 
     def bridge(*args, **kwargs):
         value = original(*args, **kwargs)
@@ -267,12 +270,15 @@ def child(folder, name):
             results['killed'] = kill_renderer()
             wait_for('落ちたことの表示', lambda: '異常終了' in message() or len(site.seen('rack_no=108')) > 1)
             return
+        me._window.minimize()
         wait_for('人間認証', lambda: on_page('rack_no=302'))
         quiet('人間認証')
+        assert flashes == [(True, True)], f'最小化した窓の点滅：{flashes}'
         assert '自動で再開' not in message() and me.get_auto_capture()['enabled'], message()
         site.trouble['302'].clear()
         me._window.evaluate_js('location.reload()')     # 人が済ませた
         wait_for('線が無い台', lambda: on_page('rack_no=303'))
+        wait_for('点滅を止める', lambda: flashes == [(True, True), (False, True)], 10)
         wait_for('予定の表示', lambda: '自動で再開します（1/3回目）' in message())
         assert 'ごろ自動で再開' in me._window.evaluate_js("document.getElementById('database-overlay').innerText")
         me.set_auto_capture(False, .5)
@@ -281,6 +287,7 @@ def child(folder, name):
         wait_for('断られた台', lambda: '時間を置いてから' in message())
         assert not me.get_auto_capture()['enabled']
         quiet('断られた窓')
+        assert flashes[2:] == [(True, True)], f'断られた窓の点滅：{flashes}'
         me._window.destroy()
 
     def run_person():
@@ -337,6 +344,8 @@ def child(folder, name):
         assert '3回読み込み直しても進みませんでした' in (data / 'errors.log').read_text(encoding='utf-8')
     if name == '長町南':
         assert len(site.seen('rack_no=304&')) == 1, '断られた台を開き直した'
+        told = [(e['kind'], '確認画面' in e.get('reason', '')) for e in log if e['kind'].startswith('auto_person')]
+        assert told == [('auto_person', True), ('auto_person_done', False)], told
         assert [c for _, c, _ in resumes] == [1], resumes
 
 
