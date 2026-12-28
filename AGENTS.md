@@ -171,6 +171,7 @@ This directory is a local mirror of the ChatGPT project “LINE”.
     - **PC 側ローカル AI（Claude・Codex 等）**：利用者から `cloud/...` ブランチの取り込みを依頼されたら、①`git status` で別作業の混入が無いことを確認し `git fetch origin cloud/<名前>` で取得 ②最新 `main` へ履歴を壊さず取り込む（`git merge --ff-only FETCH_HEAD`、進んでいれば `git merge` または `git cherry-pick`）③クラウドで未実行の試験（`selenium` 依存を含む PC 全試験・必要なら全体ゲート）を確認し結果を `AI_COLLABORATION.md` へ追記してコミット ④`python tools/push_ci.py` で期間内の `main` へ1回で送信 ⑤送信後に `git push origin --delete cloud/<名前>` で使い終わった一時ブランチを削除する（未取り込みのブランチは消さない）。
     - **保全**：将来 `.github/workflows/` に `main` 以外のブランチでも動くワークフローを足す場合は、`cloud/*` を除外して無料枠を消費しないようにする。
   - **AI は作業を始める前に、期間（月前半 1〜15日＝正本／月後半 16〜末日＝`database-ci`）と環境内の手元 `main` の履歴が最新（両方の `main` を含む状態）かを確かめ、ずれているとき（例：月後半なのに15日時点の正本のままで `database-ci` の最新を取り込んでいないとき）は、古い履歴の上で作業して枝分かれしないよう先に最新を取り込むか利用者へ注意する。**
+  - **クラウド環境での共有ページ画面試験（2026-12-28 追記）**：Antigravity クラウド環境には npm 版の `playwright` が未導入でも、Python 版 `playwright` に同梱された JS ドライバと `/usr/bin/google-chrome` を使って、`database_android/tool/test_share_*_browser.mjs` や `database_android/tool/run_js_checks.mjs` を追加導入なしで実行できる。`PLAYWRIGHT_MODULE=$(python3 -c 'import playwright, pathlib; print((pathlib.Path(playwright.__file__).parent / "driver/package/index.mjs").as_uri())')`・`CHROMIUM_PATH=/usr/bin/google-chrome`・`PYTHON=python3`・`TZ=Asia/Tokyo` を渡し、`stage_share_viewer.py` で一時ディレクトリへ生成した `SHARE_WEB_ROOT` に対して実行する（`pywebview` や Flutter Web ビルドが必要な試験は従来どおりローカルPC側で確認する）。
 
 ## 取得系アプリの開発メモ（2026-10-15 利用者指定）
 
