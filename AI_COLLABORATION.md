@@ -2350,3 +2350,18 @@
 - **送信状況とローカルPC側AIの次の手順**：
   - ソースは `imakurudev-eng/database` の一時ブランチ **`cloud/20261228-miyagi-anniversaries`** へ送信（`main` 直接 push・PR 作成なし）。
   - ローカルPC側では以下を実施：① `git fetch origin cloud/20261228-miyagi-anniversaries` で取り込み（最新 `main` へ履歴を壊さずマージ） ② クラウド未実行の試験（必要なら全体ゲート）を確認し結果を本記録へ追記 ③ `python tools/push_ci.py` で期間内 `main` へ送信 ④ `python database_android/tool/stage_share_viewer.py <database-shareのクローン>` で共有ページを公開・push ⑤ 取り込み完了後に `git push origin --delete cloud/20261228-miyagi-anniversaries` で一時ブランチを削除。
+
+## 2026-12-28 夕方 Claude（Opus 5.6、このPC）：一時ブランチ `cloud/20261228-miyagi-anniversaries`（宮城県の店舗周年日）を取り込み、全体ゲートで確認
+
+- 依頼：上の節の Gemini の作業（`9df8d52`・`d9dab7f`）を取り込み、全体ゲート → 記録 → `main` へ送信 → 共有ページの公開 → 一時ブランチの削除まで（利用者「ゲートが通ったら公開まで進めて」）。閲覧ページ（`database-viewer`）の再公開と APK は対象外。
+- 取り込み：作業ツリーに別の作業は無し。一時ブランチは正本 `9533484`・`database-ci` `775b7fc` の両方の main を含み、`git merge --ff-only` で `d9dab7f` へ進めた。手直しはしていない。
+- 周年日のファイルは `pubspec.yaml` のアセットに入っておらず、Flutter（閲覧ページ・APK）の中身は変わらない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 全体ゲート | 済 | `d9dab7f` で `ALL PASSED`（`CHECK_JS_JOBS=2`）。PC 1,931件・UTCのイベント試験・Flutter 1,019件・静的解析・閲覧ページのビルドと生成・共有ページの生成・JS 123ファイル |
+| クラウドで未実行だった試験 | 済 | 上のゲートに `webview`・`selenium` を使う試験と、閲覧ページのビルドが要る画面試験を含む |
+| 公開物 | 済 | `stage_share_viewer.py`：23ファイル、版 `95340c57787c`。増えたのは `miyagi_store_anniversaries.json` だけで、`sw.js` の保存一覧にも入る。ゲートで試験した一式と全ファイル同じ。接続先のID・メールは入っていない |
+| データと調査の一覧の一致 | 済 | 104件すべて、`research_miyagi_132.md` の月日・開店年と一致。**出典のページは開いていない**（日付そのものの正しさは Gemini の調査による） |
+| 見た目 | 済（仮の台データ＋実際の周年日） | 320・393・1280px の2026年12月：周年日16日・誕生日27日、横のはみ出し0、エラー0。27日・28日のシートに全店が出る |
+| 送信・公開・一時ブランチの削除 | この記録の時点では未実施 | 結果は次の記録に書く |
