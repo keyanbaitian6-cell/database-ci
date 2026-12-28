@@ -2309,3 +2309,5 @@
 | PC全試験 | 済 | 1,931件（8組に分けて同時に流した。`PYTHONPATH=tests` を付け、試験は名前で指定） |
 | 実サイト | 未確認 | 新しく開く窓から効く（PCアプリの起動し直しは要らない） |
 | 全体ゲート・公開 | 未実施 | PCの取り込みだけの変更で、Dart・JS・公開物は変えていない |
+
+- `990a7b0` を `database-ci` へ送信済み。CIは成功（[run 52212544923](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/52212544923)、pc windows・pc ubuntu・full の3つとも。12/28 12:10 に終了）。
