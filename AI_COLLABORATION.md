@@ -2392,3 +2392,5 @@
 | 全体ゲート | 流し直していない | `d9dab7f` で `ALL PASSED` のあとの、試験1ファイルだけの小さな差分（AGENTS.md の例外） |
 
 - 残り：`test_viewer_history_edit_browser` も同じボタンを同じ押し方で押している。まだ落ちたことは無く、今回は変えていない。
+
+- `cf61110` を `database-ci` へ送信済み。CIは成功（[run 52272228950](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/52272228950)、pc windows・pc ubuntu・full の3つとも。full は `ALL PASSED`、直した `test_viewer_event_history_browser` も成功。12/28 19:22 に終了）。周年日の変更（`a056592`）もこのコミットに含まれる。
