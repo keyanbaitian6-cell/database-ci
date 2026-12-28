@@ -25,6 +25,8 @@
     --color-launch-orange: #b64400;
     /* キャラ誕生日の文字（差枚のプラス青・マイナス橙・勝率の灰と見分けられる色。白地で約7:1）。 */
     --color-birthday: #7b3fa0;
+    /* 店舗周年日の文字（誕生日の紫・差枚の青橙と見分けられる深緑。白地で約6:1）。 */
+    --color-anniversary: #0f6d5c;
     --font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue", "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
     --font-text: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Helvetica Neue", "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
     --radius-cards: 28px;
@@ -277,8 +279,8 @@
   .day.sat .date { color: #1558b0; }
   .day.heat-empty.sun .date { color: #b8675d; }
   .day.heat-empty.sat .date { color: #567eb0; }
-  .day[data-open], .day[data-summary-open], .day[data-birthday-open], .day[data-event-open] { cursor: pointer; }
-  .day[data-open]:hover, .day[data-summary-open]:hover, .day[data-birthday-open]:hover, .day[data-event-open]:hover { filter: brightness(0.96); }
+  .day[data-open], .day[data-summary-open], .day[data-birthday-open], .day[data-anniversary-open], .day[data-event-open] { cursor: pointer; }
+  .day[data-open]:hover, .day[data-summary-open]:hover, .day[data-birthday-open]:hover, .day[data-anniversary-open]:hover, .day[data-event-open]:hover { filter: brightness(0.96); }
   .day.today { box-shadow: inset 0 0 0 2px var(--color-pricing-blue); }
   .day .date { font-size: 13.5px; font-weight: 700; line-height: 22px; min-width: 22px; height: 22px; text-align: center; border-radius: 11px; }
   .day.today .date { background: var(--color-pricing-blue); color: #fff !important; padding: 0 6px; font-weight: 700; }
@@ -292,6 +294,8 @@
   .day .event.none { background: transparent; border: 0; padding: 0; color: var(--color-slate); font-weight: 400; }
   /* キャラ誕生日：イベント名より控えめなウェイトで視覚階層を整理（全員は押した先で）。 */
   .day .birthday { font-size: 10px; line-height: 1.2; font-weight: 500; color: #6b3794; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
+  /* 宮城県の店舗周年日：キャラ誕生日と並列表示。紫と紛れない深緑で区別（全店は押した先で）。 */
+  .day .anniversary { font-size: 10px; line-height: 1.2; font-weight: 500; color: var(--color-anniversary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
   .day .net { margin-top: auto; font-size: 12px; font-weight: 700; line-height: 16px; letter-spacing: -0.25px; white-space: nowrap; }
   .day .net.plus { color: #004ea8; }
   .day .net.minus { color: #9c3400; }
@@ -398,6 +402,13 @@
   }
   .sheet .birthday-line p { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
   .sheet .birthday-line .label { margin: 0 0 2px; font-size: 12px; font-weight: 700; color: #7439a3; }
+  .sheet .anniversary-line {
+    margin: 10px 0 0; padding: 10px 12px; border-radius: 12px;
+    background: #f0faf7; border: 1px solid #c5e8df; border-left: 4px solid #148a74;
+    color: #0d574a;
+  }
+  .sheet .anniversary-line p { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
+  .sheet .anniversary-line .label { margin: 0 0 2px; font-size: 12px; font-weight: 700; color: #0f6d5c; }
   .total { margin: 18px 0 0; }
   .total.total-card {
     padding: 14px 16px; border-radius: 16px; border: 1px solid #dde3ec; border-left: 4px solid #94a3b8;
@@ -740,6 +751,7 @@
     .day .date { font-size: 12.5px; line-height: 20px; min-width: 20px; height: 20px; }
     .day .event { font-size: 11px; padding: 1px 2px; line-height: 1.2; }
     .day .birthday { font-size: 10.5px; line-height: 1.18; }
+    .day .anniversary { font-size: 10.5px; line-height: 1.18; }
     .day .net { font-size: 11.5px; letter-spacing: -0.2px; }
     .weekdays span { font-size: 12px; }
     .cal-key { gap: 5px 9px; padding: 8px 8px; font-size: 10.5px; }
@@ -750,6 +762,7 @@
     .day .net { font-size: 10.5px; letter-spacing: -0.35px; }
     .day .event { font-size: 10px; }
     .day .birthday { font-size: 9.5px; }
+    .day .anniversary { font-size: 9.5px; }
   }
 /* 4大オススメは既存の機種カード・週表の形を保つ。 */
 .recommendation-card{border:1px solid #dce4ef;border-radius:12px;padding:10px;margin:14px 0}.recommendation-card>h3{display:block!important;font-size:15px;margin:0 0 12px;line-height:1.5}.recommendation-card .history-overflow{overflow-x:auto;border:0}.recommendation-card>label{display:block;font-weight:600;margin-bottom:12px}.recommendation-card select{display:block;width:100%;max-width:100%;margin-top:6px}.recommendation-table{width:100%;min-width:340px;table-layout:fixed;border-collapse:separate;border-spacing:2px}.recommendation-table th{font-size:11px;font-weight:500;text-align:center}.recommendation-table th:first-child{width:44px}.recommendation-table small{display:block;font-size:10px}.recommendation-cell{display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:56px;padding:4px 1px!important;border:0;border-radius:6px;background:#f4f7fb;font-size:19px}.recommendation-face{width:100%;font-size:17px;padding:4px 0;min-height:40px}.recommendation-pick{position:relative;display:flex;align-items:center;justify-content:center;min-height:40px;margin-bottom:2px;border-radius:6px;background:#f4f7fb;overflow:hidden}.recommendation-face-shown{display:flex;align-items:center;font-size:19px;line-height:1;white-space:nowrap;pointer-events:none}.recommendation-caret{font-size:9px;margin-left:1px;color:#64748b}.recommendation-card .recommendation-pick select.recommendation-face{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;opacity:0;font-size:16px;-webkit-appearance:none;appearance:none}.recommendation-cell{min-height:30px!important}.recommendation-cell .num{font-size:10px;white-space:nowrap}.recommendation-table .plus{color:#15803d}.recommendation-table .minus{color:#b91c1c}

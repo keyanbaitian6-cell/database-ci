@@ -1,0 +1,851 @@
+{
+  "updated_at": "2026-12-28",
+  "region": "宮城県",
+  "surveyed_stores": 132,
+  "covered_stores": 102,
+  "source": "https://www.p-world.co.jp/miyagi/halls",
+  "entries": [
+    {
+      "month": 1,
+      "day": 1,
+      "name": "つばめザ・ムーブ",
+      "city": "柴田郡柴田町",
+      "year": 2006,
+      "note": "公式沿革2006年1月／複数サイト1/1記載",
+      "source": "http://www.tsubame-777.com/company/"
+    },
+    {
+      "month": 1,
+      "day": 24,
+      "name": "ユニオン ザ・プライム太子堂",
+      "city": "仙台市太白区",
+      "year": 2012,
+      "source": "https://p-town.dmm.com/shops/miyagi/2184"
+    },
+    {
+      "month": 2,
+      "day": 4,
+      "name": "ぱちんこ銀や",
+      "city": "白石市",
+      "year": 2000,
+      "source": "https://minpachi.com/ginya/"
+    },
+    {
+      "month": 2,
+      "day": 7,
+      "name": "ダイナム宮城亘理店",
+      "city": "亘理郡亘理町",
+      "year": 2006,
+      "source": "https://www.dynam.jp/branch/40-270/top"
+    },
+    {
+      "month": 2,
+      "day": 20,
+      "name": "つばめザ・ウィング",
+      "city": "塩釜市",
+      "year": 2009,
+      "note": "公式沿革2009年2月／みんパチ2008年記載",
+      "source": "http://www.tsubame-777.com/company/"
+    },
+    {
+      "month": 2,
+      "day": 25,
+      "name": "ダイナム中田店",
+      "city": "登米市",
+      "year": 2001,
+      "source": "https://www.dynam.jp/branch/40-097/top"
+    },
+    {
+      "month": 2,
+      "day": 26,
+      "name": "マルハン仙台泉店",
+      "city": "仙台市泉区",
+      "year": 2004,
+      "source": "https://minpachi.com/maruhan-sendaiizumi/"
+    },
+    {
+      "month": 2,
+      "day": 29,
+      "name": "マルハン名取店",
+      "city": "名取市",
+      "year": 2008,
+      "source": "https://minpachi.com/maruhan-natori/"
+    },
+    {
+      "month": 3,
+      "day": 3,
+      "name": "多賀城ひまわり",
+      "city": "多賀城市",
+      "year": 2006,
+      "source": "https://minpachi.com/tagajyo-himawari/"
+    },
+    {
+      "month": 3,
+      "day": 4,
+      "name": "アムズガーデン仙台駅前店",
+      "city": "仙台市青葉区",
+      "year": 2010,
+      "source": "https://minpachi.com/ams-sendaiekimae/"
+    },
+    {
+      "month": 3,
+      "day": 4,
+      "name": "ダイナム白石店",
+      "city": "白石市",
+      "year": 2002,
+      "source": "https://www.dynam.jp/branch/40-118/top"
+    },
+    {
+      "month": 3,
+      "day": 13,
+      "name": "ダイナム気仙沼店",
+      "city": "気仙沼市",
+      "year": 2003,
+      "source": "https://www.dynam.jp/branch/40-149/top"
+    },
+    {
+      "month": 3,
+      "day": 25,
+      "name": "マルハン仙台卸町店",
+      "city": "仙台市宮城野区",
+      "year": 2021,
+      "source": "https://www.maruhan-csr.jp/news/878.html"
+    },
+    {
+      "month": 3,
+      "day": 29,
+      "name": "ダイナム宮城石巻店",
+      "city": "石巻市",
+      "year": 2014,
+      "source": "https://www.dynam.jp/branch/40-376/top"
+    },
+    {
+      "month": 4,
+      "day": 4,
+      "name": "P-STATION&IIスロット館",
+      "city": "仙台市青葉区",
+      "year": 2004,
+      "source": "https://p-town.dmm.com/shops/miyagi/2133"
+    },
+    {
+      "month": 4,
+      "day": 5,
+      "name": "パチンコスーパーラッキー古川店",
+      "city": "大崎市",
+      "year": 2002,
+      "source": "http://www.super-lk.com/company.html"
+    },
+    {
+      "month": 4,
+      "day": 10,
+      "name": "パラディソ1000泉店",
+      "city": "仙台市泉区",
+      "year": 2002,
+      "source": "https://www.ohgiyashoji.jp/news/30368"
+    },
+    {
+      "month": 4,
+      "day": 10,
+      "name": "パラディソ1000沖野店",
+      "city": "仙台市若林区",
+      "year": 2003,
+      "source": "https://www.ohgiyashoji.jp/news/30310"
+    },
+    {
+      "month": 4,
+      "day": 14,
+      "name": "ARISE DAIAN 築館店",
+      "city": "栗原市",
+      "year": 2015,
+      "source": "https://minpachi.com/p-daisyogun/"
+    },
+    {
+      "month": 4,
+      "day": 15,
+      "name": "パラディソ大和店",
+      "city": "黒川郡大和町",
+      "year": 1997,
+      "source": "https://www.ohgiyashoji.jp/news/38782"
+    },
+    {
+      "month": 4,
+      "day": 16,
+      "name": "ARISE DAIAN 荒巻店",
+      "city": "仙台市青葉区",
+      "year": 2015,
+      "source": "https://minpachi.com/p-araisedaian/"
+    },
+    {
+      "month": 4,
+      "day": 17,
+      "name": "パラディソ名取りんくう店",
+      "city": "名取市",
+      "year": 2008,
+      "source": "https://www.ohgiyashoji.jp/news/38781"
+    },
+    {
+      "month": 4,
+      "day": 23,
+      "name": "ウイングあすと長町店",
+      "city": "仙台市太白区",
+      "year": 2013,
+      "source": "https://www.dechau.com/news/single.php?id=16813"
+    },
+    {
+      "month": 4,
+      "day": 25,
+      "name": "アムズガーデン石巻店",
+      "city": "東松島市",
+      "year": 2009,
+      "source": "https://minpachi.com/ams-ishinomaki/"
+    },
+    {
+      "month": 4,
+      "day": 26,
+      "name": "ベガスベガス名掛丁店",
+      "city": "仙台市青葉区",
+      "year": 2010,
+      "note": "候補①・グランドオープン",
+      "source": "https://minpachi.com/vegas-nakakecyou/"
+    },
+    {
+      "month": 4,
+      "day": 27,
+      "name": "スーパーメルヘンワールド幸町店",
+      "city": "仙台市宮城野区",
+      "year": 2019,
+      "note": "候補①・屋号変更",
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 4,
+      "day": 27,
+      "name": "ベガビック1000仙台店",
+      "city": "仙台市青葉区",
+      "year": 2019,
+      "note": "旧ベガスワンダープラザ",
+      "source": "https://p-town.dmm.com/shops/miyagi/13079"
+    },
+    {
+      "month": 4,
+      "day": 29,
+      "name": "ダイナム宮城角田店",
+      "city": "角田市",
+      "year": 2016,
+      "source": "https://www.dynam.jp/branch/40-415/top"
+    },
+    {
+      "month": 5,
+      "day": 1,
+      "name": "ベガスベガス名掛丁店",
+      "city": "仙台市青葉区",
+      "note": "候補②・一部まとめ記載",
+      "source": "https://slomame.com/archives/1945"
+    },
+    {
+      "month": 5,
+      "day": 1,
+      "name": "夢屋多賀城店",
+      "city": "多賀城市",
+      "year": 1990,
+      "source": "https://p-town.dmm.com/shops/miyagi/2254"
+    },
+    {
+      "month": 6,
+      "day": 19,
+      "name": "パラディソ名取店",
+      "city": "名取市",
+      "year": 1996,
+      "source": "https://www.ohgiyashoji.jp/news/39718"
+    },
+    {
+      "month": 6,
+      "day": 26,
+      "name": "ベガスベガス北仙台店",
+      "city": "仙台市青葉区",
+      "year": 2003,
+      "source": "https://minpachi.com/vegas-kitasendai/"
+    },
+    {
+      "month": 7,
+      "day": 4,
+      "name": "ダイナム宮城富谷店",
+      "city": "富谷市",
+      "year": 2003,
+      "source": "https://www.dynam.jp/branch/40-162/iframe_info"
+    },
+    {
+      "month": 7,
+      "day": 15,
+      "name": "パチンコタイガー多賀城店",
+      "city": "多賀城市",
+      "year": 2010,
+      "source": "https://minpachi.com/tiger-tagajou/"
+    },
+    {
+      "month": 7,
+      "day": 22,
+      "name": "アムズガーデン幸町店",
+      "city": "仙台市宮城野区",
+      "year": 2008,
+      "source": "https://minpachi.com/ams-saiwaichou/"
+    },
+    {
+      "month": 7,
+      "day": 22,
+      "name": "アムズガーデン南吉成店",
+      "city": "仙台市青葉区",
+      "year": 2008,
+      "source": "https://minpachi.com/ams-myoshinari/"
+    },
+    {
+      "month": 7,
+      "day": 29,
+      "name": "JOYPARK RED 赤井本店",
+      "city": "東松島市",
+      "year": 2011,
+      "source": "https://minpachi.com/joypark-akai/"
+    },
+    {
+      "month": 8,
+      "day": 1,
+      "name": "アムズガーデン利府店",
+      "city": "宮城郡利府町",
+      "year": 2008,
+      "source": "https://minpachi.com/ams/"
+    },
+    {
+      "month": 8,
+      "day": 1,
+      "name": "WINS気仙沼",
+      "city": "気仙沼市",
+      "year": 2014,
+      "source": "https://minpachi.com/wins-kesennuma/"
+    },
+    {
+      "month": 8,
+      "day": 7,
+      "name": "ダイナム古川店",
+      "city": "大崎市",
+      "year": 1996,
+      "source": "https://www.dynam.jp/branch/40-047/top"
+    },
+    {
+      "month": 8,
+      "day": 7,
+      "name": "パラディソ古川ドルフィン館",
+      "city": "大崎市",
+      "year": 2001,
+      "source": "https://www.ohgiyashoji.jp/information"
+    },
+    {
+      "month": 8,
+      "day": 8,
+      "name": "築館ニュー宮城",
+      "city": "栗原市",
+      "year": 1988,
+      "source": "https://minpachi.com/t-newmiyagi/"
+    },
+    {
+      "month": 8,
+      "day": 8,
+      "name": "パチンコスーパーラッキー佐沼店",
+      "city": "登米市",
+      "year": 1996,
+      "source": "http://www.super-lk.com/company.html"
+    },
+    {
+      "month": 8,
+      "day": 9,
+      "name": "パラディソ仙台東インター店",
+      "city": "仙台市宮城野区",
+      "year": 2013,
+      "source": "https://minpachi.com/paradiso-sendaieast/"
+    },
+    {
+      "month": 8,
+      "day": 9,
+      "name": "パラディソ岩切店",
+      "city": "仙台市宮城野区",
+      "year": 2005,
+      "source": "https://www.ohgiyashoji.jp/news/40551"
+    },
+    {
+      "month": 8,
+      "day": 9,
+      "name": "21SEIKI 仙台愛子",
+      "city": "仙台市青葉区",
+      "year": 2004,
+      "source": "https://www.dechau.com/news/single.php?id=17694"
+    },
+    {
+      "month": 8,
+      "day": 10,
+      "name": "メルヘンワールド長町南店",
+      "city": "仙台市太白区",
+      "year": 2022,
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 8,
+      "day": 18,
+      "name": "パーラーJ-遊 名取店",
+      "city": "名取市",
+      "year": 2004,
+      "source": "https://minpachi.com/j-u/"
+    },
+    {
+      "month": 8,
+      "day": 24,
+      "name": "岩沼ひまわり",
+      "city": "岩沼市",
+      "year": 2007,
+      "source": "https://minpachi.com/iwanuma-himawari/"
+    },
+    {
+      "month": 8,
+      "day": 25,
+      "name": "メルヘンワールド落合店",
+      "city": "仙台市青葉区",
+      "year": 2009,
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 9,
+      "day": 1,
+      "name": "ベガスベガス仙台南店",
+      "city": "仙台市太白区",
+      "year": 2005,
+      "source": "https://p-town.dmm.com/shops/miyagi/2185"
+    },
+    {
+      "month": 9,
+      "day": 11,
+      "name": "ダイナム宮城名取美田園店",
+      "city": "名取市",
+      "year": 2009,
+      "source": "https://www.dynam.jp/branch/40-324/top"
+    },
+    {
+      "month": 9,
+      "day": 12,
+      "name": "ニラク 仙台南店",
+      "city": "仙台市太白区",
+      "year": 2001,
+      "source": "https://p-town.dmm.com/shops/miyagi/2187"
+    },
+    {
+      "month": 9,
+      "day": 15,
+      "name": "パチンコタイガー松森店",
+      "city": "仙台市泉区",
+      "year": 2016,
+      "note": "グランドリニューアル",
+      "source": "https://moe-slotpachi.com/pachinko-slot/pachinko-shuunen-miyagi/"
+    },
+    {
+      "month": 9,
+      "day": 29,
+      "name": "パラディソ石巻元倉店",
+      "city": "石巻市",
+      "year": 2011,
+      "source": "https://www.ohgiyashoji.jp/news/41205"
+    },
+    {
+      "month": 10,
+      "day": 10,
+      "name": "ウイング利府店",
+      "city": "宮城郡利府町",
+      "year": 2020,
+      "source": "https://p-town.dmm.com/shops/miyagi/13176"
+    },
+    {
+      "month": 10,
+      "day": 20,
+      "name": "JOYPARK石巻大街道店",
+      "city": "石巻市",
+      "year": 2011,
+      "source": "https://minpachi.com/joypark-isinomaki/"
+    },
+    {
+      "month": 10,
+      "day": 20,
+      "name": "ダイナム宮城小牛田店",
+      "city": "遠田郡美里町",
+      "year": 2005,
+      "source": "https://www.dynam.jp/branch/40-258/iframe_info"
+    },
+    {
+      "month": 10,
+      "day": 27,
+      "name": "ダイナム宮城加美店",
+      "city": "加美郡加美町",
+      "year": 2005,
+      "source": "https://www.dynam.jp/branch/40-257/top"
+    },
+    {
+      "month": 10,
+      "day": 28,
+      "name": "ダイナム柴田町店",
+      "city": "柴田郡柴田町",
+      "year": 2001,
+      "source": "https://www.dynam.jp/branch/40-109/top"
+    },
+    {
+      "month": 10,
+      "day": 29,
+      "name": "メルヘンワールド亘理店",
+      "city": "亘理郡亘理町",
+      "year": 2016,
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 11,
+      "day": 1,
+      "name": "マルハンSLOT仙台一番町店",
+      "city": "仙台市青葉区",
+      "year": 2024,
+      "source": "https://www.maruhan.co.jp/news/2024/11/2212/"
+    },
+    {
+      "month": 11,
+      "day": 3,
+      "name": "スーパーメルヘンワールド幸町店",
+      "city": "仙台市宮城野区",
+      "year": 2011,
+      "note": "候補②・グランドオープン",
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 11,
+      "day": 10,
+      "name": "21SEIKI石巻中里",
+      "city": "石巻市",
+      "year": 2011,
+      "note": "11/7・11/9周年企画歴あり",
+      "source": "https://minpachi.com/21seiki-nakasato/"
+    },
+    {
+      "month": 11,
+      "day": 15,
+      "name": "パチンコタイガー西多賀店",
+      "city": "仙台市太白区",
+      "year": 1991,
+      "source": "https://moe-slotpachi.com/pachinko-slot/pachinko-shuunen-miyagi/"
+    },
+    {
+      "month": 11,
+      "day": 16,
+      "name": "パラディソ大和ドルフィン館",
+      "city": "黒川郡大和町",
+      "year": 2001,
+      "source": "https://www.ohgiyashoji.jp/news/41896"
+    },
+    {
+      "month": 11,
+      "day": 17,
+      "name": "パラディソ涌谷店",
+      "city": "遠田郡涌谷町",
+      "year": 2006,
+      "source": "https://www.ohgiyashoji.jp/information"
+    },
+    {
+      "month": 11,
+      "day": 19,
+      "name": "パラディソ二日町店",
+      "city": "仙台市青葉区",
+      "year": 1997,
+      "source": "https://www.ohgiyashoji.jp/news/41930"
+    },
+    {
+      "month": 11,
+      "day": 21,
+      "name": "スロットインパラディソ名取",
+      "city": "名取市",
+      "year": 2000,
+      "source": "https://www.ohgiyashoji.jp/news/41929"
+    },
+    {
+      "month": 11,
+      "day": 22,
+      "name": "ABC本店スロット館キングダム",
+      "city": "仙台市青葉区",
+      "year": 2000,
+      "source": "https://minpachi.com/kingdom/"
+    },
+    {
+      "month": 11,
+      "day": 25,
+      "name": "マルハン仙台駅東店",
+      "city": "仙台市宮城野区",
+      "year": 2004,
+      "source": "https://minpachi.com/maruhan-sendaiekihigashi/"
+    },
+    {
+      "month": 12,
+      "day": 6,
+      "name": "SS ZAP多賀城店",
+      "city": "多賀城市",
+      "year": 2011,
+      "source": "https://p-town.dmm.com/shops/miyagi/2251"
+    },
+    {
+      "month": 12,
+      "day": 6,
+      "name": "セントラル神山店",
+      "city": "気仙沼市",
+      "year": 1989,
+      "source": "https://minpachi.com/category/miyagi/%E6%B0%97%E4%BB%99%E6%B2%BC%E5%B8%82/"
+    },
+    {
+      "month": 12,
+      "day": 7,
+      "name": "Hard Rock 仙台駅前店",
+      "city": "仙台市若林区",
+      "year": 2005,
+      "source": "https://p-town.dmm.com/shops/miyagi/2174"
+    },
+    {
+      "month": 12,
+      "day": 8,
+      "name": "パラディソ柴田店",
+      "city": "柴田郡柴田町",
+      "year": 1999,
+      "source": "https://www.ohgiyashoji.jp/news/42214"
+    },
+    {
+      "month": 12,
+      "day": 10,
+      "name": "ハードロック仙台一番町店",
+      "city": "仙台市青葉区",
+      "year": 2021,
+      "source": "https://minpachi.com/hardrock-ichibancho/"
+    },
+    {
+      "month": 12,
+      "day": 12,
+      "name": "セントラル塩釜店",
+      "city": "塩釜市",
+      "year": 2000,
+      "source": "https://minpachi.com/central-shiogama/"
+    },
+    {
+      "month": 12,
+      "day": 14,
+      "name": "Pスパーク",
+      "city": "仙台市青葉区",
+      "source": "https://p-town.dmm.com/shops/miyagi/2153"
+    },
+    {
+      "month": 12,
+      "day": 15,
+      "name": "ダイナム矢本店",
+      "city": "東松島市",
+      "year": 2000,
+      "source": "https://www.dynam.jp/branch/40-092/top"
+    },
+    {
+      "month": 12,
+      "day": 16,
+      "name": "パチンコタイガー塩釜店",
+      "city": "塩釜市",
+      "year": 2002,
+      "source": "https://p-town.dmm.com/shops/miyagi/2219/informations"
+    },
+    {
+      "month": 12,
+      "day": 21,
+      "name": "メルヘンワールド涌谷店",
+      "city": "遠田郡涌谷町",
+      "year": 2013,
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 12,
+      "day": 22,
+      "name": "JOYPARK 石巻湊店",
+      "city": "石巻市",
+      "year": 2011,
+      "note": "震災後リニューアル",
+      "source": "https://minpachi.com/joypark-minato/"
+    },
+    {
+      "month": 12,
+      "day": 22,
+      "name": "パチンコ22大和店",
+      "city": "黒川郡大和町",
+      "year": 2007,
+      "source": "https://p-town.dmm.com/shops/miyagi/2328/informations"
+    },
+    {
+      "month": 12,
+      "day": 23,
+      "name": "パチンコ P2 (ピーツー)",
+      "city": "大崎市",
+      "year": 2020,
+      "source": "https://5pachi.com/hall/details/1/101408"
+    },
+    {
+      "month": 12,
+      "day": 23,
+      "name": "ウイング石巻店",
+      "city": "石巻市",
+      "year": 2016,
+      "source": "https://p-town.dmm.com/specials/2221"
+    },
+    {
+      "month": 12,
+      "day": 23,
+      "name": "DON+",
+      "city": "角田市",
+      "year": 2022,
+      "note": "屋号変更・グランドリニューアル",
+      "source": "https://donplus.jp/anniversary/"
+    },
+    {
+      "month": 12,
+      "day": 25,
+      "name": "パチンコタイガー長町店",
+      "city": "仙台市太白区",
+      "year": 1996,
+      "source": "https://p-town.dmm.com/shops/miyagi/2188/informations"
+    },
+    {
+      "month": 12,
+      "day": 25,
+      "name": "パーラーJ-遊 仙台店",
+      "city": "仙台市宮城野区",
+      "year": 2002,
+      "source": "https://p-town.dmm.com/shops/miyagi/2156"
+    },
+    {
+      "month": 12,
+      "day": 25,
+      "name": "21SEIKI仙台泉",
+      "city": "仙台市泉区",
+      "year": 2014,
+      "source": "https://p-town.dmm.com/shops/miyagi/12364/informations"
+    },
+    {
+      "month": 12,
+      "day": 25,
+      "name": "ミロックス大和町店",
+      "city": "仙台市若林区",
+      "year": 2004,
+      "source": "https://minpachi.com/mirox-yamato/"
+    },
+    {
+      "month": 12,
+      "day": 25,
+      "name": "パーラーJ-遊佐沼みなみ",
+      "city": "登米市",
+      "year": 2019,
+      "source": "https://p-town.dmm.com/shops/miyagi/13271"
+    },
+    {
+      "month": 12,
+      "day": 26,
+      "name": "パラディソ小鶴新田店",
+      "city": "仙台市宮城野区",
+      "year": 2018,
+      "source": "https://www.ohgiyashoji.jp/news/27327"
+    },
+    {
+      "month": 12,
+      "day": 26,
+      "name": "マルハン仙台苦竹店",
+      "city": "仙台市宮城野区",
+      "year": 2024,
+      "source": "https://www.maruhan.co.jp/news/2024/12/2253/"
+    },
+    {
+      "month": 12,
+      "day": 26,
+      "name": "ベガスベガス加美店",
+      "city": "加美郡加美町",
+      "year": 2003,
+      "source": "https://minpachi.com/%E3%83%99%E3%82%AC%E3%82%B9%E3%83%99%E3%82%AC%E3%82%B9%E5%8A%A0%E7%BE%8E%E5%BA%97/"
+    },
+    {
+      "month": 12,
+      "day": 26,
+      "name": "パーラー J-遊 佐沼店",
+      "city": "登米市",
+      "year": 1999,
+      "source": "https://minpachi.com/miyagi-p-j-u/"
+    },
+    {
+      "month": 12,
+      "day": 27,
+      "name": "マルハン仙台新港店",
+      "city": "仙台市宮城野区",
+      "year": 2011,
+      "source": "https://minpachi.com/maruhan-sendaishinko/"
+    },
+    {
+      "month": 12,
+      "day": 27,
+      "name": "パチンコスーパーラッキー泉店",
+      "city": "仙台市泉区",
+      "year": 2009,
+      "note": "2021年同日屋号変更",
+      "source": "http://www.super-lk.com/company.html"
+    },
+    {
+      "month": 12,
+      "day": 27,
+      "name": "chaos 佐沼",
+      "city": "登米市",
+      "year": 2013,
+      "source": "https://minpachi.com/chaos-sanuma/"
+    },
+    {
+      "month": 12,
+      "day": 28,
+      "name": "D'station仙台東店",
+      "city": "仙台市宮城野区",
+      "year": 2018,
+      "source": "https://minpachi.com/dstation-korona/"
+    },
+    {
+      "month": 12,
+      "day": 28,
+      "name": "SuperD'station仙台泉店",
+      "city": "仙台市泉区",
+      "year": 2017,
+      "source": "https://p-town.dmm.com/shops/miyagi/12971"
+    },
+    {
+      "month": 12,
+      "day": 28,
+      "name": "アムズガーデン古川店",
+      "city": "大崎市",
+      "year": 2017,
+      "source": "https://www.p-world.co.jp/miyagi/ams-furukawa.htm"
+    },
+    {
+      "month": 12,
+      "day": 28,
+      "name": "スーパーメルヘンワールド石巻店",
+      "city": "石巻市",
+      "year": 1994,
+      "source": "https://meruhengrp.jp/company/"
+    },
+    {
+      "month": 12,
+      "day": 29,
+      "name": "ベガスベガス大和町店",
+      "city": "仙台市若林区",
+      "year": 2021,
+      "source": "https://minpachi.com/vegas-yamatomachi/"
+    },
+    {
+      "month": 12,
+      "day": 29,
+      "name": "マルハン古川店",
+      "city": "大崎市",
+      "year": 2004,
+      "source": "https://minpachi.com/maruhan-furukawa/"
+    }
+  ]
+}

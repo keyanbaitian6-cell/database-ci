@@ -16,6 +16,7 @@ import {
   rackWon, showWinRate, winRateText, daySummaries, calendarDay,
   monthDayList, periodWinRate, winRateYears, yearWinRates, loadFailureReason, loadFailureText,
   characterBirthdayCellLabel, characterBirthdayLabel, characterBirthdaysOn, parseCharacterBirthdays,
+  parseStoreAnniversaries, storeAnniversariesOn, storeAnniversaryCellLabel, storeAnniversaryLabel,
   lowGames, lowGamesNote, machinePickups, netBreakdown, netBreakdownText,
 } from '../../share_viewer/data.mjs';
 
@@ -614,6 +615,69 @@ test('キャラ誕生日：収録データを全件読み、PC・Flutterと同�
   assert.deepEqual(daysOf('柴大寿'), ['07-24'], '一覧には12/15もあるが、利用者の指定で7/24だけ');
   assert.deepEqual(characterBirthdaysOn(all, '2026-10-20').map(b => b.name), ['天秤座の童虎', '灰谷竜胆', '無名'],
     '名前順（PCの sorted・Dartの compareTo と同じ並び）');
+});
+
+// 宮城県の店舗周年日（EVENT_CALENDAR.md「宮城県の店舗周年日」、2026-12-28）。
+const annEntry = (month, day, name, city = '仙台市青葉区', year = 2020, note = '') => ({month, day, name, city, year, note});
+const sampleAnniversaries = parseStoreAnniversaries({entries: [
+  annEntry(2, 29, 'マルハン名取店', '名取市', 2008),
+  annEntry(3, 1, 'テスト3月1日店', '仙台市泉区', 2026),
+  annEntry(8, 10, 'メルヘンワールド長町南店', '仙台市太白区', 2022),
+  annEntry(5, 1, 'ベガスベガス名掛丁店', '仙台市青葉区', null, '候補②・一部まとめ記載'),
+]});
+const annLabelsOn = (day) => storeAnniversariesOn(sampleAnniversaries, day).map(a => a.label);
+
+test('宮城県の店舗周年日：壊れた形は空、おかしな項目・無い日は飛ばし、重複は1つ', () => {
+  for (const bad of [null, [1], {entries: {}}, 'x']) assert.equal(parseStoreAnniversaries(bad).size, 0);
+  const loaded = parseStoreAnniversaries({entries: [
+    'x', null, [1], annEntry(2, 30, '無い日'), annEntry(4, 31, '無い日'), annEntry(13, 1, '無い月'), annEntry(0, 1, '無い月'),
+    annEntry(1, 1.5, '小数'), {month: '1', day: 1, name: '文字の月'}, annEntry(1, 1, '  '), annEntry(1, 1, 5),
+    annEntry(2, 29, 'うるう日店', '名取市', 2008),
+    {month: 1, day: 1, name: ' 元日店 ', city: 3, year: 1899, note: 9},
+    {month: 1, day: 1, name: 'アオバ店', city: '仙台市青葉区', year: 2101, note: '注記'},
+    {month: 5, day: 5, name: '同じ店', city: '石巻市', year: 2015, note: ''},
+    {month: 5, day: 5, name: '同じ店', city: '石巻市', year: 2015, note: ''},
+  ]});
+  assert.deepEqual([...loaded.keys()].sort(), ['01-01', '02-29', '05-05']);
+  assert.deepEqual(loaded.get('05-05'), [{name: '同じ店', city: '石巻市', year: 2015, note: ''}]);
+  assert.deepEqual(loaded.get('01-01'), [
+    {name: 'アオバ店', city: '仙台市青葉区', year: null, note: '注記'},
+    {name: '元日店', city: '', year: null, note: ''},
+  ], '名前順・範囲外の年や文字列以外の項目を無視');
+});
+
+test('宮城県の店舗周年日：年数表示・2/29はうるう年以外3/1に出す・マス表記', () => {
+  assert.deepEqual(annLabelsOn('2026-08-10'), ['メルヘンワールド長町南店（仙台市太白区・4周年／2022年〜）']);
+  assert.deepEqual(annLabelsOn('2022-08-10'), ['メルヘンワールド長町南店（仙台市太白区・2022年開店）']);
+  assert.deepEqual(annLabelsOn('2020-08-10'), ['メルヘンワールド長町南店（仙台市太白区・2022年〜）']);
+  assert.deepEqual(annLabelsOn('2026-05-01'), ['ベガスベガス名掛丁店（仙台市青葉区・候補②・一部まとめ記載）']);
+  assert.equal(storeAnniversaryLabel({name: '最小店', city: '', year: null, note: ''}, 2026), '最小店');
+  assert.deepEqual(annLabelsOn('2026-03-01'), [
+    'テスト3月1日店（仙台市泉区・2026年開店）',
+    'マルハン名取店（名取市・18周年／2008年〜・2/29）',
+  ]);
+  assert.equal(annLabelsOn('2100-03-01').at(-1), 'マルハン名取店（名取市・92周年／2008年〜・2/29）', '100で割れて400で割れない年もうるう年でない');
+  assert.deepEqual(annLabelsOn('2028-03-01'), ['テスト3月1日店（仙台市泉区・2周年／2026年〜）']);
+  assert.deepEqual(annLabelsOn('2028-02-29'), ['マルハン名取店（名取市・20周年／2008年〜）']);
+  assert.deepEqual(annLabelsOn('2027-02-28'), []);
+  assert.equal(storeAnniversaryCellLabel([]), '');
+  assert.equal(storeAnniversaryCellLabel(['A店']), '🎉 A店');
+  assert.equal(storeAnniversaryCellLabel(['a', 'b', 'c', 'd']), '🎉 a・b ほか2店');
+});
+
+test('宮城県の店舗周年日：収録データを全件読み、うるう日・複数候補・実在店舗を返す', () => {
+  const doc = JSON.parse(readFileSync(new URL('../assets/miyagi_store_anniversaries.json', import.meta.url), 'utf-8'));
+  const all = parseStoreAnniversaries(doc);
+  assert.equal([...all.values()].reduce((n, v) => n + v.length, 0), doc.entries.length);
+  assert.equal(doc.surveyed_stores, 132);
+  assert.equal(doc.covered_stores, 102);
+  assert.equal(doc.entries.length, 104);
+  assert.ok(storeAnniversariesOn(all, '2028-02-29').some(a => a.label === 'マルハン名取店（名取市・20周年／2008年〜）'));
+  assert.ok(storeAnniversariesOn(all, '2026-03-01').some(a => a.label === 'マルハン名取店（名取市・18周年／2008年〜・2/29）'));
+  assert.ok(storeAnniversariesOn(all, '2026-08-10').some(a => a.label === 'メルヘンワールド長町南店（仙台市太白区・4周年／2022年〜）'));
+  const daysOf = (name) => [...all].filter(([, v]) => v.some(a => a.name === name)).map(([k]) => k).sort();
+  assert.deepEqual(daysOf('スーパーメルヘンワールド幸町店'), ['04-27', '11-03']);
+  assert.deepEqual(daysOf('ベガスベガス名掛丁店'), ['04-26', '05-01']);
 });
 
 test('その日のまとめ：0回転の台と500回転未満の台の数（2026-10-21）', () => {

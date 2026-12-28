@@ -18,9 +18,11 @@ SOURCE = HERE.parent / 'share_viewer'
 SOURCE_TEXT_FILES = {'index.html', 'app.mjs', 'daily_learning.mjs', 'event_candidates.mjs', 'event_history.mjs', 'recommendations.mjs', 'data.mjs', 'net.mjs', 'manifest.json', 'viewer_parts.mjs', 'offline.mjs', 'sw.js', 'capture_health.mjs', 'sao.mjs', 'sao_patterns.mjs'}
 SOURCE_FILES = SOURCE_TEXT_FILES | {'apple-touch-icon.png', 'favicon.png', 'icon-192.png', 'icon-512.png'}
 # Android入口は共通HTMLとmanifestから生成する。独立したUIやHTMLの二重管理はしない。
-GENERATED_FILES = {'android.html', 'manifest-android.json', 'character_birthdays.json'}
+GENERATED_FILES = {'android.html', 'manifest-android.json', 'character_birthdays.json', 'miyagi_store_anniversaries.json'}
 # キャラ誕生日（EVENT_CALENDAR.md「キャラ誕生日」）。PC・Flutterと同じアセット1つから作り、二重に持たない。
 BIRTHDAYS = HERE / 'assets' / 'character_birthdays.json'
+# 宮城県の店舗周年日（EVENT_CALENDAR.md「宮城県の店舗周年日」）。共通アセット1つから作る。
+ANNIVERSARIES = HERE / 'assets' / 'miyagi_store_anniversaries.json'
 TEXT_FILES = SOURCE_TEXT_FILES | GENERATED_FILES
 FILES = SOURCE_FILES | GENERATED_FILES
 SCRIPT_ID = re.compile(rb'AKfyc[A-Za-z0-9_-]{20,}|/macros/s/[A-Za-z0-9_-]{20,}')
@@ -49,6 +51,7 @@ REFERENCES = (
     ('manifest.json', '"./icon-192.png"'),
     ('manifest.json', '"./icon-512.png"'),
     ('app.mjs', "'./character_birthdays.json'"),
+    ('app.mjs', "'./miyagi_store_anniversaries.json'"),
     ('app.mjs', "from './event_history.mjs'"),
     ('app.mjs', "from './recommendations.mjs'"),
     ('android.html', 'src="./app.mjs"'),
@@ -86,6 +89,10 @@ def publication_files():
     if not isinstance(birthdays, dict) or not isinstance(birthdays.get('entries'), list) or not birthdays['entries']:
         sys.exit('キャラ誕生日のファイルの形が違います。公開しません。')
     files['character_birthdays.json'] = (json.dumps(birthdays, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    anniversaries = json.loads(ANNIVERSARIES.read_text(encoding='utf-8'))
+    if not isinstance(anniversaries, dict) or not isinstance(anniversaries.get('entries'), list) or not anniversaries['entries']:
+        sys.exit('宮城県の店舗周年日ファイルの形が違います。公開しません。')
+    files['miyagi_store_anniversaries.json'] = (json.dumps(anniversaries, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     return files
 
 
@@ -105,6 +112,7 @@ README = """# database カレンダー（閲覧専用）
 
 - このリポジトリには、ページのファイルだけが入っています。記録のデータや接続先は入っていません。
 - カレンダーの🎂（キャラ誕生日）は `character_birthdays.json` を読みます。公開されている誕生日一覧から作った名前・作品・月日だけです。
+- カレンダーの🎉（宮城県の店舗周年日）は `miyagi_store_anniversaries.json` を読みます。公開されている店舗情報からまとめた店舗名・市区町村・月日・開店年だけです。
 - 長町南の週イベント履歴は、台データと同じ接続先の `?file=event-history` から読みます。履歴JSONを公開ファイルには含めません。対応するApps Scriptへ更新すると、共有ページでも既存週表の結果記号を選んで保存できます。
 - 記録は、受け取ったリンクの接続先（読むだけのGoogle Apps Script）から、開いた端末のブラウザが直接読みます。
 - 書き込むのは🌈（確定が出た台の印）と、イベント履歴の結果記号です。4大オススメの台別顔文字も保存できます。PCが作った週の構成、台の数値、カレンダーのイベント名は変更しません。

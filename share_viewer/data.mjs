@@ -1258,6 +1258,79 @@ export function characterBirthdayCellLabel(names) {
   return `🎂 ${names.slice(0, 2).join('・')}${more}`;
 }
 
+// 宮城県の店舗周年日（EVENT_CALENDAR.md「宮城県の店舗周年日」、2026-12-28）。
+// キャラ誕生日と同じ規則：実在する月日だけ（2/29含む）、重複排除、名前順。うるう年でない年は2/29を3/1に「2/29」注記付きで出す。
+
+/** 店舗周年日一覧（miyagi_store_anniversaries.json の中身）を月日（mm-dd）ごとに読む。形が違えば空。 */
+export function parseStoreAnniversaries(doc) {
+  const found = new Map();
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.entries)) return found;
+  for (const raw of doc.entries) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const {month, day, name} = raw;
+    if (!Number.isInteger(month) || !Number.isInteger(day) || typeof name !== 'string') continue;
+    const date = new Date(Date.UTC(2024, month - 1, day));
+    if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) continue;
+    const trimmed = name.trim();
+    if (!trimmed) continue;
+    const city = typeof raw.city === 'string' ? raw.city.trim() : '';
+    const year = Number.isInteger(raw.year) && raw.year >= 1900 && raw.year <= 2100 ? raw.year : null;
+    const note = typeof raw.note === 'string' ? raw.note.trim() : '';
+    const key = birthdayKey(month, day);
+    const list = found.get(key) ?? [];
+    if (!list.some(a => a.name === trimmed && a.city === city && a.year === year && a.note === note)) {
+      list.push({name: trimmed, city, year, note});
+    }
+    found.set(key, list);
+  }
+  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  for (const list of found.values()) {
+    list.sort((a, b) => order(a.name, b.name) || order(a.city, b.city) || order(a.note, b.note));
+  }
+  return found;
+}
+
+/** 一覧に出す「店舗名（市区町村・○周年／○年〜・注記）」。 */
+export function storeAnniversaryLabel(entry, viewYear, extraNote = '') {
+  const parts = [];
+  if (entry.city) parts.push(entry.city);
+  if (Number.isInteger(entry.year)) {
+    if (Number.isInteger(viewYear) && viewYear > entry.year) {
+      parts.push(`${viewYear - entry.year}周年／${entry.year}年〜`);
+    } else if (Number.isInteger(viewYear) && viewYear === entry.year) {
+      parts.push(`${entry.year}年開店`);
+    } else {
+      parts.push(`${entry.year}年〜`);
+    }
+  }
+  if (entry.note) parts.push(entry.note);
+  if (extraNote) parts.push(extraNote);
+  return parts.length ? `${entry.name}（${parts.join('・')}）` : entry.name;
+}
+
+/** その日（yyyy-mm-dd）の店舗周年日 [{name, city, year, note, label}]。 */
+export function storeAnniversariesOn(anniversaries, day) {
+  if (!(anniversaries instanceof Map) || !DAY.test(day ?? '')) return [];
+  const [y, m, d] = day.split('-').map(Number);
+  const shown = (anniversaries.get(birthdayKey(m, d)) ?? []).map(a => ({
+    ...a, label: storeAnniversaryLabel(a, y),
+  }));
+  const leapYear = new Date(Date.UTC(y, 1, 29)).getUTCMonth() === 1;
+  if (m === 3 && d === 1 && !leapYear) {
+    for (const a of anniversaries.get(birthdayKey(2, 29)) ?? []) {
+      shown.push({...a, label: storeAnniversaryLabel(a, y, '2/29')});
+    }
+  }
+  return shown;
+}
+
+/** マスに出す「🎉 店舗名2店＋ほか○店」（キャラ誕生日と並列表示）。 */
+export function storeAnniversaryCellLabel(names) {
+  if (!names.length) return '';
+  const more = names.length > 2 ? ` ほか${names.length - 2}店` : '';
+  return `🎉 ${names.slice(0, 2).join('・')}${more}`;
+}
+
 // 旧Googleスクリプトの1回5,000件制限を守り、失敗時は以降を送らない。
 // 呼び出し元は端末の印を保持し、次の操作で再送する（部分成功も同じ時刻で安全に再送）。
 export async function sendRainbowBatches(marks, post, canBatch = async () => false) {

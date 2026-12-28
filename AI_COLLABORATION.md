@@ -2311,3 +2311,42 @@
 | 全体ゲート・公開 | 未実施 | PCの取り込みだけの変更で、Dart・JS・公開物は変えていない |
 
 - `990a7b0` を `database-ci` へ送信済み。CIは成功（[run 52212544923](https://github.com/keyanbaitian6-cell/database-ci/actions/runs/52212544923)、pc windows・pc ubuntu・full の3つとも。12/28 12:10 に終了）。
+
+## 2026-12-28 夕方 Gemini（Antigravity クラウド）：宮城県パチンコ店舗の周年日を全店調査し、共有カレンダーへキャラ誕生日と並列表示（基準 `database-ci` `main` `775b7fc`、`imakurudev-eng/database` `main` `9533484` を祖先として含む）
+
+- 依頼：「共有ページのカレンダーに宮城県内に存在するパチンコ店舗の各店舗の周年日をdeepsearchして誕生日と並列して記載してください」（利用者の承認済み設計：対象画面は共有ページ `share_viewer/` のみ、現行営業店のみ収録し閉店済み・不明・月のみ店舗は載せない、複数有力候補がある店舗は①/②で併記）。
+- **調査結果と根拠**（一覧・出典・訂正記録：`ai_collaboration/miyagi_anniversaries_20261228/research_miyagi_132.md`）：
+  - 2026-12-28 時点の P-WORLD 宮城県営業中店舗マスタ全 **132店舗** を抽出し、企業公式沿革・公式ニュース・店舗公式情報・P-WORLD を最優先としつつ、複数ホール情報サイト（DMMぱちタウン・みんパチ・6確・でちゃう・まとめサイト）で裏取り。
+  - **収録 102店舗（104件）**：
+    - 複数有力候補を①/②併記した2店舗：スーパーメルヘンワールド幸町店（4/27 屋号変更・11/3 グランドオープン）、ベガスベガス名掛丁店（4/26 グランドオープン・5/1 一部まとめ記載）。
+    - うるう日（2/29）店舗：マルハン名取店（2008/2/29）。うるう年は2/29、平年は3/1に「2/29」注記付きで表示。
+  - **未収録 30店舗**（推測・捏造を禁止）：月のみ判明 **10店舗**（夢広場ニューセブン南吉成・六丁の目・利府街道、スロットハウスムサシ矢本店、パチンコまるたま泉中央・中田バイパス・石巻・名取、ライオン田中前店、パーラービッグウェーブII）、詳細不明 **20店舗**。
+  - 公式一次資料でまとめサイト等の誤記を訂正した主な例：スロットインパラディソ名取（10/21→11/21）、パラディソ名取りんくう（4/18→4/17）、ダイナム宮城加美（10/7→10/27）、ベガスベガス北仙台（7月→6/26）、アムズガーデン古川（1999/9/22→2017/12/28）、つばめザ・ウィング（2008→公式沿革2009年2月）、パチンコダイイチ（7/22単発改装を除外）。
+- **変更ファイルと方針**：
+  - `database_android/assets/miyagi_store_anniversaries.json`（新規）：宮城県店舗周年日マスタ JSON（102店舗・104件、22,087バイト、`character_birthdays.json` と同じ管理配置）。
+  - `ai_collaboration/miyagi_anniversaries_20261228/research_miyagi_132.md`（新規）：全132店舗の調査結果・出典URL・未収録理由・誤記訂正ログ。
+  - `EVENT_CALENDAR.md`：共有ページでの「宮城県の店舗周年日」仕様を末尾追記。
+  - `share_viewer/data.mjs`：`parseStoreAnniversaries`・`storeAnniversaryLabel`・`storeAnniversariesOn`・`storeAnniversaryCellLabel` を追加（実在日付検証・重複排除・名前順・年数計算・2/29→平年3/1規則）。
+  - `share_viewer/index.html`：`--color-anniversary: #0f6d5c`（深緑系）、カレンダーマス `.day .anniversary`（最大2行）、詳細シート `.sheet .anniversary-line`（薄ミント `#f0faf7` / `#148a74` 枠）、340px/420pxレスポンシブ調整を追加。
+  - `share_viewer/app.mjs`：`./miyagi_store_anniversaries.json` の起動時読み込み（404・破損JSONでも画面を止めない）、カレンダーマスで `.birthday` 直下に `.anniversary` を並列表示、凡例追記、各詳細シート（`dayView`・`openSummary`・`openBirthdays`・`openAnniversaries`・`eventCompareBody`）へ「宮城県の店舗周年日（イベントとは別）」を追加。マス押下優先順位は既存どおり `台データ → HTML集計 → 誕生日 → イベント(data-event-open) → 周年日のみ(data-anniversary-open)` とし、既存のイベント比較導線を維持。誕生日と周年日の同日（台データ無し）のシート見出しは「誕生日・店舗周年日」。
+  - `database_android/tool/stage_share_viewer.py`：`miyagi_store_anniversaries.json` を公開生成物・`?v=` 版付与対象・`sw.js` 事前キャッシュ対象へ追加（23ファイル構成）。
+  - `database_android/tool/test_share_android_entry.mjs`・`test_share_viewer.mjs`・`test_share_viewer_browser.mjs`：ステージング検証、単体試験（異常入力・うるう日・年数計算・実データ104件検証）、画面試験（320/393/1280pxの並列表示・HTMLエスケープ・凡例・詳細シート・周年日のみ押下・404/破損JSON耐性・誕生日同日見出し）を追加。
+- **保持した仕様・設定**：
+  - PCアプリ・Androidアプリ・自分用閲覧ページ（`database-viewer`）・Google同期スクリプト・既存のキャラ誕生日表示およびイベント優先順位は変更していない。
+  - 対象サイトへの自動取り込み処理や `journal.sqlite3`・前向き検証データには一切触れていない。
+
+| 要件 | 結果 | 証拠 |
+|---|---|---|
+| 構文検証 | 済 | `node --check share_viewer/data.mjs && node --check share_viewer/app.mjs && python3 -m py_compile database_android/tool/stage_share_viewer.py`（終了コード 0） |
+| 共有ページの単体・公開生成試験 | 済 | `PYTHON=python3 TZ=Asia/Tokyo node --test database_android/tool/test_share_viewer.mjs test_share_android_entry.mjs test_share_day_racks.mjs test_share_icon_assets.mjs test_shared_events_timeout.mjs`（69/69件成功） |
+| ステージング生成と公開後画面試験 | 済 | `python3 database_android/tool/stage_share_viewer.py <一時dir>`（23ファイル生成）＋ `SHARE_WEB_ROOT=<一時dir>` で `test_share_viewer_browser.mjs` 実行（320/393/1280px・404/破損JSON耐性・`?v=` 版確認まで全通過） |
+| 共有ページ関連を含む全JS回帰試験 | 済 | `SHARE_WEB_ROOT=<一時dir> CHECK_JS_JOBS=2 node tool/run_js_checks.mjs <work> false`（共有ページ・日次学習関連 **24/24ファイル全通過**、全体89通過・30未実行〔Flutter Webビルド要〕・4失敗〔`test_daidata_*_browser` / `test_site777_*_browser` の `ModuleNotFoundError: No module named 'webview'`、クラウド環境未導入による既存環境依存〕） |
+| Python側の公開・カレンダー関連試験 | 済 | `PYTHONPATH=database python3 -m unittest database/tests/test_stage_publish_files.py test_published_source.py test_character_birthdays.py test_event_calendar.py`（51/51件成功） |
+| 実データ適用時の見た目確認 | 済 | ステージング済み共有ページ＋実 `character_birthdays.json`＋実 `miyagi_store_anniversaries.json` を 320/393/1280px で撮影・目視確認（2026年12月：周年日16日・誕生日27日、横はみ出し 0px、12/27・12/28詳細シートで並列表示とコントラスト良好） |
+| PC全試験（`webview` / `selenium` 依存）・Flutter全体ゲート | 未実施 | クラウド環境に `pywebview` / Flutter SDK 無しのためローカルPC側で確認要 |
+| 共有ページ（`database-share`）公開 | 未公開 | ローカルPC側で取り込み・確認後に `stage_share_viewer.py` で公開待ち |
+| Android APK | 未更新 | 利用者の指示待ち（Dart 未変更） |
+
+- **送信状況とローカルPC側AIの次の手順**：
+  - ソースは `imakurudev-eng/database` の一時ブランチ **`cloud/20261228-miyagi-anniversaries`** へ送信（`main` 直接 push・PR 作成なし）。
+  - ローカルPC側では以下を実施：① `git fetch origin cloud/20261228-miyagi-anniversaries` で取り込み（最新 `main` へ履歴を壊さずマージ） ② クラウド未実行の試験（必要なら全体ゲート）を確認し結果を本記録へ追記 ③ `python tools/push_ci.py` で期間内 `main` へ送信 ④ `python database_android/tool/stage_share_viewer.py <database-shareのクローン>` で共有ページを公開・push ⑤ 取り込み完了後に `git push origin --delete cloud/20261228-miyagi-anniversaries` で一時ブランチを削除。

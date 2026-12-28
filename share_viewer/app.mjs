@@ -25,6 +25,7 @@ import {roundHalfAway, absentDayText, parseAbsentDays,
   SAIWAICHOU_GAP_NET, saiwaichouMachineNet, saiwaichouGrade, saiwaichouGapEnd, saiwaichouGap,
   monthDayList, periodWinRate, winRateYears, yearWinRates, loadFailureText,
   characterBirthdayCellLabel, characterBirthdaysOn, parseCharacterBirthdays,
+  parseStoreAnniversaries, storeAnniversariesOn, storeAnniversaryCellLabel,
   ALL_RACKS_SORTS, allRacksOrder, nonVarietyRacks, storeDayComment, eventComparison, machinePickups,
   averageGames, gamesOnly, gamesTop, dayShareText,
   rackRecentHistory, searchStoreEntities, machineDayHistory, rackDayHistory, latestStoreComparison, sameMachineName,
@@ -70,7 +71,7 @@ document.addEventListener('click',event=>{
 });
 let statsObserver;
 const state = {id: null, name: null, model: null, store: null, year: 0, month: 0, loading: false, notice: '',
-  birthdays: new Map(), eventHistory: null, eventCandidates: null, eventCandidatesStatus: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:'',
+  birthdays: new Map(), anniversaries: new Map(), eventHistory: null, eventCandidates: null, eventCandidatesStatus: null, historyNotice: '', historyDocument:null, historyRedraw:null, historySaveNotice:'',
   // 画面に出している日ごとの記録（更新で変わらなかった日は使い回す）・同じ文字を1つだけ持つ表・🌈を付け直す前の値（2026-12-25）。
   shown: {}, strings: new Map(), rainbowBefore: new Map()};
 const HISTORY_LOCAL_KEY='database-share-history-edits:';
@@ -120,11 +121,31 @@ async function loadBirthdays() {
   } catch { /* 誕生日が読めなくてもカレンダーは使える */ }
 }
 
+/**
+ * 宮城県の店舗周年日（EVENT_CALENDAR.md「宮城県の店舗周年日」）。ページと一緒に置くファイルで、公開のとき
+ * database_android/assets/miyagi_store_anniversaries.json から作る（tool/stage_share_viewer.py）。読めなくても周年日を出さないだけ。
+ */
+async function loadAnniversaries() {
+  try {
+    const response = await fetch('./miyagi_store_anniversaries.json', {credentials: 'omit'});
+    if (!response.ok) return;
+    state.anniversaries = parseStoreAnniversaries(await response.json());
+    if (state.model) render();
+  } catch { /* 店舗周年日が読めなくてもカレンダーは使える */ }
+}
+
 /** その日のキャラ誕生日の一覧（日付を押した先に出す）。無ければ ''。 */
 function birthdayLines(day) {
   const list = characterBirthdaysOn(state.birthdays, day);
   return list.length ? `<div class="birthday-line" data-birthdays><p class="label">キャラ誕生日（イベントとは別）</p>
         ${list.map(b => `<p class="birthday-name">🎂 ${esc(b.label)}</p>`).join('')}</div>` : '';
+}
+
+/** その日の宮城県店舗周年日の一覧（日付を押した先に誕生日と並列して出す）。無ければ ''。 */
+function anniversaryLines(day) {
+  const list = storeAnniversariesOn(state.anniversaries, day);
+  return list.length ? `<div class="anniversary-line" data-anniversaries><p class="label">宮城県の店舗周年日（イベントとは別）</p>
+        ${list.map(a => `<p class="anniversary-name">🎉 ${esc(a.label)}</p>`).join('')}</div>` : '';
 }
 
 /** その日のイベント・特定日に当てはまる過去データの参考メモ（共有カレンダー専用）。無ければ ''。 */
@@ -465,15 +486,20 @@ function render() {
     const event = eventLabel(model.events.get(`${state.store}|${day}`));
     const birthdays = characterBirthdaysOn(state.birthdays, day);
     const cake = characterBirthdayCellLabel(birthdays.map(b => b.name));
+    const anniversaries = storeAnniversariesOn(state.anniversaries, day);
+    const party = storeAnniversaryCellLabel(anniversaries.map(a => a.name));
     const date = Number(day.slice(8));
     const rate = net.winRate ? winRateText(net.won, net.judged) : '';
     // 台の記録はあるが差枚も勝率も無い日は、平均回転数だけ出す（2026-12-24。空のままだと「記録なし」と見分けられない）。
     const games = gamesOnly(net) ? `${count(averageGames(racks))}G` : '';
-    const label = [`${state.month}月${date}日`, event, birthdays.length ? `キャラ誕生日 ${birthdays.map(b => b.label).join('、')}` : '',
+    const label = [`${state.month}月${date}日`, event,
+      birthdays.length ? `キャラ誕生日 ${birthdays.map(b => b.label).join('、')}` : '',
+      anniversaries.length ? `宮城県の店舗周年日 ${anniversaries.map(a => a.label).join('、')}` : '',
       rate ? `${net.judged}台中${net.won}台プラス、${rate}` : net.total != null ? `総差枚 ${signed(net.total)}` : games ? `平均${games}、差枚の記録なし` : ''].filter(Boolean).join('、');
     const inner = `<span class="date num">${date}</span>`
       + (event ? `<span class="event">${esc(event)}</span>` : '')
       + (cake ? `<span class="birthday">${esc(cake)}</span>` : '')
+      + (party ? `<span class="anniversary">${esc(party)}</span>` : '')
       + (rate ? `<span class="net num zero">${rate}</span>`
         : net.total != null ? `<span class="net num ${tone(net.total)}">${compactSigned(net.total)}</span>`
         : games ? `<span class="net num zero games">${games}</span>` : '');
@@ -481,9 +507,11 @@ function render() {
     return racks.length
       ? `<button type="button" class="${cls}" data-open="${day}" aria-label="${esc(label)}">${inner}</button>`
       : net.summary ? `<button type="button" class="${cls}" data-summary-open="${day}" aria-label="${esc(label)}">${inner}</button>`
-      // 台もHTMLの集計も無い日でも、誕生日があれば押して全員（名前（作品））を見られる。
+      // 台もHTMLの集計も無い日でも、誕生日があれば押して全員（名前（作品））を見られる（同日の店舗周年日も併記）。
       : birthdays.length ? `<button type="button" class="${cls}" data-birthday-open="${day}" aria-label="${esc(label)}">${inner}</button>`
       : event ? `<button type="button" class="${cls}" data-event-open="${day}" aria-label="${esc(label)}">${inner}</button>`
+      // 台・集計・誕生日・イベントが無い日でも、宮城県の店舗周年日があれば押して全店を見られる。
+      : anniversaries.length ? `<button type="button" class="${cls}" data-anniversary-open="${day}" aria-label="${esc(label)}">${inner}</button>`
       : `<div class="${cls}" aria-label="${esc(label)}">${inner}</div>`;
   }).join('');
   // 月間の勝率・差枚は、カレンダーの上の細い1行と、下の「月間の集計」の両方に同じ値を出す（2026-12-25 利用者が見本で選択）。
@@ -536,7 +564,7 @@ function render() {
       ${upcomingEventCandidatesSection(candidateToday)}
       ${storeTrendGuideSection()}
       ${healthDetails()}
-      <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。差枚も勝率も出せない日は、1台あたりの平均回転数（○G）だけを出します。＊＝前日までに入力した記録がないイベント。</p>
+      <p class="legend">差枚＝取得できた台の合計（推定値を含む場合があります）。背景の濃淡は1台あたり平均差枚の目安です。🎂＝キャラ誕生日（イベントとは別。押すと全員を「名前（作品）」で見られる）。🎉＝宮城県の店舗周年日（イベントとは別。押すと全店を見られる）。差枚の分かる台が半分に満たない日（アナスロ補完の日など）は勝率＝プラスで終わった台の割合（グラフの終点で判定）。台のデータが無い日の勝率は、保存したアナスロのHTMLから数えたもの（押すと何台中何台プラスか）。差枚も勝率も出せない日は、1台あたりの平均回転数（○G）だけを出します。＊＝前日までに入力した記録がないイベント。</p>
     </section>
     <div class="tools">
       <button type="button" class="pill pill-outline tool-btn tool-btn-search" data-search-open>機種・台番を検索</button>
@@ -711,6 +739,7 @@ function eventCompareBody({day, report: {name, rounds, machines}, machine}) {
     <p class="caption">選んだイベントの回を含む直近${rounds.length}回。${state.store === 'nagamachiminami'
       ? '月曜から日曜までの同じ名前の日を1回にまとめます。'
       : '同じ名前が続く日は1回にまとめます。'}</p>
+    ${day ? anniversaryLines(day) : ''}
     ${day ? trendNotesBox(day) : ''}
     ${machines.length > 1 ? `<label class="variety-sort">機種 <select data-event-machine>${options(['', ...machines], machine, m => m || '全機種')}</select></label>` : ''}
     ${machines.length ? '<p class="caption">台数はプラス台数／勝ち負けが分かる台数。平均差枚は差枚が分かる台のみ。複数日は延べ台数です。</p>' : ''}
@@ -835,7 +864,7 @@ function daysOfView(view) {
   }
   if (view.kind === 'summary') return summaryDays(state.store);
   if (view.kind === 'sao') return saoDays(state.sao, view.store, view.rack);
-  if (view.kind === 'birthday') return [view.day];
+  if (view.kind === 'birthday' || view.kind === 'anniversary') return [view.day];
   const all = storeDays(byDay, state.store);
   if (view.kind === 'historyMachine') return all.filter(d => has(state.store, d, x => x.machine === view.machine));
   if (view.kind === 'searchMachineDay') return all.filter(d => has(state.store, d, x => sameMachineName(x.machine, view.machine)));
@@ -887,7 +916,8 @@ function titleOfView(view) {
   if (view.kind === 'suffix') return '末尾別データまとめ';
   if (view.kind === 'suffixList') return `${suffixLabel(view.suffix)}の内訳`;
   if (view.kind === 'year') return '月別・年間の勝率';
-  if (view.kind === 'birthday') return 'キャラ誕生日';
+  if (view.kind === 'birthday') return storeAnniversariesOn(state.anniversaries, view.day).length ? '誕生日・店舗周年日' : 'キャラ誕生日';
+  if (view.kind === 'anniversary') return '宮城県の店舗周年日';
   if (view.kind === 'eventCompare') return 'イベントの結果比較';
   if (view.kind === 'history') return state.store === 'saiwaichou' ? 'バラエティ履歴' : 'イベント履歴';
   return 'その日のまとめ';
@@ -1345,6 +1375,7 @@ function openDay(first) {
       ${eventLine(view.day)}
       ${absentLine(view.day)}
       ${birthdayLines(view.day)}
+      ${anniversaryLines(view.day)}
       ${trendNotesBox(view.day)}
       ${nextDayEventCandidatesBox(view.day)}
       ${net.total != null ? `<p class="total total-card total-${tone(net.total)}"><span class="label">総${netName}</span>
@@ -1970,6 +2001,7 @@ function openSummary(first) {
       ${eventLine(view.day)}
       ${absentLine(view.day)}
       ${birthdayLines(view.day)}
+      ${anniversaryLines(view.day)}
       ${trendNotesBox(view.day)}
       <p class="total total-card total-rate" data-win-rate><span class="label">勝率</span>
         <span class="value num zero">${winRateText(s.won, s.judged)}</span>
@@ -2002,7 +2034,7 @@ function openSao(store) {
   });
 }
 
-/** 台もHTMLの集計も無い日の、キャラ誕生日だけのシート。 */
+/** 台もHTMLの集計も無い日の、キャラ誕生日（および同日の店舗周年日）のシート。 */
 function openBirthdays(first) {
   if (!characterBirthdaysOn(state.birthdays, first).length) return;
   openSheet({
@@ -2014,6 +2046,27 @@ function openBirthdays(first) {
       ${eventLine(view.day)}
       ${absentLine(view.day)}
       ${birthdayLines(view.day)}
+      ${anniversaryLines(view.day)}
+      <p class="note">この日は台のデータがありません。</p>
+      ${trendNotesBox(view.day)}`;
+    },
+    onRow: () => {},
+  });
+}
+
+/** 台・集計・誕生日・イベントが無い日の、宮城県の店舗周年日だけのシート。 */
+function openAnniversaries(first) {
+  if (!storeAnniversariesOn(state.anniversaries, first).length) return;
+  openSheet({
+    first: {kind: 'anniversary', day: first},
+    body: (view) => {
+      return `
+      <p class="store">${esc(storeLabel(state.store))}</p>
+      <h2 id="sheet-title">${dateLabel(view.day)}</h2>
+      ${eventLine(view.day)}
+      ${absentLine(view.day)}
+      ${birthdayLines(view.day)}
+      ${anniversaryLines(view.day)}
       <p class="note">この日は台のデータがありません。</p>
       ${trendNotesBox(view.day)}`;
     },
@@ -2473,11 +2526,12 @@ function openSearch() {
 }
 
 app.addEventListener('click', (e) => {
-  const target = e.target.closest('[data-open], [data-summary-open], [data-birthday-open], [data-event-open], [data-store], [data-compare-store], [data-month], [data-search-open], [data-idle-open], [data-variety-open], [data-suffix-open], [data-sao-open], [data-year-open], [data-event-history-open]');
+  const target = e.target.closest('[data-open], [data-summary-open], [data-birthday-open], [data-anniversary-open], [data-event-open], [data-store], [data-compare-store], [data-month], [data-search-open], [data-idle-open], [data-variety-open], [data-suffix-open], [data-sao-open], [data-year-open], [data-event-history-open]');
   if (!target || !state.model) return;
   if (target.dataset.open) { openDay(target.dataset.open); return; }
   if (target.dataset.summaryOpen) { openSummary(target.dataset.summaryOpen); return; }
   if (target.dataset.birthdayOpen) { openBirthdays(target.dataset.birthdayOpen); return; }
+  if (target.dataset.anniversaryOpen) { openAnniversaries(target.dataset.anniversaryOpen); return; }
   if (target.dataset.eventOpen) { openSheet({first: eventCompareView(target.dataset.eventOpen)}); return; }
   if (target.dataset.searchOpen != null) { openSearch(); return; }
   if (target.dataset.idleOpen != null) { openIdle(); return; }
@@ -2537,4 +2591,5 @@ function start() {
 
 prepareOffline().catch(() => { /* オフライン用ファイルの取得失敗は次回オンライン起動で再試行。 */ });
 loadBirthdays();
+loadAnniversaries();
 start();

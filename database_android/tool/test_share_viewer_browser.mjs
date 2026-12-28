@@ -84,6 +84,12 @@ const birthdays = {entries: [
   {month: mm, day: 1, name: 'アイウ', work: '作品B'},
   ...['カ', 'キ', 'ク'].map(name => ({month: mm, day: 5, name, work: '作品C'})),
 ]};
+// 宮城県の店舗周年日（2026-12-28）：1日（誕生日と並列・HTMLエスケープ）、7日（周年日のみ・3店舗）。
+const anniversaries = {entries: [
+  {month: mm, day: 1, name: 'テスト<em>店', city: '仙台市青葉区', year: yy - 5},
+  {month: mm, day: 1, name: 'アオバ店', city: '名取市', year: yy - 10, note: '候補①・屋号変更'},
+  ...['サ店', 'シ店', 'ス店'].map(name => ({month: mm, day: 7, name, city: '石巻市', year: yy - 3})),
+]};
 const responses = {'': meruhen, pscube, events: {format: 'database-events', version: 1, kind: 'meruhen', events: []}, 'pscube-events': shared};
 const id = 'AKfycbTEST' + 'x'.repeat(40);
 
@@ -118,6 +124,8 @@ try {
     });
     await context.route('**/character_birthdays.json*', route => route.fulfill({status: 200, contentType: 'application/json',
       body: JSON.stringify(birthdays)}));
+    await context.route('**/miyagi_store_anniversaries.json*', route => route.fulfill({status: 200, contentType: 'application/json',
+      body: JSON.stringify(anniversaries)}));
     const page = await context.newPage();
     const errors = [];
     const modules = [];
@@ -156,10 +164,19 @@ try {
     assert.match(await cell.locator('.birthday').innerText(), /^🎂 アイウ・テスト<i>太郎$/, '名前順・HTMLとして解釈しない');
     assert.equal(await page.locator('i').count(), 0);
     assert.match(await cell.getAttribute('aria-label'), /キャラ誕生日 アイウ（作品B）、テスト<i>太郎（作品A）/);
+    // 宮城県の店舗周年日：マスで誕生日と並列表示。HTMLエスケープし、周年日だけの日も押せる（2026-12-28）。
+    const anniversaryOnly = page.locator(`[data-anniversary-open="${ym}-07"]`);
+    await anniversaryOnly.waitFor();
+    assert.match(await anniversaryOnly.innerText(), /🎉 サ店・シ店 ほか1店/);
+    assert.match(await cell.locator('.anniversary').innerText(), /^🎉 アオバ店・テスト<em>店$/, '名前順・HTMLとして解釈しない');
+    assert.equal(await page.locator('em').count(), 0);
+    assert.match(await cell.getAttribute('aria-label'), new RegExp(`宮城県の店舗周年日 アオバ店（名取市・10周年／${yy - 10}年〜・候補①・屋号変更）、テスト<em>店（仙台市青葉区・5周年／${yy - 5}年〜）`));
+    assert.match(await page.locator('.legend').last().innerText(), /🎉＝宮城県の店舗周年日（イベントとは別。押すと全店を見られる）。/);
     await cell.click();
     await page.waitForSelector('.sheet');
     const sheet = await page.locator('.sheet').innerText();
     assert.match(sheet, /キャラ誕生日（イベントとは別）\s*🎂 アイウ（作品B）\s*🎂 テスト<i>太郎（作品A）/);
+    assert.match(sheet, new RegExp(`宮城県の店舗周年日（イベントとは別）\\s*🎉 アオバ店（名取市・10周年／${yy - 10}年〜・候補①・屋号変更）\\s*🎉 テスト<em>店（仙台市青葉区・5周年／${yy - 5}年〜）`));
     assert.match(sheet, /総推定差枚\s*\+295/);
     assert.match(sheet, /推定差枚がわかった台 2\/2台/, '数値異常の台は数えない');
     assert.match(sheet, /101番\s*ゴーゴージャグラー3\s*\+1,417/);
@@ -200,7 +217,14 @@ try {
     assert.match(await page.locator('.sheet').innerText(), /🎂 カ（作品C）\s*🎂 キ（作品C）\s*🎂 ク（作品C）\s*この日は台のデータがありません。/);
     await page.keyboard.press('Escape');
     await page.waitForSelector('.sheet', {state: 'detached'});
+    await anniversaryOnly.click();
+    await page.waitForSelector('.sheet');
+    assert.equal(await page.locator('.sheet .head-title').innerText(), '宮城県の店舗周年日');
+    assert.match(await page.locator('.sheet').innerText(), new RegExp(`宮城県の店舗周年日（イベントとは別）\\s*🎉 サ店（石巻市・3周年／${yy - 3}年〜）\\s*🎉 シ店（石巻市・3周年／${yy - 3}年〜）\\s*🎉 ス店（石巻市・3周年／${yy - 3}年〜）\\s*この日は台のデータがありません。`));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.sheet', {state: 'detached'});
     assert.equal(await page.locator(`[data-birthday-open="${ym}-06"]`).count(), 0, '誕生日も台も無い日は押せない');
+    assert.equal(await page.locator(`[data-anniversary-open="${ym}-06"]`).count(), 0, '周年日も台も無い日は押せない');
     // 3日：はじめの10位までが見え、11〜15位は折りたたみ。台を押す→その機種の台一覧→台のデータ→戻る。
     await page.locator(`[data-open="${d3}"]`).click();
     const rows = page.locator('.sheet .list .row');
@@ -509,6 +533,47 @@ try {
     await page.locator('#reload').click();
     await page.waitForFunction(() => !document.querySelector('#reload').disabled);
     assert.equal(await kept(), 4, '記録が届いたときは入れ替える');
+    await context.close();
+  }
+  {
+    // 周年日JSONが404・破損JSONでもカレンダーが壊れないこと、および誕生日と周年日の同日（台データ無し）で見出しが「誕生日・店舗周年日」になること（2026-12-28）。
+    for (const bad of [{status: 404, body: ''}, {status: 200, body: '{broken'}]) {
+      const context = await fixedContext({viewport: {width: 393, height: 860}});
+      await context.route('https://script.google.com/**', route => route.fulfill({status: 200, contentType: 'application/json',
+        headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(responses[new URL(route.request().url()).searchParams.get('file') ?? ''] ?? {})}));
+      await context.route('**/character_birthdays.json*', route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(birthdays)}));
+      await context.route('**/miyagi_store_anniversaries.json*', route => route.fulfill({status: bad.status, contentType: 'application/json', body: bad.body}));
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      await page.goto(`${pageUrl}#s=${id}`);
+      await page.waitForSelector('.grid');
+      assert.equal(await page.locator('.day .anniversary').count(), 0, '壊れた／無い周年日JSONでは周年日行を出さない');
+      assert.equal(await page.locator(`[data-open="${d1}"]`).count(), 1, 'カレンダー本体は通常どおり表示される');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+    const context = await fixedContext({viewport: {width: 393, height: 860}});
+    await context.route('https://script.google.com/**', route => route.fulfill({status: 200, contentType: 'application/json',
+      headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(responses[new URL(route.request().url()).searchParams.get('file') ?? ''] ?? {})}));
+    await context.route('**/character_birthdays.json*', route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(birthdays)}));
+    await context.route('**/miyagi_store_anniversaries.json*', route => route.fulfill({status: 200, contentType: 'application/json',
+      body: JSON.stringify({entries: [{month: mm, day: 5, name: '同日テスト店', city: '仙台市泉区', year: yy - 2}]})}));
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(`${pageUrl}#s=${id}`);
+    await page.waitForSelector('.grid');
+    const bothCell = page.locator(`[data-birthday-open="${ym}-05"]`);
+    assert.match(await bothCell.locator('.birthday').innerText(), /🎂 カ・キ ほか1名/);
+    assert.match(await bothCell.locator('.anniversary').innerText(), /🎉 同日テスト店/);
+    await bothCell.click();
+    await page.waitForSelector('.sheet');
+    assert.equal(await page.locator('.sheet .head-title').innerText(), '誕生日・店舗周年日');
+    const bothSheet = await page.locator('.sheet').innerText();
+    assert.match(bothSheet, /キャラ誕生日（イベントとは別）/);
+    assert.match(bothSheet, new RegExp(`宮城県の店舗周年日（イベントとは別）\\s*🎉 同日テスト店（仙台市泉区・2周年／${yy - 2}年〜）`));
+    assert.deepEqual(errors, []);
     await context.close();
   }
   // リンク無し：貼り付けの画面。形の違うものは断り、正しいリンクで開く。

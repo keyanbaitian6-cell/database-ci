@@ -41,6 +41,7 @@ test('両入口・両manifest・共通モジュール・共用画像の参照に
   for (const name of ['app.mjs', 'data.mjs']) {
     references.push(...[...(await read(name)).matchAll(/from '(\.\/[^']+)'/g)].map(m => m[1]));
   }
+  references.push(...[...(await read('app.mjs')).matchAll(/'(\.\/(?:character_birthdays|miyagi_store_anniversaries)\.json[^']*)'/g)].map(m => m[1]));
   const versions = [];
   for (const ref of references) {
     const url = new URL(ref, base);
@@ -56,7 +57,7 @@ test('両入口・両manifest・共通モジュール・共用画像の参照に
 test('公開対象は許可した静的ファイルだけで、元写真・記録・接続情報を含めない', async () => {
   assert.deepEqual((await fs.readdir(temp)).sort(), ['.nojekyll', 'README.md', 'android.html', 'app.mjs',
     'apple-touch-icon.png', 'capture_health.mjs', 'character_birthdays.json', 'daily_learning.mjs', 'data.mjs', 'event_candidates.mjs', 'event_history.mjs', 'favicon.png', 'icon-192.png', 'icon-512.png', 'index.html',
-    'manifest-android.json', 'manifest.json', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'sao.mjs', 'sao_patterns.mjs', 'sw.js', 'viewer_parts.mjs'].sort());
+    'manifest-android.json', 'manifest.json', 'miyagi_store_anniversaries.json', 'net.mjs', 'offline.mjs', 'recommendations.mjs', 'sao.mjs', 'sao_patterns.mjs', 'sw.js', 'viewer_parts.mjs'].sort());
   // キャラ誕生日（2026-10-18）：PC・Flutterと同じアセット1つから作る。中身はアセットと同じで、記録・接続先は入らない。
   assert.ok(!(await fs.readdir(temp)).includes('event_history.json'));
   assert.ok(!(await fs.readdir(temp)).includes('event-candidates.json'));
@@ -64,6 +65,11 @@ test('公開対象は許可した静的ファイルだけで、元写真・記�
   assert.deepEqual(JSON.parse(birthdays),
     JSON.parse(await fs.readFile(path.join(repository, 'database_android/assets/character_birthdays.json'), 'utf8')));
   assert.doesNotMatch(birthdays, /AKfyc[A-Za-z0-9_-]{20,}|\/macros\/s\/[A-Za-z0-9_-]{20,}|database_seed|detail_url|captured_at/);
+  // 宮城県の店舗周年日（2026-12-28）：共通アセット1つから作る。中身はアセットと同じで、記録・接続先は入らない。
+  const anniversaries = await read('miyagi_store_anniversaries.json');
+  assert.deepEqual(JSON.parse(anniversaries),
+    JSON.parse(await fs.readFile(path.join(repository, 'database_android/assets/miyagi_store_anniversaries.json'), 'utf8')));
+  assert.doesNotMatch(anniversaries, /AKfyc[A-Za-z0-9_-]{20,}|\/macros\/s\/[A-Za-z0-9_-]{20,}|database_seed|detail_url|captured_at/);
   for (const name of ['icon-192.png', 'icon-512.png', 'favicon.png', 'apple-touch-icon.png']) {
     assert.deepEqual(await fs.readFile(path.join(temp, name)), await fs.readFile(path.join(repository, 'share_viewer', name)));
   }
