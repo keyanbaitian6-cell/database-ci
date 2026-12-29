@@ -9,7 +9,7 @@ from tkinter import ttk, messagebox, simpledialog
 import recommendations as rec
 
 from event_history_data import (ASSET, KINDS, STORE, FOUR_RACKS, HALF_ROWS, load_base, empty_edits, materialize,
-    clean_edits, edit_key, saved_name, machine_candidates, variety_week_lineup, capture_shortfall, stamp,
+    clean_edits, edit_key, saved_name, machine_candidates, variety_week_lineup, capture_shortfall, not_captured, stamp,
     SHORTFALL_DAYS, machine_day_nets, auto_faces, SAIWAI_STORE, VARIETY_KEY,
     saiwaichou_base, store_edits, store_kinds, net_face, week_net_face, machine_day_signs, bounded_face, machine_day_totals, auto_grades,
     gap_end, gap_range, grade_gap, GAP_NET, item_day_net)
@@ -85,6 +85,7 @@ def auto_create_variety_weeks(db, location=SAIWAI_STORE, *, today=None):
             held.append((start, f'分類日（{lineup}）の保存台数が{shortfall[0]}台で、前後{SHORTFALL_DAYS}日で最も多い日'
                                 f'（{shortfall[1]}台）の8割に届きません'))
             continue
+        doubtful = not_captured(records, start, lineup, doubtful, location)
         if doubtful:
             held.append((start, '周辺の日に3台以上ある機種があります（' + '、'.join(doubtful) + '）'))
             continue

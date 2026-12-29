@@ -403,6 +403,23 @@ def variety_week_lineup(records, monday, location=STORE, kind='バラエティ')
     return candidates[0], machines, doubtful
 
 
+def not_captured(records, monday, lineup_day, names, location=STORE):
+    """names（variety_week_lineup の doubtful）のうち、分類日の取りこぼしと見分けられない機種だけを返す。
+
+    周辺の日（週とその前13日）にその機種があった台番が、分類日にも（別の機種としてでも）全部記録されていれば、
+    取りこぼしではなく店の減台・増台・入れ替え。2026-12 は4週続けて減台（5台→1台など）で自動作成が見送られていた。"""
+    first = day(monday)
+    seen, before = set(), {n: set() for n in names}
+    for r in records:
+        if r['store'] != location or not -13 <= (day(r['day']) - first).days <= 6:
+            continue
+        if r['day'] == lineup_day:
+            seen.add(r['rack'])
+        if r['machine'] in before:
+            before[r['machine']].add(r['rack'])
+    return [n for n in names if before[n] - seen]
+
+
 SHORTFALL_DAYS = 30
 
 

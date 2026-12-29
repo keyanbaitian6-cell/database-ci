@@ -125,6 +125,23 @@ class SaiwaichouHistoryTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_variety_week_is_created_when_the_store_reduced_a_machine(self):
+        # 店が減台・増台した機種は、空いた台番に別の機種が入っている。取りこぼしではないので自動で作る（2026-12 は4週続けて見送った）。
+        from event_history import auto_create_variety_weeks
+        def on(day, name, rack):
+            return dict(row(name, rack), day=day)
+        before = (date.fromisoformat(MONDAY) - timedelta(days=3)).isoformat()
+        for monday, made in (((('機種B', 2), ('機種C', 3), ('機種D', 4)), True), ((('機種B', 2), ('機種C', 3), ('機種D', 9)), False)):
+            with self.subTest(made=made), tempfile.TemporaryDirectory() as folder:
+                db = Store(Path(folder) / 'db.sqlite3')
+                try:
+                    db.save([on(before, n, r) for n, r in (('機種A', 1), ('機種B', 2), ('機種B', 3), ('機種B', 4))]
+                            + [on(MONDAY, n, r) for n, r in (('機種A', 1), *monday)])
+                    created, held = auto_create_variety_weeks(db)
+                    self.assertEqual((MONDAY in [w for w, _, _ in created], bool(held)), (made, not made), '1台でも台番が欠けていれば見送る')
+                finally:
+                    db.close()
+
     def test_an_open_history_window_shows_the_automatically_created_week(self):
         import tkinter as tk
         from tkinter import ttk
