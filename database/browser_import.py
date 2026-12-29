@@ -40,6 +40,7 @@ from collector import (HEADERS, HEADERS_NO_MAX_HOLD, HEADERS_START, HEADERS_STAR
                        parse_table, store_from_url_parts, store_host, store_kind_code, store_url_path)
 import meruhen_resume
 import meruhen_sao
+import table_reread
 import pachinko
 import sao
 from core import (EXCLUDED_MACHINE_NOTES, SHORT_STORE_NAMES, STORE_NAMES, STORE_SITES, Store,
@@ -2178,6 +2179,9 @@ class _Bridge:
         # 台帳への書き込みに失敗しても、自分の窓は先へ進める。
         self._empty_tables = {}
         self._bulk = False   # スロットの一括取り込みの窓か（run_session が決める）
+        self._reread = None  # 表の読み直しの窓だけ：（営業日, これより前に取った表は読み直す時刻）。table_reread.py
+        self._reread_list = None   # その窓で最初に読んだ機種一覧（次の表へ、一覧に戻らず進むため）
+        self._finish_note = None   # 自動で閉じるときの知らせに足す文を作る関数（表の読み直しの窓だけ）
         # 自動取り込みが機種一覧で「未取り込みなし」になったときの文。窓はこれを見て閉じる（close_when_finished）。
         self._completed = None
         self._completion_coverage = None
@@ -2339,10 +2343,22 @@ class _Bridge:
             recovered = self._resume.saved(self._advance_page)
             if recovered:
                 self._note('auto_recovered', count=recovered)
+            if self._reread_list is not None and not self.following():
+                payload['next_url'] = self._next_reread_table() or payload.get('next_url')
             if not payload.get('next_url') and payload.get('finished') is not True and self._slot_day is None:
                 self._resume.rest()    # 4円パチンコの台一覧など。次のページは利用者が選ぶ
         self._pending_advance = (payload, self._advance_generation, self._advance_session, self._advance_url)
         return True
+
+    def _next_reread_table(self):
+        """表の読み直しの窓で、次に読み直す表のURL（無ければ None＝今までどおり機種一覧へ戻って、残り0を確かめて終わる）。
+        1機種ごとに一覧へ戻ると、開くページが倍（約83→166ページ）になるため（2026-12-30）。"""
+        try:
+            found = json.loads(self._next_unimported_machine(self._reread_list))
+        except Exception as error:  # noqa: BLE001 - 決められなければ、機種一覧へ戻って決める
+            error_log.record(self._layout_folder, 'table_reread.next', error)
+            return None
+        return found.get('url') if found.get('reason') == 'table' else None
 
     def _go(self, generation, url):
         """取り込んだページから次のページへ移る。移れたら、止まったときに開き直すページとして覚える。"""
@@ -3289,6 +3305,8 @@ class _Bridge:
                 return all_done_message
             return json.dumps({'url': None, 'message': '機種一覧が表示されるのを待ってから、もう一度押してください。（しばらく待っても表示されない場合は、ページを再読み込みしてください）'}, ensure_ascii=False)
 
+        if self._reread is not None and self._reread[0] == day:
+            self._reread_list = json.dumps(dict(payload, after=None), ensure_ascii=False)
         known_empty = self._known_empty_tables(store_path, day)
         for machine in machines:
             machine['table_url'] = with_target_date(machine['url'], day) if direct else machine['url']
@@ -3301,6 +3319,10 @@ class _Bridge:
             progress = machine_progress(db, store_path, day)
             last_capture = machine_last_capture(db, store_path, day)
             cutoff = stale_capture_cutoff(day, self._fresh_since)
+            rereading = self._reread is not None and self._reread[0] == day
+            if rereading:
+                # この窓が取り始めたあとの表は、時計がずれていても読み直さない（同じ表を開き続けない）。
+                cutoff = max(cutoff, min(self._reread[1], self._fresh_since.timestamp()))
 
             def stale(key):
                 # 今回の取り込みより前に取ったきりの機種（昼の数値のまま）。表から取り直す。
@@ -3405,8 +3427,9 @@ class _Bridge:
                     # 一覧は今の設置台数なので、減台後に前日分を取り込むと保存台数の方が
                     # 多くなる。取り込み直しても台は上書きされるだけで消えないため、
                     # 「少ない」を台数変更として扱うと同じ機種へ戻し続けてしまう。
+                    # 表の読み直しでは見ない：3時過ぎの一覧はもう翌日の台数のことがあり、増台した機種の表へ戻り続ける。
                     changed = (done_total is not None and machine['count'] is not None and
-                               machine['count'] > done_total[1])
+                               machine['count'] > done_total[1] and not rereading)
                     if not table_empty and (done_total is None or changed or old):
                         message = (f"{machine['name']}は設置台数が変わっています。現在の表を取り込んでください。"
                                    if changed else
@@ -3949,6 +3972,11 @@ def close_when_finished(bridge, window, data_dir, window_id=None, starter=None) 
     if bridge._follow is not None:
         bridge._note('sao_follow', event='end', store=bridge._follow.store, result=message[-200:])
         bridge._follow.close()
+    if bridge._finish_note is not None:
+        try:
+            message += bridge._finish_note()
+        except Exception as error:  # noqa: BLE001 - 知らせに足す文だけ。作れなくても窓は閉じる
+            error_log.record(data_dir, 'table_reread.note', error)
     write_notice(finished_path(data_dir, window_id), message)
     window.destroy()
     return True
@@ -4020,7 +4048,7 @@ def install_bounded_webview2_evaluation(window):
 SAO_ONLY_WAIT_SECONDS = 600
 
 
-def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, slot=0, sao_only=False):
+def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, slot=0, sao_only=False, reread=False):
     """Open the embedded browser. Table/graph review happens in separate
     processes spawned by :class:`_Bridge`; this also runs one background
     thread that watches for the advance-signal file those processes write
@@ -4031,6 +4059,7 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     store：最初に開く店（None は今までどおり長町南）。bulk：一括取り込みの {'day', 'direction'}（窓IDが要る）。
     slot：一括取り込みの何番目の窓か（0〜5。窓が重ならないよう少しずつずらす）。
     sao_only：その店の、まだの日のSAOだけを取って閉じる窓（sao_watch.py が抜けを見つけたとき。2026-12-26）。
+    reread：bulk の店・日の表だけを読み直して閉じる窓（table_reread.py。2026-12-30）。段取りは一括の窓と同じで、台帳には載せない。
     """
     import threading
     import webview
@@ -4038,15 +4067,19 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     window_id = clean_window_id(window_id)
     if bulk is not None and (window_id is None or store is None):
         raise ValueError('一括取り込みの窓には、店と窓IDが要ります。')
+    if reread and bulk is None:
+        raise ValueError('表の読み直しの窓には、店・日・向きが要ります。')
+    registered = bulk is not None and not reread   # 親画面の一括取り込みの台帳に載っている窓
     start_url = BROWSER_URLS[store] if store else DEFAULT_START
     data_dir = Path(db_path).parent
-    if bulk is not None:
+    if registered:
         key = (store, bulk['day'], bulk['direction'])
         if not BulkRegistry(data_dir / BULK_FOLDER).admits(key, window_id):
             return  # 起動元が台帳を確定できなかった窓はサイトを開かない
     take_finished_message(data_dir, window_id)  # 同じ窓IDの古い知らせが残っていれば消す（ほかの窓の分は消さない）
     browser_log = DiagnosticLog(data_dir, BROWSER_LOG)
-    window_name = bulk_label(store, bulk['direction']) if bulk is not None else 'SAOの取り直し' if sao_only else '単独'
+    window_name = (f'{BULK_STORE_LABELS[store]}の表の読み直し' if reread else bulk_label(store, bulk['direction'])
+                   if bulk is not None else 'SAOの取り直し' if sao_only else '単独')
 
     def note(kind, **data):
         browser_log.write(kind, window=window_name, id=window_id, **data)
@@ -4056,21 +4089,28 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     starter = None
     window_detail = ''
     if bulk is not None:
-        starter = BulkStart(store, bulk['day'], bulk['direction'], bulk_status_path(data_dir, window_id),
+        starter = BulkStart(store, bulk['day'], bulk['direction'],
+                            table_reread.status_path(data_dir) if reread else bulk_status_path(data_dir, window_id),
                             peers=bulk.get('peers', ()))
         starter.note = note
-        window_detail = f'{bulk_label(store, bulk["direction"])}・{bulk["day"]}・窓 {window_id}'
+        window_detail = f'{window_name}・{bulk["day"]}・窓 {window_id}'
         starter.report('preparing', '取り込み窓を開いています')
     layout = load_browser_layout(data_dir, _desktop_rect())
     bridge = _Bridge(db_path, reports_folder, str(Path(__file__).resolve()), layout=layout, start_url=start_url)
     bridge._bulk = starter is not None
+    if reread:
+        day = bulk['day']
+        before = table_reread.numbers(data_dir, store, day)
+        bridge._tables_only = bridge._tables_only_auto = True
+        bridge._reread = (day, table_reread.floor(day))
+        bridge._finish_note = lambda: '　' + table_reread.difference(before, table_reread.numbers(data_dir, store, day))
     bridge._note = note
     bridge._starting = starter is not None or sao_only
     bridge._on_reopen = starter.reopened if starter is not None else None
     placement = dict(layout['window'])
     title = 'database ブラウザ取り込み'
     if starter is not None:
-        title += f'（{bulk_label(store, bulk["direction"])}）'
+        title += f'（{window_name}）'
         starter.flash = lambda on, title=title: flash_taskbar(title, on)
         # 窓がちょうど重ならないよう、何番目かで少しずつずらす（タスクバーの題名でも選べる）。
         offset = 32 * max(0, min(int(slot), 8))
@@ -4275,9 +4315,9 @@ def run_session(db_path, reports_folder, window_id=None, store=None, bulk=None, 
     if bridge._layout['window'].get('x') is not None:
         save_browser_layout(Path(db_path).parent, bridge._layout)
     saved = getattr(bridge, '_saves_started', 1) > 0
-    if not saved and bulk is None:
+    if not saved and not registered:
         note('backup_skipped', reason='no_saves')
-    backup_after_session(bridge._children, db_path, bulk_window_id=window_id if bulk is not None else None,
+    backup_after_session(bridge._children, db_path, bulk_window_id=window_id if registered else None,
                          saved=saved)
 
 
@@ -4330,11 +4370,11 @@ if __name__ == '__main__':
         target = _confirm_table if args[0] == '--confirm-table' else _confirm_graph
         target(payload_arg, db_arg, reports_arg)
     else:
-        sao_arg = '--sao' in args
-        positional, store_arg, bulk_arg, slot_arg = parse_session_args([a for a in args if a != '--sao'])
+        sao_arg, reread_arg = '--sao' in args, '--reread' in args
+        positional, store_arg, bulk_arg, slot_arg = parse_session_args([a for a in args if a not in ('--sao', '--reread')])
         if sao_arg and store_arg not in meruhen_sao.FOLLOW_STORES:
             raise ValueError('SAOだけの窓には、店の指定が要ります。')
         db_arg = Path(positional[0]) if len(positional) > 0 else root / 'data' / 'database.sqlite3'
         reports_arg = Path(positional[1]) if len(positional) > 1 else root / 'reports'
         run_session(db_arg, reports_arg, positional[2] if len(positional) > 2 else None,
-                    store=store_arg, bulk=bulk_arg, slot=slot_arg, sao_only=sao_arg)
+                    store=store_arg, bulk=bulk_arg, slot=slot_arg, sao_only=sao_arg, reread=reread_arg)

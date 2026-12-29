@@ -1778,6 +1778,20 @@ def _main_window():
     import sao_watch
     sao_watcher = sao_watch.Watch(DATA_DIR, open_sao_window)
 
+    def open_reread_window(store, day):
+        import uuid
+        window_id = uuid.uuid4().hex[:12]
+        process = subprocess.Popen([*meruhen_browser_command(window_id), '--store', store, '--day', day,
+                                    '--direction', 'top', '--reread'], cwd=str(ROOT))
+
+        def take():
+            import browser_import
+            return browser_import.take_finished_message(DATA_DIR, window_id)
+        watch_capture_window(process, f'{table_reread.STORES[store]}の表の読み直し', take)
+
+    import table_reread
+    reread_watcher = table_reread.Watch(DATA_DIR, open_reread_window)
+
     def sao_tick():
         if daily_closing[0]:
             return
@@ -1794,6 +1808,13 @@ def _main_window():
                     sao_missing_label.pack_forget()
         except Exception as error:  # noqa: BLE001 - 見張りの失敗で画面を止めない
             error_log.record(DATA_DIR, 'sao.watch', error)
+        # グラフの無い店の表は、3時を過ぎてから1回読み直す（table_reread.py）。上でSAOの窓を開いたら、閉じるまで待つ。
+        try:
+            for note in reread_watcher.tick(capture_open('meruhen')):
+                logbox.insert('end', note + '\n')
+                logbox.see('end')
+        except Exception as error:  # noqa: BLE001 - 見張りの失敗で画面を止めない
+            error_log.record(DATA_DIR, 'table_reread.watch', error)
         root.after(60_000, sao_tick)
 
     anaslo_process = [None]
